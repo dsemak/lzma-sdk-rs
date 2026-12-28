@@ -15,4 +15,4 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Verify upstream provenance
-        run: python3 lzma-sdk-sys/scripts/verify-upstream.py --all --download-missing
+        run: python3 lzma-sdk-c-sys/scripts/verify-upstream.py --all --download-missing

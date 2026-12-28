@@ -11,7 +11,7 @@ use crate::{FinishMode, Lzma2Property, LzmaAction};
 
 /// Stateful `LZMA2` decoder for incremental processing.
 pub struct Decoder {
-    state: lzma_sdk_sys::CLzma2Dec,
+    state: lzma_sdk_c_sys::CLzma2Dec,
     allocated: bool,
     progress: Progress,
 }
@@ -32,14 +32,15 @@ impl Decoder {
     ///
     /// Returns an error if the decoder failed to initialize.
     pub fn new(property: Lzma2Property) -> Result<Self> {
-        let mut state = MaybeUninit::<lzma_sdk_sys::CLzma2Dec>::zeroed();
+        let mut state = MaybeUninit::<lzma_sdk_c_sys::CLzma2Dec>::zeroed();
 
         // SAFETY: `state` is valid storage for the decoder state and the property byte is passed
         // exactly as required by the SDK.
-        let code =
-            unsafe { lzma_sdk_sys::Lzma2Dec_Allocate(state.as_mut_ptr(), property.raw(), alloc()) };
+        let code = unsafe {
+            lzma_sdk_c_sys::Lzma2Dec_Allocate(state.as_mut_ptr(), property.raw(), alloc())
+        };
 
-        if code != lzma_sdk_sys::SZ_OK as i32 {
+        if code != lzma_sdk_c_sys::SZ_OK as i32 {
             return Err(map_status(code));
         }
 
@@ -61,7 +62,7 @@ impl Decoder {
     pub fn reset(&mut self) {
         // SAFETY: `self.state` is an initialized decoder allocated by the SDK.
         unsafe {
-            lzma_sdk_sys::Lzma2Dec_Init(&mut self.state);
+            lzma_sdk_c_sys::Lzma2Dec_Init(&mut self.state);
         }
 
         self.progress.reset(None);
@@ -137,7 +138,7 @@ impl Drop for Decoder {
         if self.allocated {
             // SAFETY: `self.state.decoder` was allocated by the SDK and is freed exactly once here.
             unsafe {
-                lzma_sdk_sys::LzmaDec_Free(&mut self.state.decoder, alloc());
+                lzma_sdk_c_sys::LzmaDec_Free(&mut self.state.decoder, alloc());
             }
         }
     }
@@ -164,15 +165,15 @@ impl Drop for Decoder {
 ///
 /// Returns an error if the underlying SDK returns a non-success status code, or if any other
 /// issue occurs during the decode operation.
-fn decode(state: &mut lzma_sdk_sys::CLzma2Dec, input: &[u8], output: &mut [u8]) -> Result<Step> {
+fn decode(state: &mut lzma_sdk_c_sys::CLzma2Dec, input: &[u8], output: &mut [u8]) -> Result<Step> {
     let mut input_consumed = input.len();
     let mut output_written = output.len();
-    let mut status = lzma_sdk_sys::ELzmaStatus_LZMA_STATUS_NOT_SPECIFIED;
+    let mut status = lzma_sdk_c_sys::ELzmaStatus_LZMA_STATUS_NOT_SPECIFIED;
 
     // SAFETY: Decoder state is initialized, input/output buffers are valid for the passed
     // lengths, and `status` is a valid out-parameter for this call.
     let code = unsafe {
-        lzma_sdk_sys::Lzma2Dec_DecodeToBuf(
+        lzma_sdk_c_sys::Lzma2Dec_DecodeToBuf(
             state,
             output.as_mut_ptr(),
             &mut output_written,
@@ -184,11 +185,11 @@ fn decode(state: &mut lzma_sdk_sys::CLzma2Dec, input: &[u8], output: &mut [u8]) 
         )
     };
 
-    if code != lzma_sdk_sys::SZ_OK as i32 {
+    if code != lzma_sdk_c_sys::SZ_OK as i32 {
         return Err(map_status(code));
     }
 
-    let state = if status == lzma_sdk_sys::ELzmaStatus_LZMA_STATUS_FINISHED_WITH_MARK {
+    let state = if status == lzma_sdk_c_sys::ELzmaStatus_LZMA_STATUS_FINISHED_WITH_MARK {
         StepState::Finished
     } else {
         StepState::InProgress

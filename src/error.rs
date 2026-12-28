@@ -124,23 +124,23 @@ pub(crate) fn invalid_option(name: String, details: String) -> Error {
 /// Maps an SDK status code to an error variant.
 pub(crate) fn map_status(code: i32) -> Error {
     match code {
-        value if value == lzma_sdk_sys::SZ_OK as i32 => {
+        value if value == lzma_sdk_c_sys::SZ_OK as i32 => {
             unreachable!("success code should not be mapped as an error")
         }
-        value if value == lzma_sdk_sys::SZ_ERROR_DATA as i32 => Error::Data,
-        value if value == lzma_sdk_sys::SZ_ERROR_MEM as i32 => Error::Mem,
-        value if value == lzma_sdk_sys::SZ_ERROR_CRC as i32 => Error::Crc,
-        value if value == lzma_sdk_sys::SZ_ERROR_UNSUPPORTED as i32 => Error::Unsupported,
-        value if value == lzma_sdk_sys::SZ_ERROR_PARAM as i32 => Error::Param,
-        value if value == lzma_sdk_sys::SZ_ERROR_INPUT_EOF as i32 => Error::InputEof,
-        value if value == lzma_sdk_sys::SZ_ERROR_OUTPUT_EOF as i32 => Error::OutputEof,
-        value if value == lzma_sdk_sys::SZ_ERROR_READ as i32 => Error::Read,
-        value if value == lzma_sdk_sys::SZ_ERROR_WRITE as i32 => Error::Write,
-        value if value == lzma_sdk_sys::SZ_ERROR_PROGRESS as i32 => Error::Progress,
-        value if value == lzma_sdk_sys::SZ_ERROR_FAIL as i32 => Error::Fail,
-        value if value == lzma_sdk_sys::SZ_ERROR_THREAD as i32 => Error::Thread,
-        value if value == lzma_sdk_sys::SZ_ERROR_ARCHIVE as i32 => Error::Archive,
-        value if value == lzma_sdk_sys::SZ_ERROR_NO_ARCHIVE as i32 => Error::NoArchive,
+        value if value == lzma_sdk_c_sys::SZ_ERROR_DATA as i32 => Error::Data,
+        value if value == lzma_sdk_c_sys::SZ_ERROR_MEM as i32 => Error::Mem,
+        value if value == lzma_sdk_c_sys::SZ_ERROR_CRC as i32 => Error::Crc,
+        value if value == lzma_sdk_c_sys::SZ_ERROR_UNSUPPORTED as i32 => Error::Unsupported,
+        value if value == lzma_sdk_c_sys::SZ_ERROR_PARAM as i32 => Error::Param,
+        value if value == lzma_sdk_c_sys::SZ_ERROR_INPUT_EOF as i32 => Error::InputEof,
+        value if value == lzma_sdk_c_sys::SZ_ERROR_OUTPUT_EOF as i32 => Error::OutputEof,
+        value if value == lzma_sdk_c_sys::SZ_ERROR_READ as i32 => Error::Read,
+        value if value == lzma_sdk_c_sys::SZ_ERROR_WRITE as i32 => Error::Write,
+        value if value == lzma_sdk_c_sys::SZ_ERROR_PROGRESS as i32 => Error::Progress,
+        value if value == lzma_sdk_c_sys::SZ_ERROR_FAIL as i32 => Error::Fail,
+        value if value == lzma_sdk_c_sys::SZ_ERROR_THREAD as i32 => Error::Thread,
+        value if value == lzma_sdk_c_sys::SZ_ERROR_ARCHIVE as i32 => Error::Archive,
+        value if value == lzma_sdk_c_sys::SZ_ERROR_NO_ARCHIVE as i32 => Error::NoArchive,
         value => Error::Unknown(value),
     }
 }

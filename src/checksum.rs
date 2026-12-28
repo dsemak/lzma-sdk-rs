@@ -5,7 +5,7 @@ use std::mem::MaybeUninit;
 /// Helper function to initialize SHA-256.
 #[cfg(any(feature = "sdk-23-01", feature = "sdk-26-00"))]
 pub(crate) fn initialize_sha256() {
-    lzma_sdk_sys::initialize_sha256();
+    lzma_sdk_c_sys::initialize_sha256();
 }
 
 /// Helper function to initialize SHA-256.
@@ -73,7 +73,7 @@ impl Crc64 {
     pub fn update(&mut self, data: &[u8]) {
         // SAFETY: `data` is a valid, live slice for the duration of the FFI call.
         self.value =
-            unsafe { lzma_sdk_sys::Crc64Update(self.value, data.as_ptr().cast(), data.len()) };
+            unsafe { lzma_sdk_c_sys::Crc64Update(self.value, data.as_ptr().cast(), data.len()) };
     }
 
     /// Finalizes and returns the CRC64 digest for all previously-updated bytes.
@@ -98,7 +98,7 @@ impl Default for Crc64 {
 /// Stateful/incremental SHA-256 hasher, backed by the LZMA SDK/7-zip implementation.
 pub struct Sha256 {
     /// SDK-internal hasher state.
-    state: lzma_sdk_sys::CSha256,
+    state: lzma_sdk_c_sys::CSha256,
 }
 
 impl Sha256 {
@@ -111,11 +111,11 @@ impl Sha256 {
         initialize_sha256();
 
         // SAFETY: We allocate zeroed state storage which is required by the SDK's init routine.
-        let mut state = unsafe { MaybeUninit::<lzma_sdk_sys::CSha256>::zeroed().assume_init() };
+        let mut state = unsafe { MaybeUninit::<lzma_sdk_c_sys::CSha256>::zeroed().assume_init() };
 
         // SAFETY: `state` points to valid storage for the SDK hasher state and will be initialized by the SDK.
         unsafe {
-            lzma_sdk_sys::Sha256_Init(&mut state);
+            lzma_sdk_c_sys::Sha256_Init(&mut state);
         }
         Self { state }
     }
@@ -130,7 +130,7 @@ impl Sha256 {
     pub fn update(&mut self, data: &[u8]) {
         // SAFETY: `self.state` is fully initialized and `data` is a valid slice for FFI duration.
         unsafe {
-            lzma_sdk_sys::Sha256_Update(&mut self.state, data.as_ptr(), data.len());
+            lzma_sdk_c_sys::Sha256_Update(&mut self.state, data.as_ptr(), data.len());
         }
     }
 
@@ -145,7 +145,7 @@ impl Sha256 {
         let mut digest = [0_u8; 32];
         // SAFETY: `self.state` is initialized and `digest` points to 32 writable bytes.
         unsafe {
-            lzma_sdk_sys::Sha256_Final(&mut self.state, digest.as_mut_ptr());
+            lzma_sdk_c_sys::Sha256_Final(&mut self.state, digest.as_mut_ptr());
         }
         digest
     }

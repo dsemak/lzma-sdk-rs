@@ -26,18 +26,20 @@ enum DecodeStatus {
 
 impl DecodeStatus {
     /// Converts a raw `LZMA` status code to a [`DecodeStatus`].
-    fn from_raw(status: lzma_sdk_sys::ELzmaStatus) -> Self {
+    fn from_raw(status: lzma_sdk_c_sys::ELzmaStatus) -> Self {
         match status {
-            value if value == lzma_sdk_sys::ELzmaStatus_LZMA_STATUS_FINISHED_WITH_MARK => {
+            value if value == lzma_sdk_c_sys::ELzmaStatus_LZMA_STATUS_FINISHED_WITH_MARK => {
                 Self::FinishedWithMark
             }
-            value if value == lzma_sdk_sys::ELzmaStatus_LZMA_STATUS_NOT_FINISHED => {
+            value if value == lzma_sdk_c_sys::ELzmaStatus_LZMA_STATUS_NOT_FINISHED => {
                 Self::NotFinished
             }
-            value if value == lzma_sdk_sys::ELzmaStatus_LZMA_STATUS_NEEDS_MORE_INPUT => {
+            value if value == lzma_sdk_c_sys::ELzmaStatus_LZMA_STATUS_NEEDS_MORE_INPUT => {
                 Self::NeedsMoreInput
             }
-            value if value == lzma_sdk_sys::ELzmaStatus_LZMA_STATUS_MAYBE_FINISHED_WITHOUT_MARK => {
+            value
+                if value == lzma_sdk_c_sys::ELzmaStatus_LZMA_STATUS_MAYBE_FINISHED_WITHOUT_MARK =>
+            {
                 Self::MaybeFinishedWithoutMark
             }
             _ => Self::NotSpecified,
@@ -58,7 +60,7 @@ pub(crate) enum StreamEnd {
 
 /// Stateful raw `LZMA` decoder for incremental processing.
 pub struct Decoder {
-    state: lzma_sdk_sys::CLzmaDec,
+    state: lzma_sdk_c_sys::CLzmaDec,
     allocated: bool,
     end: StreamEnd,
     /// Number of bytes decoded by the SDK, with the byte that [`Progress`] may hold back.
@@ -87,12 +89,12 @@ impl Decoder {
     /// Creates a new raw `LZMA` decoder for a stream that ends as described by `end`.
     pub(crate) fn with_end(props: &LzmaProps, end: StreamEnd) -> Result<Self> {
         let encoded = props.encode();
-        let mut state = MaybeUninit::<lzma_sdk_sys::CLzmaDec>::zeroed();
+        let mut state = MaybeUninit::<lzma_sdk_c_sys::CLzmaDec>::zeroed();
 
         // SAFETY: `state` is valid storage for the decoder state and `encoded` contains the
         // exact 5-byte properties blob expected by `LzmaDec_Allocate`.
         let code = unsafe {
-            lzma_sdk_sys::LzmaDec_Allocate(
+            lzma_sdk_c_sys::LzmaDec_Allocate(
                 state.as_mut_ptr(),
                 encoded.as_ptr(),
                 encoded.len() as u32,
@@ -100,7 +102,7 @@ impl Decoder {
             )
         };
 
-        if code != lzma_sdk_sys::SZ_OK as i32 {
+        if code != lzma_sdk_c_sys::SZ_OK as i32 {
             return Err(map_status(code));
         }
 
@@ -124,7 +126,7 @@ impl Decoder {
     pub fn reset(&mut self) {
         // SAFETY: `self.state` was allocated by `LzmaDec_Allocate` and remains owned by `self`.
         unsafe {
-            lzma_sdk_sys::LzmaDec_Init(&mut self.state);
+            lzma_sdk_c_sys::LzmaDec_Init(&mut self.state);
         }
 
         self.decoded = 0;
@@ -220,7 +222,7 @@ impl Drop for Decoder {
         if self.allocated {
             // SAFETY: `self.state` was initialized by the SDK and has not been freed yet.
             unsafe {
-                lzma_sdk_sys::LzmaDec_Free(&mut self.state, alloc());
+                lzma_sdk_c_sys::LzmaDec_Free(&mut self.state, alloc());
             }
         }
     }
@@ -240,7 +242,7 @@ struct DecodeStep {
 ///
 /// `decoded` is the number of bytes decoded so far and is updated by this call.
 fn decode_step(
-    state: &mut lzma_sdk_sys::CLzmaDec,
+    state: &mut lzma_sdk_c_sys::CLzmaDec,
     decoded: &mut u64,
     end: StreamEnd,
     input: &[u8],
@@ -314,19 +316,19 @@ fn decode_step(
 /// Returns an error if the underlying SDK returns a non-success status code, or if any other
 /// issue occurs during the decode operation.
 fn decode(
-    state: &mut lzma_sdk_sys::CLzmaDec,
+    state: &mut lzma_sdk_c_sys::CLzmaDec,
     input: &[u8],
     output: &mut [u8],
     finish_mode: FinishMode,
 ) -> Result<DecodeStep> {
     let mut input_consumed = input.len();
     let mut output_written = output.len();
-    let mut status = lzma_sdk_sys::ELzmaStatus_LZMA_STATUS_NOT_SPECIFIED;
+    let mut status = lzma_sdk_c_sys::ELzmaStatus_LZMA_STATUS_NOT_SPECIFIED;
 
     // SAFETY: Decoder state is initialized, buffers are valid for the passed lengths, and
     // `status` is a valid out-parameter until the call returns.
     let code = unsafe {
-        lzma_sdk_sys::LzmaDec_DecodeToBuf(
+        lzma_sdk_c_sys::LzmaDec_DecodeToBuf(
             state,
             output.as_mut_ptr(),
             &mut output_written,
@@ -337,7 +339,7 @@ fn decode(
         )
     };
 
-    if code != lzma_sdk_sys::SZ_OK as i32 {
+    if code != lzma_sdk_c_sys::SZ_OK as i32 {
         return Err(map_status(code));
     }
 

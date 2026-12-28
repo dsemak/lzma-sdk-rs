@@ -95,12 +95,12 @@ impl Options {
     }
 
     /// Converts these options into the raw SDK encoder properties structure.
-    pub fn to_raw_props(&self) -> lzma_sdk_sys::CLzma2EncProps {
-        let mut props = MaybeUninit::<lzma_sdk_sys::CLzma2EncProps>::zeroed();
+    pub fn to_raw_props(&self) -> lzma_sdk_c_sys::CLzma2EncProps {
+        let mut props = MaybeUninit::<lzma_sdk_c_sys::CLzma2EncProps>::zeroed();
 
         // SAFETY: `props` points to valid storage for the SDK to initialize with defaults.
         unsafe {
-            lzma_sdk_sys::Lzma2EncProps_Init(props.as_mut_ptr());
+            lzma_sdk_c_sys::Lzma2EncProps_Init(props.as_mut_ptr());
         }
 
         // SAFETY: `Lzma2EncProps_Init` initialized all fields in the structure.

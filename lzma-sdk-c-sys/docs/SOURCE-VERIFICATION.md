@@ -7,7 +7,7 @@ For `LZMA SDK` source archives, the official 7-Zip website is the only source of
 
 ## What we record
 
-Each release in `lzma-sdk-sys/manifest.toml` stores the data we need to prove where it came from and what was imported:
+Each release in `lzma-sdk-c-sys/manifest.toml` stores the data we need to prove where it came from and what was imported:
 
 - `version`
 - `published`
@@ -18,7 +18,7 @@ Each release in `lzma-sdk-sys/manifest.toml` stores the data we need to prove wh
 - `tree_sha256`
 - `source_page`
 
-The static expectations live in `lzma-sdk-sys/releases.toml`, including known release dates and official URLs. The manifest is the audit trail produced by importing those releases.
+The static expectations live in `lzma-sdk-c-sys/releases.toml`, including known release dates and official URLs. The manifest is the audit trail produced by importing those releases.
 
 `.7z` archives are unpacked by the Python import helpers via `py7zr`, while `tar.bz2` archives use the standard library.
 
@@ -49,5 +49,5 @@ When you import a new release:
 1. Make sure the archive link comes from an official 7-Zip page.
 2. Recompute the archive `sha256`.
 3. Recompute the normalized extracted tree hash.
-4. Confirm the imported directory is `lzma-sdk-sys/lzma-sdk/<version>/`.
+4. Confirm the imported directory is `lzma-sdk-c-sys/lzma-sdk/<version>/`.
 5. Run `cargo test` after the import.

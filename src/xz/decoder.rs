@@ -23,15 +23,15 @@ pub enum DecodeStatus {
 }
 
 impl DecodeStatus {
-    fn from_raw(status: lzma_sdk_sys::ECoderStatus) -> Self {
+    fn from_raw(status: lzma_sdk_c_sys::ECoderStatus) -> Self {
         match status {
-            value if value == lzma_sdk_sys::ECoderStatus_CODER_STATUS_FINISHED_WITH_MARK => {
+            value if value == lzma_sdk_c_sys::ECoderStatus_CODER_STATUS_FINISHED_WITH_MARK => {
                 Self::FinishedWithMark
             }
-            value if value == lzma_sdk_sys::ECoderStatus_CODER_STATUS_NOT_FINISHED => {
+            value if value == lzma_sdk_c_sys::ECoderStatus_CODER_STATUS_NOT_FINISHED => {
                 Self::NotFinished
             }
-            value if value == lzma_sdk_sys::ECoderStatus_CODER_STATUS_NEEDS_MORE_INPUT => {
+            value if value == lzma_sdk_c_sys::ECoderStatus_CODER_STATUS_NEEDS_MORE_INPUT => {
                 Self::NeedsMoreInput
             }
             _ => Self::NotSpecified,
@@ -41,7 +41,7 @@ impl DecodeStatus {
 
 /// Stateful `XZ` decoder for incremental processing.
 pub struct Decoder {
-    state: lzma_sdk_sys::CXzUnpacker,
+    state: lzma_sdk_c_sys::CXzUnpacker,
     initialized: bool,
     progress: Progress,
 }
@@ -60,7 +60,7 @@ impl Decoder {
         initialize_xz_crc_tables();
         initialize_sha256();
 
-        let mut state = MaybeUninit::<lzma_sdk_sys::CXzUnpacker>::zeroed();
+        let mut state = MaybeUninit::<lzma_sdk_c_sys::CXzUnpacker>::zeroed();
 
         init_unpacker(state.as_mut_ptr())?;
 
@@ -167,7 +167,7 @@ impl Drop for Decoder {
         if self.initialized {
             // SAFETY: `self.state` was initialized by the SDK and is freed exactly once here.
             unsafe {
-                lzma_sdk_sys::XzUnpacker_Free(&mut self.state);
+                lzma_sdk_c_sys::XzUnpacker_Free(&mut self.state);
             }
         }
     }
@@ -197,17 +197,17 @@ impl Drop for Decoder {
 /// Returns an error if the underlying SDK returns a non-success status code, or if any other
 /// issue occurs during the decode operation.
 fn decode(
-    state: &mut lzma_sdk_sys::CXzUnpacker,
+    state: &mut lzma_sdk_c_sys::CXzUnpacker,
     input: &[u8],
     output: &mut [u8],
     src_finished: bool,
 ) -> Result<Step> {
     let mut input_consumed = input.len();
     let mut output_written = output.len();
-    let mut status = lzma_sdk_sys::ECoderStatus_CODER_STATUS_NOT_SPECIFIED;
+    let mut status = lzma_sdk_c_sys::ECoderStatus_CODER_STATUS_NOT_SPECIFIED;
 
     // `CODER_FINISH_END` fails if the block does not end within `output`.
-    let finish_mode = lzma_sdk_sys::ECoderFinishMode_CODER_FINISH_ANY;
+    let finish_mode = lzma_sdk_c_sys::ECoderFinishMode_CODER_FINISH_ANY;
     // `XzUnpacker_Code` declares this parameter as `int` in SDK 9.20.
     #[cfg(feature = "sdk-9-20")]
     let finish_mode = finish_mode as std::ffi::c_int;
@@ -220,7 +220,7 @@ fn decode(
     // passed with them, and `status` is a live out-parameter.
     #[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04"))]
     let code = unsafe {
-        lzma_sdk_sys::XzUnpacker_Code(
+        lzma_sdk_c_sys::XzUnpacker_Code(
             state,
             output.as_mut_ptr(),
             &mut output_written,
@@ -235,7 +235,7 @@ fn decode(
     // passed with them, and `status` is a live out-parameter.
     #[cfg(any(feature = "sdk-19-00", feature = "sdk-23-01", feature = "sdk-26-00"))]
     let code = unsafe {
-        lzma_sdk_sys::XzUnpacker_Code(
+        lzma_sdk_c_sys::XzUnpacker_Code(
             state,
             output.as_mut_ptr(),
             &mut output_written,
@@ -247,7 +247,7 @@ fn decode(
         )
     };
 
-    if code != lzma_sdk_sys::SZ_OK as i32 {
+    if code != lzma_sdk_c_sys::SZ_OK as i32 {
         return Err(map_status(code));
     }
 
@@ -279,22 +279,22 @@ fn decode(
     feature = "sdk-23-01",
     feature = "sdk-26-00"
 ))]
-fn init_unpacker(state: *mut lzma_sdk_sys::CXzUnpacker) -> Result<()> {
+fn init_unpacker(state: *mut lzma_sdk_c_sys::CXzUnpacker) -> Result<()> {
     // SAFETY: `state` points to valid storage for the unpacker and the allocator remains valid.
     unsafe {
-        lzma_sdk_sys::XzUnpacker_Construct(state, alloc());
-        lzma_sdk_sys::XzUnpacker_Init(state);
+        lzma_sdk_c_sys::XzUnpacker_Construct(state, alloc());
+        lzma_sdk_c_sys::XzUnpacker_Init(state);
     }
     Ok(())
 }
 
 /// Initializes the legacy `XZ` unpacker state.
 #[cfg(feature = "sdk-9-20")]
-fn init_unpacker(state: *mut lzma_sdk_sys::CXzUnpacker) -> Result<()> {
+fn init_unpacker(state: *mut lzma_sdk_c_sys::CXzUnpacker) -> Result<()> {
     // SAFETY: `state` points to valid storage for the legacy unpacker create routine.
-    let code = unsafe { lzma_sdk_sys::XzUnpacker_Create(state, alloc()) };
+    let code = unsafe { lzma_sdk_c_sys::XzUnpacker_Create(state, alloc()) };
 
-    if code != lzma_sdk_sys::SZ_OK as i32 {
+    if code != lzma_sdk_c_sys::SZ_OK as i32 {
         return Err(map_status(code));
     }
     Ok(())
@@ -307,17 +307,17 @@ fn init_unpacker(state: *mut lzma_sdk_sys::CXzUnpacker) -> Result<()> {
     feature = "sdk-23-01",
     feature = "sdk-26-00"
 ))]
-fn reset_unpacker(state: &mut lzma_sdk_sys::CXzUnpacker) -> Result<()> {
+fn reset_unpacker(state: &mut lzma_sdk_c_sys::CXzUnpacker) -> Result<()> {
     // SAFETY: `state` is an initialized unpacker owned by the caller.
     unsafe {
-        lzma_sdk_sys::XzUnpacker_Init(state);
+        lzma_sdk_c_sys::XzUnpacker_Init(state);
     }
     Ok(())
 }
 
 /// Resets the legacy `XZ` unpacker state. SDK 9.20 has no `XzUnpacker_Init`.
 #[cfg(feature = "sdk-9-20")]
-fn reset_unpacker(state: &mut lzma_sdk_sys::CXzUnpacker) -> Result<()> {
+fn reset_unpacker(state: &mut lzma_sdk_c_sys::CXzUnpacker) -> Result<()> {
     recreate_unpacker(state)
 }
 
@@ -325,11 +325,11 @@ fn reset_unpacker(state: &mut lzma_sdk_sys::CXzUnpacker) -> Result<()> {
 ///
 /// This is needed after an error: `XzUnpacker_Init` keeps the filter chain, and SDK 16.04 would
 /// reuse a chain that was only partly set up and call a null function pointer.
-fn recreate_unpacker(state: &mut lzma_sdk_sys::CXzUnpacker) -> Result<()> {
+fn recreate_unpacker(state: &mut lzma_sdk_c_sys::CXzUnpacker) -> Result<()> {
     // SAFETY: `state` is an initialized unpacker owned by the caller, and `init_unpacker` clears
     // the freed pointers before anything else uses it.
     unsafe {
-        lzma_sdk_sys::XzUnpacker_Free(state);
+        lzma_sdk_c_sys::XzUnpacker_Free(state);
     }
     init_unpacker(state)
 }
@@ -343,18 +343,18 @@ fn recreate_unpacker(state: &mut lzma_sdk_sys::CXzUnpacker) -> Result<()> {
 /// # Returns
 ///
 /// Returns `true` if the stream has finished, otherwise `false`.
-fn stream_finished(state: &lzma_sdk_sys::CXzUnpacker) -> bool {
+fn stream_finished(state: &lzma_sdk_c_sys::CXzUnpacker) -> bool {
     // SAFETY: `state` points to a live unpacker owned by the caller.
     unsafe {
-        lzma_sdk_sys::XzUnpacker_IsStreamWasFinished(
-            state as *const lzma_sdk_sys::CXzUnpacker as *mut lzma_sdk_sys::CXzUnpacker,
+        lzma_sdk_c_sys::XzUnpacker_IsStreamWasFinished(
+            state as *const lzma_sdk_c_sys::CXzUnpacker as *mut lzma_sdk_c_sys::CXzUnpacker,
         ) != 0
     }
 }
 
 /// Returns `true` after stream padding whose size is not a multiple of four bytes.
-fn has_partial_padding(state: &lzma_sdk_sys::CXzUnpacker) -> bool {
-    state.state == lzma_sdk_sys::EXzState_XZ_STATE_STREAM_PADDING && state.padSize % 4 != 0
+fn has_partial_padding(state: &lzma_sdk_c_sys::CXzUnpacker) -> bool {
+    state.state == lzma_sdk_c_sys::EXzState_XZ_STATE_STREAM_PADDING && state.padSize % 4 != 0
 }
 
 #[cfg(test)]

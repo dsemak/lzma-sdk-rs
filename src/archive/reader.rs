@@ -15,7 +15,7 @@ const SOLID_CACHE_EMPTY: u32 = u32::MAX;
 /// Owned archive handle to a read-only `.7z` archive in memory or from an input reader.
 pub struct Archive {
     /// Lower-level SDK archive descriptor structure.
-    db: lzma_sdk_sys::CSzArEx,
+    db: lzma_sdk_c_sys::CSzArEx,
     /// Wrapped lookahead stream, used by the SDK for seek/read operations.
     stream: LookStream,
     /// Cached enumeration of all `ArchiveEntry` items found in the archive header.
@@ -134,10 +134,10 @@ impl Archive {
         // The upstream SDK decoder must have its CRC tables initialized before any archive op.
         initialize_xz_crc_tables();
 
-        let mut db = MaybeUninit::<lzma_sdk_sys::CSzArEx>::zeroed();
+        let mut db = MaybeUninit::<lzma_sdk_c_sys::CSzArEx>::zeroed();
         // SAFETY: `db` is valid storage, and zero is valid for every field of `CSzArEx`.
         let db = unsafe {
-            lzma_sdk_sys::SzArEx_Init(db.as_mut_ptr());
+            lzma_sdk_c_sys::SzArEx_Init(db.as_mut_ptr());
             db.assume_init()
         };
 
@@ -156,7 +156,7 @@ impl Archive {
         // SAFETY: `db` was set up by `SzArEx_Init`, and the pointer from `stream` stays valid while
         // `archive` is alive.
         let code = unsafe {
-            lzma_sdk_sys::SzArEx_Open(&mut archive.db, archive.stream.as_ptr(), alloc(), alloc())
+            lzma_sdk_c_sys::SzArEx_Open(&mut archive.db, archive.stream.as_ptr(), alloc(), alloc())
         };
         archive.check_status(code, "open archive")?;
 
@@ -169,7 +169,7 @@ impl Archive {
     /// Drops the cached block if the call failed: the SDK leaves a buffer there that it has not
     /// filled, and would use it for the next file of the same block.
     fn check_status(&mut self, code: i32, context: &str) -> Result<()> {
-        if code == lzma_sdk_sys::SZ_OK as i32 {
+        if code == lzma_sdk_c_sys::SZ_OK as i32 {
             return Ok(());
         }
 
@@ -241,7 +241,7 @@ impl Archive {
         //   - The cache fields are either empty or were set by the previous successful call, which
         //     used the same allocator.
         let code = unsafe {
-            lzma_sdk_sys::SzArEx_Extract(
+            lzma_sdk_c_sys::SzArEx_Extract(
                 &self.db,
                 self.stream.as_ptr(),
                 entry_index,
@@ -284,7 +284,7 @@ impl Archive {
             //   - The solid cache buffer (if present) is owned by this archive and allocated by the SDK.
             //   - Only free via the matching SDK allocator.
             unsafe {
-                lzma_sdk_sys::free_with_default_alloc(self.cached_block_buffer.cast());
+                lzma_sdk_c_sys::free_with_default_alloc(self.cached_block_buffer.cast());
             }
         }
 
@@ -303,7 +303,7 @@ impl Drop for Archive {
         //   - The archive descriptor must have been initialized by `SzArEx_Init`.
         //   - This is the final step in the drop chain; after this point the archive must not be touched.
         unsafe {
-            lzma_sdk_sys::SzArEx_Free(&mut self.db, alloc());
+            lzma_sdk_c_sys::SzArEx_Free(&mut self.db, alloc());
         }
     }
 }
@@ -323,7 +323,7 @@ impl Drop for Archive {
 ///
 /// Returns [`Error::Mem`] if there are more than `max_entries` entries or not enough memory for them.
 fn collect_entries(
-    db: &lzma_sdk_sys::CSzArEx,
+    db: &lzma_sdk_c_sys::CSzArEx,
     max_entries: Option<usize>,
 ) -> Result<Vec<ArchiveEntry>> {
     let num_files = archive_num_files(db)?;
@@ -354,7 +354,7 @@ fn collect_entries(
 ///
 /// `name_utf16` is scratch space that is reused between calls.
 fn entry_name(
-    db: &lzma_sdk_sys::CSzArEx,
+    db: &lzma_sdk_c_sys::CSzArEx,
     index: usize,
     name_utf16: &mut Vec<u16>,
 ) -> Result<String> {
@@ -364,13 +364,13 @@ fn entry_name(
 
     // SAFETY: `FileNameOffsets` is not null, so it has an item for each file and one more. With a
     // null destination the SDK only returns the length, including the null terminator.
-    let name_len = unsafe { lzma_sdk_sys::SzArEx_GetFileNameUtf16(db, index, ptr::null_mut()) };
+    let name_len = unsafe { lzma_sdk_c_sys::SzArEx_GetFileNameUtf16(db, index, ptr::null_mut()) };
     name_utf16.clear();
     name_utf16.try_reserve(name_len).map_err(|_| Error::Mem)?;
     name_utf16.resize(name_len, 0);
     // SAFETY: As above, and `name_utf16` has room for the `name_len` units the SDK writes.
     let written =
-        unsafe { lzma_sdk_sys::SzArEx_GetFileNameUtf16(db, index, name_utf16.as_mut_ptr()) };
+        unsafe { lzma_sdk_c_sys::SzArEx_GetFileNameUtf16(db, index, name_utf16.as_mut_ptr()) };
     // Remove the trailing null (if present).
     name_utf16.truncate(written.saturating_sub(1));
 
@@ -397,7 +397,7 @@ fn is_in_block(offset: usize, len: usize, block_size: usize) -> bool {
 /// The SDK allocates temporary buffers for a BCJ2 block from the sizes of the other coders, and
 /// compares them with the block size only after it has filled them. In a valid block these sizes add
 /// up to the block size, so their sum has the same limit.
-fn block_fits(db: &lzma_sdk_sys::CSzArEx, index: usize, max_block_size: u64) -> bool {
+fn block_fits(db: &lzma_sdk_c_sys::CSzArEx, index: usize, max_block_size: u64) -> bool {
     // SAFETY: `FileToFolder` has an item for each file.
     let folder = unsafe { *db.FileToFolder.add(index) };
     if folder == u32::MAX {
@@ -427,17 +427,17 @@ fn block_fits(db: &lzma_sdk_sys::CSzArEx, index: usize, max_block_size: u64) -> 
 }
 
 /// Fetches the number of files in the archive, as reported by the SDK.
-fn archive_num_files(db: &lzma_sdk_sys::CSzArEx) -> Result<usize> {
+fn archive_num_files(db: &lzma_sdk_c_sys::CSzArEx) -> Result<usize> {
     usize::try_from(db.NumFiles).map_err(|_| Error::SizeOverflow)
 }
 
 /// Determines if the entry is a directory.
-fn archive_is_dir(db: &lzma_sdk_sys::CSzArEx, index: usize) -> bool {
+fn archive_is_dir(db: &lzma_sdk_c_sys::CSzArEx, index: usize) -> bool {
     bit_is_set(db.IsDirs, index)
 }
 
 /// Retrieves the unpacked size for a given entry.
-fn unpacked_size(db: &lzma_sdk_sys::CSzArEx, index: usize) -> Result<u64> {
+fn unpacked_size(db: &lzma_sdk_c_sys::CSzArEx, index: usize) -> Result<u64> {
     // SAFETY: `UnpackPositions` holds NumFiles+1 items, giving start+end for each file.
     let start = unsafe { *db.UnpackPositions.add(index) };
     let end = unsafe { *db.UnpackPositions.add(index + 1) };
@@ -445,17 +445,17 @@ fn unpacked_size(db: &lzma_sdk_sys::CSzArEx, index: usize) -> Result<u64> {
 }
 
 /// Retrieves the platform-specific (e.g. Windows) attributes, if defined.
-fn archive_attributes(db: &lzma_sdk_sys::CSzArEx, index: usize) -> Option<u32> {
+fn archive_attributes(db: &lzma_sdk_c_sys::CSzArEx, index: usize) -> Option<u32> {
     bit_u32(&db.Attribs, index)
 }
 
 /// Retrieves the NTFS creation time, if defined.
-fn archive_created_time(db: &lzma_sdk_sys::CSzArEx, index: usize) -> Option<u64> {
+fn archive_created_time(db: &lzma_sdk_c_sys::CSzArEx, index: usize) -> Option<u64> {
     bit_ntfs_time(&db.CTime, index)
 }
 
 /// Retrieves the NTFS modification time, if defined.
-fn archive_modified_time(db: &lzma_sdk_sys::CSzArEx, index: usize) -> Option<u64> {
+fn archive_modified_time(db: &lzma_sdk_c_sys::CSzArEx, index: usize) -> Option<u64> {
     bit_ntfs_time(&db.MTime, index)
 }
 
@@ -473,7 +473,7 @@ fn bit_is_set(bits: *mut u8, index: usize) -> bool {
 }
 
 /// Reads a `u32` value from an array if it is defined (i.e. the associated bit is set).
-fn bit_u32(values: &lzma_sdk_sys::CSzBitUi32s, index: usize) -> Option<u32> {
+fn bit_u32(values: &lzma_sdk_c_sys::CSzBitUi32s, index: usize) -> Option<u32> {
     if !bit_is_set(values.Defs, index) || values.Vals.is_null() {
         return None;
     }
@@ -483,7 +483,7 @@ fn bit_u32(values: &lzma_sdk_sys::CSzBitUi32s, index: usize) -> Option<u32> {
 }
 
 /// Reads a 64-bit time value from a bit array if present for the given entry.
-fn bit_ntfs_time(values: &lzma_sdk_sys::CSzBitUi64s, index: usize) -> Option<u64> {
+fn bit_ntfs_time(values: &lzma_sdk_c_sys::CSzBitUi64s, index: usize) -> Option<u64> {
     if !bit_is_set(values.Defs, index) || values.Vals.is_null() {
         return None;
     }
@@ -561,7 +561,7 @@ mod tests {
     fn bit_u32_reads_only_defined_entries() {
         let mut defs = [0b1000_0000_u8];
         let mut vals = [0xDEAD_BEEF_u32, 0xCAFE_BABE_u32];
-        let values = lzma_sdk_sys::CSzBitUi32s {
+        let values = lzma_sdk_c_sys::CSzBitUi32s {
             Defs: defs.as_mut_ptr(),
             Vals: vals.as_mut_ptr(),
         };
@@ -575,13 +575,13 @@ mod tests {
     fn bit_ntfs_time_combines_high_and_low_parts() {
         let mut defs = [0b1000_0000_u8];
         let mut vals = [
-            lzma_sdk_sys::CNtfsFileTime {
+            lzma_sdk_c_sys::CNtfsFileTime {
                 Low: 0x5566_7788,
                 High: 0x1122_3344,
             },
-            lzma_sdk_sys::CNtfsFileTime { Low: 0, High: 0 },
+            lzma_sdk_c_sys::CNtfsFileTime { Low: 0, High: 0 },
         ];
-        let values = lzma_sdk_sys::CSzBitUi64s {
+        let values = lzma_sdk_c_sys::CSzBitUi64s {
             Defs: defs.as_mut_ptr(),
             Vals: vals.as_mut_ptr(),
         };

@@ -7,7 +7,7 @@ use std::ffi::c_void;
 use std::ptr;
 use std::slice;
 
-use lzma_sdk_sys::{ISeqInStream, ISeqOutStream, SRes, SZ_OK};
+use lzma_sdk_c_sys::{ISeqInStream, ISeqOutStream, SRes, SZ_OK};
 
 /// FFI handle types for matching SDK variations (input).
 #[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04"))]
@@ -15,7 +15,7 @@ type InStreamApiPtr = *mut ISeqInStream;
 #[cfg(feature = "sdk-19-00")]
 type InStreamApiPtr = *mut ISeqInStream;
 #[cfg(any(feature = "sdk-23-01", feature = "sdk-26-00"))]
-type InStreamApiPtr = lzma_sdk_sys::ISeqInStreamPtr;
+type InStreamApiPtr = lzma_sdk_c_sys::ISeqInStreamPtr;
 
 /// FFI handle types for matching SDK variations (output).
 #[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04"))]
@@ -23,7 +23,7 @@ type OutStreamApiPtr = *mut ISeqOutStream;
 #[cfg(feature = "sdk-19-00")]
 type OutStreamApiPtr = *mut ISeqOutStream;
 #[cfg(any(feature = "sdk-23-01", feature = "sdk-26-00"))]
-type OutStreamApiPtr = lzma_sdk_sys::ISeqOutStreamPtr;
+type OutStreamApiPtr = lzma_sdk_c_sys::ISeqOutStreamPtr;
 
 /// Callback pointer types for different SDK versions (input).
 #[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04"))]
@@ -31,7 +31,7 @@ type InStreamCallbackPtr = *mut c_void;
 #[cfg(feature = "sdk-19-00")]
 type InStreamCallbackPtr = *const ISeqInStream;
 #[cfg(any(feature = "sdk-23-01", feature = "sdk-26-00"))]
-type InStreamCallbackPtr = lzma_sdk_sys::ISeqInStreamPtr;
+type InStreamCallbackPtr = lzma_sdk_c_sys::ISeqInStreamPtr;
 
 /// Callback pointer types for different SDK versions (output).
 #[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04"))]
@@ -39,7 +39,7 @@ type OutStreamCallbackPtr = *mut c_void;
 #[cfg(feature = "sdk-19-00")]
 type OutStreamCallbackPtr = *const ISeqOutStream;
 #[cfg(any(feature = "sdk-23-01", feature = "sdk-26-00"))]
-type OutStreamCallbackPtr = lzma_sdk_sys::ISeqOutStreamPtr;
+type OutStreamCallbackPtr = lzma_sdk_c_sys::ISeqOutStreamPtr;
 
 /// FFI-safe struct adapter to present an immutable `[u8]` slice as a C-style LZMA
 /// ISeqInStream input source.

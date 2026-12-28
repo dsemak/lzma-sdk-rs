@@ -30,12 +30,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--all",
         action="store_true",
-        help="Verify every release listed in lzma-sdk-sys/manifest.toml.",
+        help="Verify every release listed in lzma-sdk-c-sys/manifest.toml.",
     )
     parser.add_argument(
         "--download-missing",
         action="store_true",
-        help="Download missing archives into lzma-sdk-sys/cache before verifying.",
+        help="Download missing archives into lzma-sdk-c-sys/cache before verifying.",
     )
     return parser.parse_args()
 
@@ -64,7 +64,7 @@ def verify_release(
     for key in ("published", "archive_url", "archive_file", "archive_format", "source_page"):
         if manifest_entry[key] != release_entry[key]:
             raise ValueError(
-                f"{version}: manifest field {key!r} does not match lzma-sdk-sys/releases.toml"
+                f"{version}: manifest field {key!r} does not match lzma-sdk-c-sys/releases.toml"
             )
 
     archive_path = CACHE_DIR / manifest_entry["archive_file"]
@@ -93,7 +93,7 @@ def verify_release(
 def main() -> int:
     manifest = load_manifest_entries()
     if not manifest:
-        raise SystemExit("lzma-sdk-sys/manifest.toml does not exist yet")
+        raise SystemExit("lzma-sdk-c-sys/manifest.toml does not exist yet")
 
     release_index = load_toml(RELEASES_PATH)["releases"]
     args = parse_args()
@@ -101,7 +101,7 @@ def main() -> int:
 
     for version in versions:
         if version not in release_index:
-            raise SystemExit(f"{version}: missing from lzma-sdk-sys/releases.toml")
+            raise SystemExit(f"{version}: missing from lzma-sdk-c-sys/releases.toml")
         verify_release(
             version,
             manifest_entry=manifest[version],

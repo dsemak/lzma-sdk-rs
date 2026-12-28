@@ -7,7 +7,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::ptr::{self, NonNull};
 use std::slice;
 
-use lzma_sdk_sys::{
+use lzma_sdk_c_sys::{
     ESzSeek, ESzSeek_SZ_SEEK_CUR, ESzSeek_SZ_SEEK_END, ESzSeek_SZ_SEEK_SET, ISeekInStream, Int64,
     SRes, SZ_ERROR_PARAM, SZ_ERROR_READ, SZ_OK,
 };
@@ -18,19 +18,19 @@ type SeekInStreamCallbackPtr = *mut c_void;
 #[cfg(feature = "sdk-19-00")]
 type SeekInStreamCallbackPtr = *const ISeekInStream;
 #[cfg(any(feature = "sdk-23-01", feature = "sdk-26-00"))]
-type SeekInStreamCallbackPtr = lzma_sdk_sys::ISeekInStreamPtr;
+type SeekInStreamCallbackPtr = lzma_sdk_c_sys::ISeekInStreamPtr;
 
 /// FFI pointer for look-in-stream vtable.
 #[cfg(any(feature = "sdk-16-04", feature = "sdk-19-00"))]
-type LookInStreamApiPtr = *mut lzma_sdk_sys::ILookInStream;
+type LookInStreamApiPtr = *mut lzma_sdk_c_sys::ILookInStream;
 #[cfg(any(feature = "sdk-23-01", feature = "sdk-26-00"))]
-type LookInStreamApiPtr = lzma_sdk_sys::ILookInStreamPtr;
+type LookInStreamApiPtr = lzma_sdk_c_sys::ILookInStreamPtr;
 
 /// SDK struct that adds the lookahead buffer to a seekable stream. Its vtable is the first field.
 #[cfg(feature = "sdk-16-04")]
-type SdkLookStream = lzma_sdk_sys::CLookToRead;
+type SdkLookStream = lzma_sdk_c_sys::CLookToRead;
 #[cfg(not(feature = "sdk-16-04"))]
-type SdkLookStream = lzma_sdk_sys::CLookToRead2;
+type SdkLookStream = lzma_sdk_c_sys::CLookToRead2;
 
 /// Size of the lookahead buffer. SDK 16.04 has a buffer inside its struct.
 #[cfg(not(feature = "sdk-16-04"))]
@@ -248,12 +248,12 @@ impl LookStream {
             let look_stream = &raw mut (*raw).look_stream;
             (*look_stream).realStream = (&raw mut (*raw).seek_stream).cast();
             #[cfg(feature = "sdk-16-04")]
-            lzma_sdk_sys::LookToRead_CreateVTable(look_stream, 0);
+            lzma_sdk_c_sys::LookToRead_CreateVTable(look_stream, 0);
             #[cfg(not(feature = "sdk-16-04"))]
             {
                 (*look_stream).buf = (*raw).look_buffer.as_mut_ptr();
                 (*look_stream).bufSize = LOOK_BUFFER_SIZE;
-                lzma_sdk_sys::LookToRead2_CreateVTable(look_stream, 0);
+                lzma_sdk_c_sys::LookToRead2_CreateVTable(look_stream, 0);
             }
         }
 
@@ -300,7 +300,7 @@ mod tests {
     use std::io::{self, Read, Seek, SeekFrom};
     use std::sync::{Arc, Mutex};
 
-    use lzma_sdk_sys::{SRes, SZ_OK};
+    use lzma_sdk_c_sys::{SRes, SZ_OK};
 
     use super::{seek_in_stream_read, SeekInStream, MAX_READ_SIZE};
 

@@ -227,7 +227,7 @@ impl BranchConverter {
 #[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04", feature = "sdk-19-00"))]
 fn convert_x86(data: &mut [u8], pc: u32, state: &mut u32, encode: bool) -> usize {
     unsafe {
-        lzma_sdk_sys::x86_Convert(data.as_mut_ptr(), data.len(), pc, state, i32::from(encode))
+        lzma_sdk_c_sys::x86_Convert(data.as_mut_ptr(), data.len(), pc, state, i32::from(encode))
     }
 }
 
@@ -236,9 +236,9 @@ fn convert_x86(data: &mut [u8], pc: u32, state: &mut u32, encode: bool) -> usize
 fn convert_x86(data: &mut [u8], pc: u32, state: &mut u32, encode: bool) -> usize {
     unsafe {
         let end = if encode {
-            lzma_sdk_sys::z7_BranchConvSt_X86_Enc(data.as_mut_ptr(), data.len(), pc, state)
+            lzma_sdk_c_sys::z7_BranchConvSt_X86_Enc(data.as_mut_ptr(), data.len(), pc, state)
         } else {
-            lzma_sdk_sys::z7_BranchConvSt_X86_Dec(data.as_mut_ptr(), data.len(), pc, state)
+            lzma_sdk_c_sys::z7_BranchConvSt_X86_Dec(data.as_mut_ptr(), data.len(), pc, state)
         };
         ptr_diff(data.as_mut_ptr(), end)
     }
@@ -251,19 +251,19 @@ fn convert_branch(data: &mut [u8], pc: u32, filter: BranchFilter, encode: bool) 
     unsafe {
         match filter {
             BranchFilter::Arm => {
-                lzma_sdk_sys::ARM_Convert(data.as_mut_ptr(), data.len(), pc, encoding)
+                lzma_sdk_c_sys::ARM_Convert(data.as_mut_ptr(), data.len(), pc, encoding)
             }
             BranchFilter::ArmThumb => {
-                lzma_sdk_sys::ARMT_Convert(data.as_mut_ptr(), data.len(), pc, encoding)
+                lzma_sdk_c_sys::ARMT_Convert(data.as_mut_ptr(), data.len(), pc, encoding)
             }
             BranchFilter::PowerPc => {
-                lzma_sdk_sys::PPC_Convert(data.as_mut_ptr(), data.len(), pc, encoding)
+                lzma_sdk_c_sys::PPC_Convert(data.as_mut_ptr(), data.len(), pc, encoding)
             }
             BranchFilter::Sparc => {
-                lzma_sdk_sys::SPARC_Convert(data.as_mut_ptr(), data.len(), pc, encoding)
+                lzma_sdk_c_sys::SPARC_Convert(data.as_mut_ptr(), data.len(), pc, encoding)
             }
             BranchFilter::Ia64 => {
-                lzma_sdk_sys::IA64_Convert(data.as_mut_ptr(), data.len(), pc, encoding)
+                lzma_sdk_c_sys::IA64_Convert(data.as_mut_ptr(), data.len(), pc, encoding)
             }
             BranchFilter::Arm64 => unsupported_branch_filter(ARM64_UNSUPPORTED),
             BranchFilter::RiscV => unsupported_branch_filter(RISCV_UNSUPPORTED),
@@ -323,48 +323,48 @@ unsafe fn convert_aligned_branch(
     unsafe {
         let end = match (filter, encode) {
             (BranchFilter::Arm64, true) => {
-                lzma_sdk_sys::z7_BranchConv_ARM64_Enc(data.as_mut_ptr(), data.len(), pc)
+                lzma_sdk_c_sys::z7_BranchConv_ARM64_Enc(data.as_mut_ptr(), data.len(), pc)
             }
             (BranchFilter::Arm64, false) => {
-                lzma_sdk_sys::z7_BranchConv_ARM64_Dec(data.as_mut_ptr(), data.len(), pc)
+                lzma_sdk_c_sys::z7_BranchConv_ARM64_Dec(data.as_mut_ptr(), data.len(), pc)
             }
             (BranchFilter::Arm, true) => {
-                lzma_sdk_sys::z7_BranchConv_ARM_Enc(data.as_mut_ptr(), data.len(), pc)
+                lzma_sdk_c_sys::z7_BranchConv_ARM_Enc(data.as_mut_ptr(), data.len(), pc)
             }
             (BranchFilter::Arm, false) => {
-                lzma_sdk_sys::z7_BranchConv_ARM_Dec(data.as_mut_ptr(), data.len(), pc)
+                lzma_sdk_c_sys::z7_BranchConv_ARM_Dec(data.as_mut_ptr(), data.len(), pc)
             }
             (BranchFilter::ArmThumb, true) => {
-                lzma_sdk_sys::z7_BranchConv_ARMT_Enc(data.as_mut_ptr(), data.len(), pc)
+                lzma_sdk_c_sys::z7_BranchConv_ARMT_Enc(data.as_mut_ptr(), data.len(), pc)
             }
             (BranchFilter::ArmThumb, false) => {
-                lzma_sdk_sys::z7_BranchConv_ARMT_Dec(data.as_mut_ptr(), data.len(), pc)
+                lzma_sdk_c_sys::z7_BranchConv_ARMT_Dec(data.as_mut_ptr(), data.len(), pc)
             }
             (BranchFilter::PowerPc, true) => {
-                lzma_sdk_sys::z7_BranchConv_PPC_Enc(data.as_mut_ptr(), data.len(), pc)
+                lzma_sdk_c_sys::z7_BranchConv_PPC_Enc(data.as_mut_ptr(), data.len(), pc)
             }
             (BranchFilter::PowerPc, false) => {
-                lzma_sdk_sys::z7_BranchConv_PPC_Dec(data.as_mut_ptr(), data.len(), pc)
+                lzma_sdk_c_sys::z7_BranchConv_PPC_Dec(data.as_mut_ptr(), data.len(), pc)
             }
             (BranchFilter::Sparc, true) => {
-                lzma_sdk_sys::z7_BranchConv_SPARC_Enc(data.as_mut_ptr(), data.len(), pc)
+                lzma_sdk_c_sys::z7_BranchConv_SPARC_Enc(data.as_mut_ptr(), data.len(), pc)
             }
             (BranchFilter::Sparc, false) => {
-                lzma_sdk_sys::z7_BranchConv_SPARC_Dec(data.as_mut_ptr(), data.len(), pc)
+                lzma_sdk_c_sys::z7_BranchConv_SPARC_Dec(data.as_mut_ptr(), data.len(), pc)
             }
             (BranchFilter::Ia64, true) => {
-                lzma_sdk_sys::z7_BranchConv_IA64_Enc(data.as_mut_ptr(), data.len(), pc)
+                lzma_sdk_c_sys::z7_BranchConv_IA64_Enc(data.as_mut_ptr(), data.len(), pc)
             }
             (BranchFilter::Ia64, false) => {
-                lzma_sdk_sys::z7_BranchConv_IA64_Dec(data.as_mut_ptr(), data.len(), pc)
+                lzma_sdk_c_sys::z7_BranchConv_IA64_Dec(data.as_mut_ptr(), data.len(), pc)
             }
             #[cfg(feature = "sdk-26-00")]
             (BranchFilter::RiscV, true) => {
-                lzma_sdk_sys::z7_BranchConv_RISCV_Enc(data.as_mut_ptr(), data.len(), pc)
+                lzma_sdk_c_sys::z7_BranchConv_RISCV_Enc(data.as_mut_ptr(), data.len(), pc)
             }
             #[cfg(feature = "sdk-26-00")]
             (BranchFilter::RiscV, false) => {
-                lzma_sdk_sys::z7_BranchConv_RISCV_Dec(data.as_mut_ptr(), data.len(), pc)
+                lzma_sdk_c_sys::z7_BranchConv_RISCV_Dec(data.as_mut_ptr(), data.len(), pc)
             }
             #[cfg(feature = "sdk-23-01")]
             (BranchFilter::RiscV, _) => unsupported_branch_filter(RISCV_UNSUPPORTED),
@@ -428,7 +428,7 @@ impl DeltaFilter {
     pub fn reset(&mut self) {
         // SAFETY: `self.state` points to the exact 256-byte state buffer required by the SDK.
         unsafe {
-            lzma_sdk_sys::Delta_Init(self.state.as_mut_ptr());
+            lzma_sdk_c_sys::Delta_Init(self.state.as_mut_ptr());
         }
     }
 
@@ -443,7 +443,7 @@ impl DeltaFilter {
     pub fn encode_in_place(&mut self, data: &mut [u8]) {
         // SAFETY: The SDK mutates the provided byte slice in place and the state buffer is valid.
         unsafe {
-            lzma_sdk_sys::Delta_Encode(
+            lzma_sdk_c_sys::Delta_Encode(
                 self.state.as_mut_ptr(),
                 self.distance,
                 data.as_mut_ptr(),
@@ -463,7 +463,7 @@ impl DeltaFilter {
     pub fn decode_in_place(&mut self, data: &mut [u8]) {
         // SAFETY: The SDK mutates the provided byte slice in place and the state buffer is valid.
         unsafe {
-            lzma_sdk_sys::Delta_Decode(
+            lzma_sdk_c_sys::Delta_Decode(
                 self.state.as_mut_ptr(),
                 self.distance,
                 data.as_mut_ptr(),

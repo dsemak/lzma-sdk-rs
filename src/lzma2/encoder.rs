@@ -27,7 +27,7 @@ pub struct CompressedData {
 
 /// Wrapper for the `LZMA2` encoder handle.
 struct EncoderHandle {
-    handle: lzma_sdk_sys::CLzma2EncHandle,
+    handle: lzma_sdk_c_sys::CLzma2EncHandle,
 }
 
 impl EncoderHandle {
@@ -43,7 +43,7 @@ impl EncoderHandle {
     /// Returns an error if the encoder handle failed to create.
     fn new() -> Result<Self> {
         // SAFETY: The allocator pointers come from the SDK and remain valid for the process lifetime.
-        let handle = unsafe { lzma_sdk_sys::Lzma2Enc_Create(alloc(), alloc()) };
+        let handle = unsafe { lzma_sdk_c_sys::Lzma2Enc_Create(alloc(), alloc()) };
 
         if handle.is_null() {
             return Err(Error::Mem);
@@ -57,7 +57,7 @@ impl Drop for EncoderHandle {
     fn drop(&mut self) {
         // SAFETY: `self.handle` was created by `Lzma2Enc_Create` and is owned by this wrapper.
         unsafe {
-            lzma_sdk_sys::Lzma2Enc_Destroy(self.handle);
+            lzma_sdk_c_sys::Lzma2Enc_Destroy(self.handle);
         }
     }
 }
@@ -218,22 +218,22 @@ pub fn compress(input: &[u8], options: &Lzma2Options) -> Result<CompressedData> 
     let encoder = EncoderHandle::new()?;
 
     // SAFETY: `encoder.handle` is a live SDK encoder and `raw_props` points to a valid props struct.
-    let code = unsafe { lzma_sdk_sys::Lzma2Enc_SetProps(encoder.handle, &raw_props) };
+    let code = unsafe { lzma_sdk_c_sys::Lzma2Enc_SetProps(encoder.handle, &raw_props) };
 
-    if code != lzma_sdk_sys::SZ_OK as i32 {
+    if code != lzma_sdk_c_sys::SZ_OK as i32 {
         return Err(map_status(code));
     }
 
     #[cfg(any(feature = "sdk-19-00", feature = "sdk-23-01", feature = "sdk-26-00"))]
     // SAFETY: The encoder handle is valid and the provided size describes the in-memory input slice.
     unsafe {
-        lzma_sdk_sys::Lzma2Enc_SetDataSize(encoder.handle, input.len() as u64);
+        lzma_sdk_c_sys::Lzma2Enc_SetDataSize(encoder.handle, input.len() as u64);
     }
 
     // SAFETY: The encoder handle has already accepted its properties, so querying the encoded
     // property byte is valid for the lifetime of the handle.
     let property =
-        Lzma2Property::new(unsafe { lzma_sdk_sys::Lzma2Enc_WriteProperties(encoder.handle) });
+        Lzma2Property::new(unsafe { lzma_sdk_c_sys::Lzma2Enc_WriteProperties(encoder.handle) });
 
     let mut compressed =
         Vec::with_capacity(input.len().saturating_add(ENCODE_OUTPUT_CAPACITY_SLACK));
@@ -246,7 +246,7 @@ pub fn compress(input: &[u8], options: &Lzma2Options) -> Result<CompressedData> 
 
         // SAFETY: The encoder handle is valid and both stream wrappers outlive the call.
         unsafe {
-            lzma_sdk_sys::Lzma2Enc_Encode(
+            lzma_sdk_c_sys::Lzma2Enc_Encode(
                 encoder.handle,
                 out_stream.as_ptr(),
                 input_stream.as_ptr(),
@@ -259,7 +259,7 @@ pub fn compress(input: &[u8], options: &Lzma2Options) -> Result<CompressedData> 
     // SAFETY: The encoder handle is valid, `out_stream` lives for the duration of the call,
     // and the SDK contract permits using an in-memory input buffer with a null input stream.
     let code = unsafe {
-        lzma_sdk_sys::Lzma2Enc_Encode2(
+        lzma_sdk_c_sys::Lzma2Enc_Encode2(
             encoder.handle,
             out_stream.as_ptr(),
             ptr::null_mut(),
@@ -271,7 +271,7 @@ pub fn compress(input: &[u8], options: &Lzma2Options) -> Result<CompressedData> 
         )
     };
 
-    if code != lzma_sdk_sys::SZ_OK as i32 {
+    if code != lzma_sdk_c_sys::SZ_OK as i32 {
         return Err(map_status(code));
     }
 

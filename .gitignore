@@ -3,5 +3,5 @@
 /.venv
 /__pycache__
 /.pytest_cache
-/lzma-sdk-sys/cache
+/lzma-sdk-c-sys/cache
 *.pyc

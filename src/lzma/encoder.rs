@@ -192,7 +192,7 @@ fn compress(input: &[u8], options: &LzmaOptions) -> Result<CompressedData> {
         // SAFETY: All pointers are derived from live Rust slices/vectors, output capacity is
         // tracked by `output_len`, and allocator pointers come from the SDK's global allocator.
         let code = unsafe {
-            lzma_sdk_sys::LzmaEncode(
+            lzma_sdk_c_sys::LzmaEncode(
                 output.as_mut_ptr(),
                 &mut output_len,
                 input.as_ptr(),
@@ -207,7 +207,7 @@ fn compress(input: &[u8], options: &LzmaOptions) -> Result<CompressedData> {
             )
         };
 
-        if code == lzma_sdk_sys::SZ_OK as i32 {
+        if code == lzma_sdk_c_sys::SZ_OK as i32 {
             output.truncate(output_len);
             return Ok(CompressedData {
                 props: encoded_props,
@@ -216,7 +216,7 @@ fn compress(input: &[u8], options: &LzmaOptions) -> Result<CompressedData> {
             });
         }
 
-        if code == lzma_sdk_sys::SZ_ERROR_OUTPUT_EOF as i32 {
+        if code == lzma_sdk_c_sys::SZ_ERROR_OUTPUT_EOF as i32 {
             capacity = grow_capacity(capacity)?;
             continue;
         }

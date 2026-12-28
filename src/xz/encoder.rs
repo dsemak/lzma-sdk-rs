@@ -175,9 +175,9 @@ pub(crate) fn compress(input: &[u8], options: &XzOptions) -> Result<CompressedDa
 
     if input.is_empty() {
         // SAFETY: `out_stream` owns a live `Vec<u8>` for the duration of this call.
-        let code = unsafe { lzma_sdk_sys::Xz_EncodeEmpty(out_stream.as_ptr()) };
+        let code = unsafe { lzma_sdk_c_sys::Xz_EncodeEmpty(out_stream.as_ptr()) };
 
-        if code != lzma_sdk_sys::SZ_OK as i32 {
+        if code != lzma_sdk_c_sys::SZ_OK as i32 {
             return Err(map_status(code));
         }
 
@@ -193,7 +193,7 @@ pub(crate) fn compress(input: &[u8], options: &XzOptions) -> Result<CompressedDa
     #[cfg(feature = "sdk-9-20")]
     // SAFETY: The stream wrappers and property struct remain live for the duration of the call.
     let code = unsafe {
-        lzma_sdk_sys::Xz_Encode(
+        lzma_sdk_c_sys::Xz_Encode(
             out_stream.as_ptr(),
             input_stream.as_ptr(),
             &props,
@@ -205,7 +205,7 @@ pub(crate) fn compress(input: &[u8], options: &XzOptions) -> Result<CompressedDa
     #[cfg(feature = "sdk-16-04")]
     // SAFETY: The stream wrappers and property struct remain live for the duration of the call.
     let code = props.with_raw(|raw_props| unsafe {
-        lzma_sdk_sys::Xz_Encode(
+        lzma_sdk_c_sys::Xz_Encode(
             out_stream.as_ptr(),
             input_stream.as_ptr(),
             raw_props,
@@ -216,7 +216,7 @@ pub(crate) fn compress(input: &[u8], options: &XzOptions) -> Result<CompressedDa
     #[cfg(feature = "sdk-19-00")]
     // SAFETY: The stream wrappers and property struct remain live for the duration of the call.
     let code = unsafe {
-        lzma_sdk_sys::Xz_Encode(
+        lzma_sdk_c_sys::Xz_Encode(
             out_stream.as_ptr(),
             input_stream.as_ptr(),
             &props,
@@ -227,7 +227,7 @@ pub(crate) fn compress(input: &[u8], options: &XzOptions) -> Result<CompressedDa
     #[cfg(any(feature = "sdk-23-01", feature = "sdk-26-00"))]
     // SAFETY: The stream wrappers and property struct remain live for the duration of the call.
     let code = unsafe {
-        lzma_sdk_sys::Xz_Encode(
+        lzma_sdk_c_sys::Xz_Encode(
             out_stream.as_ptr(),
             input_stream.as_ptr(),
             &props,
@@ -235,7 +235,7 @@ pub(crate) fn compress(input: &[u8], options: &XzOptions) -> Result<CompressedDa
         )
     };
 
-    if code != lzma_sdk_sys::SZ_OK as i32 {
+    if code != lzma_sdk_c_sys::SZ_OK as i32 {
         return Err(map_status(code));
     }
 

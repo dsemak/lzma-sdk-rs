@@ -10,7 +10,7 @@ use crate::error::{invalid_option, map_status, Error};
 use crate::lzma::options::{LiteralContextBits, LiteralPosBits, PosBits, MIN_DICT_SIZE};
 
 /// Number of bytes in the encoded raw-LZMA properties header.
-pub const LZMA_PROPS_SIZE: usize = lzma_sdk_sys::LZMA_PROPS_SIZE as usize;
+pub const LZMA_PROPS_SIZE: usize = lzma_sdk_c_sys::LZMA_PROPS_SIZE as usize;
 
 /// Typed representation of the five-byte raw `LZMA` properties blob.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,16 +74,16 @@ impl Props {
     ///
     /// Returns an error if the encoded properties are not a valid raw `LZMA` properties block.
     pub fn decode(encoded: &[u8; LZMA_PROPS_SIZE]) -> Result<Self, Error> {
-        let mut props = MaybeUninit::<lzma_sdk_sys::CLzmaProps>::zeroed();
+        let mut props = MaybeUninit::<lzma_sdk_c_sys::CLzmaProps>::zeroed();
 
         // SAFETY: `props` points to uninitialized storage for `CProps`, and `encoded`
         // is a valid 5-byte property payload required by the SDK.
         let code = unsafe {
             let encoded_len = u32::try_from(encoded.len()).map_err(|_| Error::SizeOverflow)?;
-            lzma_sdk_sys::LzmaProps_Decode(props.as_mut_ptr(), encoded.as_ptr(), encoded_len)
+            lzma_sdk_c_sys::LzmaProps_Decode(props.as_mut_ptr(), encoded.as_ptr(), encoded_len)
         };
 
-        if code != lzma_sdk_sys::SZ_OK as i32 {
+        if code != lzma_sdk_c_sys::SZ_OK as i32 {
             return Err(map_status(code));
         }
 

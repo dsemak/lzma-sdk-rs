@@ -1,0 +1,12 @@
+[package]
+name = "lzma-sdk-bindgen"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+# The bindgen version is written to the generated files.
+bindgen = "=0.72.1"
+
+# Not a member of the main workspace, so that its `Cargo.lock` does not need bindgen.
+[workspace]

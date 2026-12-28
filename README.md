@@ -14,8 +14,8 @@ Upstream references:
 This repository is split into a few straightforward parts:
 
 - `src/` with the safe Rust API
-- `lzma-sdk-sys/` with vendored upstream snapshots, FFI generation, build glue, and import tooling
-- `docs/` with update and source verification notes
+- `lzma-sdk-c-sys/` with vendored upstream snapshots, generated FFI bindings, build glue, and import tooling
+- `lzma-sdk-c-sys/docs/` with update and source verification notes
 
 ## API Overview
 
@@ -252,6 +252,11 @@ assert_eq!(restored, payload);
   compatibility and future work, but they should not be treated as real multi-threaded execution
   today.
 
+## Building
+
+The build needs a C compiler. The Rust bindings are part of the repository, so `libclang` is not
+needed.
+
 ## Feature Flags
 
 Pick exactly one mirrored SDK version feature:
@@ -268,8 +273,8 @@ The default is `sdk-26-00`. These features are mutually exclusive.
 
 If you need to refresh the vendored SDK or verify where a snapshot came from:
 
-- see `lzma-sdk-sys/README.md` for the mirror layout and import flow
-- see `lzma-sdk-sys/docs/UPDATE.md` and `lzma-sdk-sys/docs/SOURCE-VERIFICATION.md` for the
+- see `lzma-sdk-c-sys/README.md` for the mirror layout and import flow
+- see `lzma-sdk-c-sys/docs/UPDATE.md` and `lzma-sdk-c-sys/docs/SOURCE-VERIFICATION.md` for the
   operational details
 
 ## License

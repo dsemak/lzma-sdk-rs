@@ -54,10 +54,10 @@ pub enum FinishMode {
 }
 
 impl FinishMode {
-    pub(crate) fn as_raw(self) -> lzma_sdk_sys::ELzmaFinishMode {
+    pub(crate) fn as_raw(self) -> lzma_sdk_c_sys::ELzmaFinishMode {
         match self {
-            Self::Any => lzma_sdk_sys::ELzmaFinishMode_LZMA_FINISH_ANY,
-            Self::End => lzma_sdk_sys::ELzmaFinishMode_LZMA_FINISH_END,
+            Self::Any => lzma_sdk_c_sys::ELzmaFinishMode_LZMA_FINISH_ANY,
+            Self::End => lzma_sdk_c_sys::ELzmaFinishMode_LZMA_FINISH_END,
         }
     }
 }

@@ -27,7 +27,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--all",
         action="store_true",
-        help="Import every release listed in lzma-sdk-sys/releases.toml.",
+        help="Import every release listed in lzma-sdk-c-sys/releases.toml.",
     )
     parser.add_argument(
         "--force-download",

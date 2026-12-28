@@ -37,10 +37,10 @@ impl Check {
     ))]
     fn as_raw(self) -> u32 {
         match self {
-            Self::None => lzma_sdk_sys::XZ_CHECK_NO,
-            Self::Crc32 => lzma_sdk_sys::XZ_CHECK_CRC32,
-            Self::Crc64 => lzma_sdk_sys::XZ_CHECK_CRC64,
-            Self::Sha256 => lzma_sdk_sys::XZ_CHECK_SHA256,
+            Self::None => lzma_sdk_c_sys::XZ_CHECK_NO,
+            Self::Crc32 => lzma_sdk_c_sys::XZ_CHECK_CRC32,
+            Self::Crc64 => lzma_sdk_c_sys::XZ_CHECK_CRC64,
+            Self::Sha256 => lzma_sdk_c_sys::XZ_CHECK_SHA256,
         }
     }
 }
@@ -48,19 +48,19 @@ impl Check {
 #[cfg(feature = "sdk-16-04")]
 #[derive(Debug)]
 pub struct RawProps {
-    lzma2_props: lzma_sdk_sys::CLzma2EncProps,
-    filter_props: Option<lzma_sdk_sys::CXzFilterProps>,
+    lzma2_props: lzma_sdk_c_sys::CLzma2EncProps,
+    filter_props: Option<lzma_sdk_c_sys::CXzFilterProps>,
     check_id: u32,
 }
 
 #[cfg(feature = "sdk-16-04")]
 impl RawProps {
-    pub(crate) fn with_raw<R>(&self, f: impl FnOnce(*const lzma_sdk_sys::CXzProps) -> R) -> R {
-        let mut props = std::mem::MaybeUninit::<lzma_sdk_sys::CXzProps>::zeroed();
+    pub(crate) fn with_raw<R>(&self, f: impl FnOnce(*const lzma_sdk_c_sys::CXzProps) -> R) -> R {
+        let mut props = std::mem::MaybeUninit::<lzma_sdk_c_sys::CXzProps>::zeroed();
 
         // SAFETY: `props` is valid storage for the SDK to initialize with defaults.
         unsafe {
-            lzma_sdk_sys::XzProps_Init(props.as_mut_ptr());
+            lzma_sdk_c_sys::XzProps_Init(props.as_mut_ptr());
         }
 
         // SAFETY: `XzProps_Init` populated the struct with valid defaults.
@@ -203,7 +203,7 @@ impl Options {
 
     /// Converts these options into the raw SDK encoder properties structure.
     #[cfg(feature = "sdk-9-20")]
-    pub fn to_raw_props(&self) -> Result<lzma_sdk_sys::CLzma2EncProps> {
+    pub fn to_raw_props(&self) -> Result<lzma_sdk_c_sys::CLzma2EncProps> {
         if self.check != Check::Crc32 {
             return Err(Error::UnsupportedFeature(
                 "custom XZ checks require sdk-16-04 or newer".into(),
@@ -248,11 +248,11 @@ impl Options {
             ));
         }
 
-        let mut filter_props = std::mem::MaybeUninit::<lzma_sdk_sys::CXzFilterProps>::zeroed();
+        let mut filter_props = std::mem::MaybeUninit::<lzma_sdk_c_sys::CXzFilterProps>::zeroed();
 
         // SAFETY: `filter_props` points to valid storage for the SDK to initialize with defaults.
         unsafe {
-            lzma_sdk_sys::XzFilterProps_Init(filter_props.as_mut_ptr());
+            lzma_sdk_c_sys::XzFilterProps_Init(filter_props.as_mut_ptr());
         }
 
         // SAFETY: `XzFilterProps_Init` populated the struct with valid defaults.
@@ -261,32 +261,32 @@ impl Options {
         let has_filter = match self.filter {
             Filter::None => false,
             Filter::Delta { distance } => {
-                filter_props.id = lzma_sdk_sys::XZ_ID_Delta;
+                filter_props.id = lzma_sdk_c_sys::XZ_ID_Delta;
                 filter_props.delta = distance;
                 true
             }
             Filter::X86 => {
-                filter_props.id = lzma_sdk_sys::XZ_ID_X86;
+                filter_props.id = lzma_sdk_c_sys::XZ_ID_X86;
                 true
             }
             Filter::PowerPc => {
-                filter_props.id = lzma_sdk_sys::XZ_ID_PPC;
+                filter_props.id = lzma_sdk_c_sys::XZ_ID_PPC;
                 true
             }
             Filter::IA64 => {
-                filter_props.id = lzma_sdk_sys::XZ_ID_IA64;
+                filter_props.id = lzma_sdk_c_sys::XZ_ID_IA64;
                 true
             }
             Filter::Arm => {
-                filter_props.id = lzma_sdk_sys::XZ_ID_ARM;
+                filter_props.id = lzma_sdk_c_sys::XZ_ID_ARM;
                 true
             }
             Filter::ArmThumb => {
-                filter_props.id = lzma_sdk_sys::XZ_ID_ARMT;
+                filter_props.id = lzma_sdk_c_sys::XZ_ID_ARMT;
                 true
             }
             Filter::Sparc => {
-                filter_props.id = lzma_sdk_sys::XZ_ID_SPARC;
+                filter_props.id = lzma_sdk_c_sys::XZ_ID_SPARC;
                 true
             }
             Filter::Arm64 => {
@@ -310,12 +310,12 @@ impl Options {
 
     /// Converts these options into the raw SDK encoder properties structure.
     #[cfg(any(feature = "sdk-19-00", feature = "sdk-23-01", feature = "sdk-26-00"))]
-    pub fn to_raw_props(&self) -> Result<lzma_sdk_sys::CXzProps> {
-        let mut props = std::mem::MaybeUninit::<lzma_sdk_sys::CXzProps>::zeroed();
+    pub fn to_raw_props(&self) -> Result<lzma_sdk_c_sys::CXzProps> {
+        let mut props = std::mem::MaybeUninit::<lzma_sdk_c_sys::CXzProps>::zeroed();
 
         // SAFETY: `props` is valid storage for the SDK to initialize with defaults.
         unsafe {
-            lzma_sdk_sys::XzProps_Init(props.as_mut_ptr());
+            lzma_sdk_c_sys::XzProps_Init(props.as_mut_ptr());
         }
 
         // SAFETY: `XzProps_Init` populated the struct with valid defaults.
@@ -362,23 +362,23 @@ impl Options {
 
         // SAFETY: `props` points to a live filter props struct that the SDK initializes in place.
         unsafe {
-            lzma_sdk_sys::XzFilterProps_Init(&mut props.filterProps);
+            lzma_sdk_c_sys::XzFilterProps_Init(&mut props.filterProps);
         }
 
         match self.filter {
             Filter::None => {}
             Filter::Delta { distance } => {
-                props.filterProps.id = lzma_sdk_sys::XZ_ID_Delta;
+                props.filterProps.id = lzma_sdk_c_sys::XZ_ID_Delta;
                 props.filterProps.delta = distance;
             }
-            Filter::X86 => props.filterProps.id = lzma_sdk_sys::XZ_ID_X86,
-            Filter::PowerPc => props.filterProps.id = lzma_sdk_sys::XZ_ID_PPC,
-            Filter::IA64 => props.filterProps.id = lzma_sdk_sys::XZ_ID_IA64,
-            Filter::Arm => props.filterProps.id = lzma_sdk_sys::XZ_ID_ARM,
-            Filter::ArmThumb => props.filterProps.id = lzma_sdk_sys::XZ_ID_ARMT,
-            Filter::Sparc => props.filterProps.id = lzma_sdk_sys::XZ_ID_SPARC,
+            Filter::X86 => props.filterProps.id = lzma_sdk_c_sys::XZ_ID_X86,
+            Filter::PowerPc => props.filterProps.id = lzma_sdk_c_sys::XZ_ID_PPC,
+            Filter::IA64 => props.filterProps.id = lzma_sdk_c_sys::XZ_ID_IA64,
+            Filter::Arm => props.filterProps.id = lzma_sdk_c_sys::XZ_ID_ARM,
+            Filter::ArmThumb => props.filterProps.id = lzma_sdk_c_sys::XZ_ID_ARMT,
+            Filter::Sparc => props.filterProps.id = lzma_sdk_c_sys::XZ_ID_SPARC,
             #[cfg(any(feature = "sdk-23-01", feature = "sdk-26-00"))]
-            Filter::Arm64 => props.filterProps.id = lzma_sdk_sys::XZ_ID_ARM64,
+            Filter::Arm64 => props.filterProps.id = lzma_sdk_c_sys::XZ_ID_ARM64,
             #[cfg(any(feature = "sdk-19-00", feature = "sdk-16-04"))]
             Filter::Arm64 => {
                 return Err(Error::UnsupportedFeature(
@@ -386,7 +386,7 @@ impl Options {
                 ));
             }
             #[cfg(feature = "sdk-26-00")]
-            Filter::RiscV => props.filterProps.id = lzma_sdk_sys::XZ_ID_RISCV,
+            Filter::RiscV => props.filterProps.id = lzma_sdk_c_sys::XZ_ID_RISCV,
             #[cfg(any(feature = "sdk-19-00", feature = "sdk-23-01", feature = "sdk-16-04"))]
             Filter::RiscV => {
                 return Err(Error::UnsupportedFeature(
@@ -586,14 +586,14 @@ mod tests {
 
         let props = options.to_raw_props().unwrap();
 
-        assert_eq!(props.checkId, lzma_sdk_sys::XZ_CHECK_SHA256);
+        assert_eq!(props.checkId, lzma_sdk_c_sys::XZ_CHECK_SHA256);
         assert_eq!(props.blockSize, 1 << 20);
         assert_eq!(props.numTotalThreads, 3);
         assert_eq!(props.numBlockThreads_Reduced, 4);
         assert_eq!(props.numBlockThreads_Max, 5);
         assert_eq!(props.forceWriteSizesInHeader, 1);
         assert_eq!(props.reduceSize, 1234);
-        assert_eq!(props.filterProps.id, lzma_sdk_sys::XZ_ID_Delta);
+        assert_eq!(props.filterProps.id, lzma_sdk_c_sys::XZ_ID_Delta);
         assert_eq!(props.filterProps.delta, 8);
 
         let unsupported_thread_groups = Options::default().with_num_thread_groups(2).to_raw_props();
@@ -620,7 +620,7 @@ mod tests {
 
         let props = options.to_raw_props().unwrap();
 
-        assert_eq!(props.checkId, lzma_sdk_sys::XZ_CHECK_SHA256);
+        assert_eq!(props.checkId, lzma_sdk_c_sys::XZ_CHECK_SHA256);
         assert_eq!(props.blockSize, 1 << 20);
         assert_eq!(props.numThreadGroups, 2);
         assert_eq!(props.numTotalThreads, 3);
@@ -628,7 +628,7 @@ mod tests {
         assert_eq!(props.numBlockThreads_Max, 5);
         assert_eq!(props.forceWriteSizesInHeader, 1);
         assert_eq!(props.reduceSize, 1234);
-        assert_eq!(props.filterProps.id, lzma_sdk_sys::XZ_ID_Delta);
+        assert_eq!(props.filterProps.id, lzma_sdk_c_sys::XZ_ID_Delta);
         assert_eq!(props.filterProps.delta, 8);
     }
 }

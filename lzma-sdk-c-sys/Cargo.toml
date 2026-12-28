@@ -1,0 +1,30 @@
+[package]
+name = "lzma-sdk-c-sys"
+description = "FFI bindings to the C code of the LZMA SDK, built from the bundled sources"
+version.workspace = true
+edition.workspace = true
+license-file = "../LICENSE"
+repository.workspace = true
+rust-version.workspace = true
+links = "lzma-sdk"
+build = "build.rs"
+keywords = ["lzma", "lzma2", "xz", "7z", "ffi"]
+categories = ["external-ffi-bindings", "compression"]
+include = [
+    "/README.md",
+    "/build.rs",
+    "/build_common.rs",
+    "/lzma-sdk/*/C/*.[ch]",
+    "/src/**/*.rs",
+]
+
+[features]
+default = ["sdk-26-00"]
+sdk-9-20 = []
+sdk-16-04 = []
+sdk-19-00 = []
+sdk-23-01 = []
+sdk-26-00 = []
+
+[build-dependencies]
+cc = "1"

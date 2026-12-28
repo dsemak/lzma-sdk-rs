@@ -126,15 +126,15 @@ pub(crate) fn drain_pending(pending: &[u8], offset: &mut usize, output: &mut [u8
 /// The returned pointer is expected to remain valid
 /// for the lifetime of all LZMA SDK operations in the process.
 #[cfg(not(test))]
-pub(crate) fn alloc() -> *mut lzma_sdk_sys::ISzAlloc {
-    lzma_sdk_sys::default_alloc()
+pub(crate) fn alloc() -> *mut lzma_sdk_c_sys::ISzAlloc {
+    lzma_sdk_c_sys::default_alloc()
 }
 
 /// Ensures that the XZ CRC tables are initialized in the SDK.
 ///
 /// Should be called before any calls to checksum or decode using XZ format.
 pub(crate) fn initialize_xz_crc_tables() {
-    lzma_sdk_sys::initialize_xz_crc_tables()
+    lzma_sdk_c_sys::initialize_xz_crc_tables()
 }
 
 /// Calculates the SDK's CRC32 checksum for a given byte slice.
@@ -149,7 +149,7 @@ pub(crate) fn initialize_xz_crc_tables() {
 pub fn crc32(data: &[u8]) -> u32 {
     initialize_xz_crc_tables();
     // SAFETY: The CRC tables are initialized above, and `data` is valid for `data.len()` bytes.
-    unsafe { lzma_sdk_sys::CrcCalc(data.as_ptr().cast(), data.len()) }
+    unsafe { lzma_sdk_c_sys::CrcCalc(data.as_ptr().cast(), data.len()) }
 }
 
 /// Suggests an initial output buffer size for a given input length.
@@ -173,8 +173,8 @@ pub(crate) fn grow_capacity(capacity: usize) -> Result<usize> {
 /// Returns the version string for the upstream SDK snapshot
 /// selected by the active Cargo feature.
 ///
-/// This string is provided by the linked `lzma_sdk_sys` crate and
+/// This string is provided by the linked `lzma_sdk_c_sys` crate and
 /// usually corresponds to the SDK's upstream release or commit.
 pub fn sdk_version() -> &'static str {
-    lzma_sdk_sys::SDK_VERSION
+    lzma_sdk_c_sys::SDK_VERSION
 }

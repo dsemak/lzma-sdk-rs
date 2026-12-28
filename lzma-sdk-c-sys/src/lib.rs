@@ -1,11 +1,13 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![allow(non_camel_case_types, non_snake_case, non_upper_case_globals)]
 
-include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
+include!(concat!("bindings/", env!("LZMA_SDK_C_SYS_BINDINGS")));
 
 use std::ffi::c_void;
 use std::ptr;
 use std::sync::Once;
+
+pub const SDK_VERSION: &str = env!("LZMA_SDK_C_SYS_VERSION");
 
 #[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04"))]
 type AllocCallbackPtr = *mut c_void;
@@ -123,5 +125,71 @@ mod tests {
         } = props;
         assert_ne!(inBufSize_ST, 0);
         assert_ne!(outStep_ST, 0);
+    }
+}
+
+#[cfg(test)]
+mod binding_tests {
+    use super::{
+        CrcCalc, ELzmaStatus, LzmaCompress, LzmaUncompress, SizeT, LZMA_PROPS_SIZE, SZ_OK,
+    };
+
+    #[test]
+    fn enums_are_signed_only_with_msvc() {
+        assert_eq!(ELzmaStatus::MIN != 0, cfg!(target_env = "msvc"));
+    }
+
+    // With 32-bit x86 MSVC the tests below do not link if the calling conventions are wrong.
+    #[test]
+    fn one_call_functions_restore_the_input() {
+        let input = b"one call functions ".repeat(50);
+        let mut compressed = [0_u8; 2048];
+        let mut compressed_len: SizeT = compressed.len();
+        let mut props = [0_u8; LZMA_PROPS_SIZE as usize];
+        let mut props_len: SizeT = props.len();
+        // SAFETY: Every pointer refers to a live buffer of the length passed with it.
+        let result = unsafe {
+            LzmaCompress(
+                compressed.as_mut_ptr(),
+                &mut compressed_len,
+                input.as_ptr(),
+                input.len(),
+                props.as_mut_ptr(),
+                &mut props_len,
+                5,
+                1 << 16,
+                3,
+                0,
+                2,
+                32,
+                1,
+            )
+        };
+        assert_eq!(result, SZ_OK as i32);
+
+        let mut output = vec![0_u8; input.len()];
+        let mut output_len: SizeT = output.len();
+        // SAFETY: Every pointer refers to a live buffer of the length passed with it.
+        let result = unsafe {
+            LzmaUncompress(
+                output.as_mut_ptr(),
+                &mut output_len,
+                compressed.as_ptr(),
+                &mut compressed_len,
+                props.as_ptr(),
+                props_len,
+            )
+        };
+        assert_eq!(result, SZ_OK as i32);
+        assert_eq!(output_len, input.len());
+        assert_eq!(output, input);
+    }
+
+    #[test]
+    fn crc_calc_returns_the_known_value() {
+        super::initialize_xz_crc_tables();
+        // SAFETY: The pointer and length describe a live string, and the CRC table is ready.
+        let crc = unsafe { CrcCalc(b"123456789".as_ptr().cast(), 9) };
+        assert_eq!(crc, 0xCBF4_3926);
     }
 }

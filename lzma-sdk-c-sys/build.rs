@@ -3,17 +3,12 @@ use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
 
-const FEATURE_VERSIONS: &[(&str, &str)] = &[
-    ("CARGO_FEATURE_SDK_9_20", "9.20"),
-    ("CARGO_FEATURE_SDK_16_04", "16.04"),
-    ("CARGO_FEATURE_SDK_19_00", "19.00"),
-    ("CARGO_FEATURE_SDK_23_01", "23.01"),
-    ("CARGO_FEATURE_SDK_26_00", "26.00"),
-];
+#[path = "build_common.rs"]
+mod build_common;
 
-/// Turns off multithreading in the SDK. Some structs in the headers depend on it, so `bindgen` and the
-/// C compiler must get the same defines.
-const SINGLE_THREAD_DEFINES: [&str; 2] = ["Z7_ST", "_7ZIP_ST"];
+use build_common::{
+    bindings_file, supports_lzma2_multithread, FEATURE_VERSIONS, SINGLE_THREAD_DEFINES,
+};
 
 fn selected_version() -> &'static str {
     let selected: Vec<&str> = FEATURE_VERSIONS
@@ -28,8 +23,9 @@ fn selected_version() -> &'static str {
     }
 }
 
-fn supports_lzma2_multithread(version: &str) -> bool {
-    matches!(version, "19.00" | "23.01" | "26.00")
+/// Returns a `target_*` value of the target, or an empty string when it is not set.
+fn target_cfg(name: &str) -> String {
+    env::var(format!("CARGO_CFG_TARGET_{name}")).unwrap_or_default()
 }
 
 fn collect_existing_sources(c_root: &Path, files: &[&str]) -> Vec<PathBuf> {
@@ -88,109 +84,19 @@ fn main() {
     let version = selected_version();
     let c_root = manifest_dir.join("lzma-sdk").join(version).join("C");
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let wrapper = out_dir.join("lzma-sdk-wrapper.h");
     let supports_lzma2_mt = supports_lzma2_multithread(version);
 
     println!("cargo:rerun-if-changed={}", c_root.display());
-    println!("cargo:rustc-env=LZMA_SDK_SYS_VERSION={version}");
-
-    let mut wrapper_headers = vec![
-        "#include \"Alloc.h\"",
-        "#include \"7z.h\"",
-        "#include \"7zCrc.h\"",
-        "#include \"Delta.h\"",
-        "#include \"LzmaLib.h\"",
-        "#include \"LzmaEnc.h\"",
-        "#include \"LzmaDec.h\"",
-        "#include \"Lzma2Enc.h\"",
-        "#include \"Lzma2Dec.h\"",
-        "#include \"Sha256.h\"",
-        "#include \"Xz.h\"",
-        "#include \"XzCrc64.h\"",
-        "#include \"XzEnc.h\"",
-        "#include \"Bra.h\"",
-    ];
-
-    if supports_lzma2_mt {
-        wrapper_headers.push("#include \"Lzma2DecMt.h\"");
-    }
-
-    fs::write(&wrapper, wrapper_headers.join("\n"))
-        .expect("failed to write bindgen wrapper header");
-
-    let mut bindings = bindgen::Builder::default()
-        .header(wrapper.display().to_string())
-        .clang_arg(format!("-I{}", c_root.display()))
-        .clang_args(SINGLE_THREAD_DEFINES.map(|name| format!("-D{name}=1")))
-        .allowlist_function("Lzma.*")
-        .allowlist_function("SeqInStream.*")
-        .allowlist_function("Look.*")
-        .allowlist_function("Sz.*")
-        .allowlist_function("Crc.*")
-        .allowlist_function("Delta.*")
-        .allowlist_function("Sha256.*")
-        .allowlist_function("Xz.*")
-        .allowlist_function("Xzs.*")
-        .allowlist_function("x86_Convert")
-        .allowlist_function("ARM_Convert")
-        .allowlist_function("ARMT_Convert")
-        .allowlist_function("PPC_Convert")
-        .allowlist_function("SPARC_Convert")
-        .allowlist_function("IA64_Convert")
-        .allowlist_function("z7_.*")
-        .allowlist_var("k7zSignature")
-        .allowlist_var("LZMA.*")
-        .allowlist_var("SHA256.*")
-        .allowlist_var("SZ_.*")
-        .allowlist_var("XZ_.*")
-        .allowlist_var("g_Alloc")
-        .allowlist_var("g_AlignedAlloc")
-        .allowlist_type("SRes")
-        .allowlist_type("SizeT")
-        .allowlist_type("UInt16")
-        .allowlist_type("UInt64")
-        .allowlist_type("ISzAlloc")
-        .allowlist_type("ISzAllocPtr")
-        .allowlist_type("ISeqInStream")
-        .allowlist_type("ISeqInStreamPtr")
-        .allowlist_type("ISeqOutStream")
-        .allowlist_type("ISeqOutStreamPtr")
-        .allowlist_type("ISeekInStream")
-        .allowlist_type("ISeekInStreamPtr")
-        .allowlist_type("ILookInStream")
-        .allowlist_type("ILookInStreamPtr")
-        .allowlist_type("ICompressProgress")
-        .allowlist_type("ICompressProgressPtr")
-        .allowlist_type("CLookToRead")
-        .allowlist_type("CLookToRead2")
-        .allowlist_type("CSz.*")
-        .allowlist_type("CSha256")
-        .allowlist_type("CLzma.*")
-        .allowlist_type("ELzma.*")
-        .allowlist_type("CXzs")
-        .allowlist_type("CXzStream")
-        .allowlist_type("CXzBlock")
-        .allowlist_type("CXzBlockSizes")
-        .allowlist_type("CXzCheck")
-        .allowlist_type("CXz.*")
-        .allowlist_type("ECoder.*")
-        .use_core()
-        .layout_tests(false)
-        .generate_comments(false)
-        .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()))
-        .raw_line("pub const SDK_VERSION: &str = env!(\"LZMA_SDK_SYS_VERSION\");");
-
-    if supports_lzma2_mt {
-        bindings = bindings.allowlist_type("CLzma2DecMt.*");
-    }
-
-    let bindings = bindings
-        .generate()
-        .expect("failed to generate LZMA SDK bindings");
-
-    bindings
-        .write_to_file(out_dir.join("bindings.rs"))
-        .expect("failed to write generated bindings");
+    println!("cargo:rustc-env=LZMA_SDK_C_SYS_VERSION={version}");
+    println!(
+        "cargo:rustc-env=LZMA_SDK_C_SYS_BINDINGS={}",
+        bindings_file(
+            version,
+            &target_cfg("OS"),
+            &target_cfg("ENV"),
+            &target_cfg("ARCH")
+        )
+    );
 
     let mut sources = collect_existing_sources(
         &c_root,
