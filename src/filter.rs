@@ -4,7 +4,10 @@
 //! including support for stateful branch conversion (for various CPU architectures) and
 //! delta filters (typically used for compressing image or other structured data).
 
-use crate::error::{invalid_option, Result};
+use crate::error::{invalid_option, Error, Result};
+
+const ARM64_UNSUPPORTED: &str = "ARM64 branch filters require sdk-23-01 or newer";
+const RISCV_UNSUPPORTED: &str = "RISC-V branch filters require sdk-26-00 or newer";
 
 /// BranchMode indicates whether an associated branch conversion filter transforms code for compression
 /// (Encode) or restores it after decompression (Decode).
@@ -39,6 +42,27 @@ pub enum BranchFilter {
     RiscV,
 }
 
+impl BranchFilter {
+    /// Returns whether the selected SDK version has this filter.
+    ///
+    /// [`Self::Arm64`] needs `sdk-23-01` or newer and [`Self::RiscV`] needs `sdk-26-00`. All
+    /// versions have the other filters.
+    pub fn is_supported(self) -> bool {
+        self.unsupported_message().is_none()
+    }
+
+    /// Returns the reason why the selected SDK version does not have this filter.
+    fn unsupported_message(self) -> Option<&'static str> {
+        match self {
+            Self::Arm64 if cfg!(not(any(feature = "sdk-23-01", feature = "sdk-26-00"))) => {
+                Some(ARM64_UNSUPPORTED)
+            }
+            Self::RiscV if cfg!(not(feature = "sdk-26-00")) => Some(RISCV_UNSUPPORTED),
+            _ => None,
+        }
+    }
+}
+
 /// BranchConverter implements a stateful, incremental branch instruction code transformer for
 /// various architectures. Used for branch conversion filters that operate in-place on byte buffers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +81,10 @@ impl BranchConverter {
     /// Construct a new [`BranchConverter`] for the provided architecture, conversion direction,
     /// and starting virtual address.
     ///
+    /// This does not check that the SDK has the filter: with an unsupported one,
+    /// [`Self::transform_in_place`] panics. Use [`Self::try_new`] if the filter comes from
+    /// untrusted data.
+    ///
     /// # Arguments
     ///
     /// * `filter` - The desired CPU ISA transformation (see [`BranchFilter`]).
@@ -74,6 +102,24 @@ impl BranchConverter {
         }
     }
 
+    /// Construct a new [`BranchConverter`], checking that the selected SDK version has the filter.
+    ///
+    /// # Arguments
+    ///
+    /// * `filter` - The desired CPU ISA transformation (see [`BranchFilter`]).
+    /// * `mode` - Conversion direction: encode or decode (see [`BranchMode`]).
+    /// * `start_pc` - Virtual instruction pointer to use as the base for code relative offsets.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::UnsupportedFeature`] if [`BranchFilter::is_supported`] is `false`.
+    pub fn try_new(filter: BranchFilter, mode: BranchMode, start_pc: u32) -> Result<Self> {
+        match filter.unsupported_message() {
+            Some(message) => Err(Error::UnsupportedFeature(message.to_string())),
+            None => Ok(Self::new(filter, mode, start_pc)),
+        }
+    }
+
     /// Reset the converter's internal state and program counter to the beginning of a new stream or chunk.
     ///
     /// # Arguments
@@ -87,6 +133,10 @@ impl BranchConverter {
     /// Perform in-place branch transformation on a buffer slice using the current state of the converter,
     /// updating the internal instruction pointer as appropriate.
     ///
+    /// With `sdk-23-01` and newer, all filters except x86 need aligned data: 16 bytes for IA-64, 2 for
+    /// ARM Thumb and RISC-V, 4 for the others. Other data is converted through a temporary copy of the
+    /// same size, so pass large unaligned buffers in smaller chunks.
+    ///
     /// # Arguments
     ///
     /// * `data` - The mutable byte slice containing machine code to transform.
@@ -94,6 +144,10 @@ impl BranchConverter {
     /// # Returns
     ///
     /// The number of bytes processed (may be less than input length if an incomplete instruction was left at end).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `data` is not empty and the selected SDK version does not have the filter.
     pub fn transform_in_place(&mut self, data: &mut [u8]) -> usize {
         if data.is_empty() {
             return 0;
@@ -145,9 +199,7 @@ impl BranchConverter {
                 convert_branch(data, self.pc, BranchFilter::Arm64, false)
             }
             #[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04", feature = "sdk-19-00"))]
-            (BranchFilter::Arm64, _) => {
-                unsupported_branch_filter("ARM64 branch filters require sdk-23-01 or newer")
-            }
+            (BranchFilter::Arm64, _) => unsupported_branch_filter(ARM64_UNSUPPORTED),
             #[cfg(feature = "sdk-26-00")]
             (BranchFilter::RiscV, BranchMode::Encode) => {
                 convert_branch(data, self.pc, BranchFilter::RiscV, true)
@@ -162,9 +214,7 @@ impl BranchConverter {
                 feature = "sdk-19-00",
                 feature = "sdk-23-01"
             ))]
-            (BranchFilter::RiscV, _) => {
-                unsupported_branch_filter("RISC-V branch filters require sdk-26-00 or newer")
-            }
+            (BranchFilter::RiscV, _) => unsupported_branch_filter(RISCV_UNSUPPORTED),
         };
 
         self.pc = self.pc.wrapping_add(processed as u32);
@@ -215,20 +265,61 @@ fn convert_branch(data: &mut [u8], pc: u32, filter: BranchFilter, encode: bool) 
             BranchFilter::Ia64 => {
                 lzma_sdk_sys::IA64_Convert(data.as_mut_ptr(), data.len(), pc, encoding)
             }
-            BranchFilter::Arm64 => {
-                unsupported_branch_filter("ARM64 branch filters require sdk-23-01 or newer")
-            }
-            BranchFilter::RiscV => {
-                unsupported_branch_filter("RISC-V branch filters require sdk-26-00 or newer")
-            }
+            BranchFilter::Arm64 => unsupported_branch_filter(ARM64_UNSUPPORTED),
+            BranchFilter::RiscV => unsupported_branch_filter(RISCV_UNSUPPORTED),
             BranchFilter::X86 => unreachable!("x86 conversion is handled separately"),
         }
     }
 }
 
+/// Returns the alignment of the data that the SDK needs for `filter`, from the table in `Bra.h`.
+#[cfg(any(feature = "sdk-23-01", feature = "sdk-26-00"))]
+fn branch_alignment(filter: BranchFilter) -> usize {
+    match filter {
+        BranchFilter::X86 => 1,
+        BranchFilter::ArmThumb | BranchFilter::RiscV => 2,
+        BranchFilter::Arm | BranchFilter::Arm64 | BranchFilter::PowerPc | BranchFilter::Sparc => 4,
+        BranchFilter::Ia64 => 16,
+    }
+}
+
 /// Helper function to convert branch instructions for other architectures.
+///
+/// Data that is not aligned for the SDK is converted in a temporary copy.
 #[cfg(any(feature = "sdk-23-01", feature = "sdk-26-00"))]
 fn convert_branch(data: &mut [u8], pc: u32, filter: BranchFilter, encode: bool) -> usize {
+    let alignment = branch_alignment(filter);
+    if data.as_ptr().align_offset(alignment) == 0 {
+        // SAFETY: `data` is aligned for `filter`.
+        return unsafe { convert_aligned_branch(data, pc, filter, encode) };
+    }
+
+    // One buffer for all of the data: the RISC-V filter may return a different count when the data
+    // is split.
+    let mut buffer = vec![0_u8; data.len() + alignment - 1];
+    let start = buffer.as_ptr().align_offset(alignment);
+    let aligned = &mut buffer[start..start + data.len()];
+    aligned.copy_from_slice(data);
+    // SAFETY: `aligned` starts at the offset that `align_offset` returned for this alignment.
+    let processed = unsafe { convert_aligned_branch(aligned, pc, filter, encode) };
+    data.copy_from_slice(aligned);
+    processed
+}
+
+/// Calls the SDK converter for `filter`.
+///
+/// # Safety
+///
+/// `data` must be aligned to [`branch_alignment`] of `filter`.
+#[cfg(any(feature = "sdk-23-01", feature = "sdk-26-00"))]
+unsafe fn convert_aligned_branch(
+    data: &mut [u8],
+    pc: u32,
+    filter: BranchFilter,
+    encode: bool,
+) -> usize {
+    debug_assert_eq!(data.as_ptr().align_offset(branch_alignment(filter)), 0);
+    // SAFETY: The pointer and length come from one slice, and the caller aligned it for `filter`.
     unsafe {
         let end = match (filter, encode) {
             (BranchFilter::Arm64, true) => {
@@ -276,9 +367,7 @@ fn convert_branch(data: &mut [u8], pc: u32, filter: BranchFilter, encode: bool) 
                 lzma_sdk_sys::z7_BranchConv_RISCV_Dec(data.as_mut_ptr(), data.len(), pc)
             }
             #[cfg(feature = "sdk-23-01")]
-            (BranchFilter::RiscV, _) => {
-                unsupported_branch_filter("RISC-V branch filters require sdk-26-00 or newer")
-            }
+            (BranchFilter::RiscV, _) => unsupported_branch_filter(RISCV_UNSUPPORTED),
             (BranchFilter::X86, _) => unreachable!("x86 conversion is handled separately"),
         };
         ptr_diff(data.as_mut_ptr(), end)
@@ -399,6 +488,8 @@ fn ptr_diff(start: *mut u8, end: *mut u8) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use crate::Error;
+
     use super::{BranchConverter, BranchFilter, BranchMode, DeltaFilter};
 
     #[test]
@@ -428,6 +519,121 @@ mod tests {
         let mut decoder = BranchConverter::new(BranchFilter::X86, BranchMode::Decode, 0);
         decoder.transform_in_place(&mut encoded);
         assert_eq!(encoded, original);
+    }
+
+    const ALL_FILTERS: [BranchFilter; 8] = [
+        BranchFilter::X86,
+        BranchFilter::Arm,
+        BranchFilter::ArmThumb,
+        BranchFilter::Arm64,
+        BranchFilter::PowerPc,
+        BranchFilter::Sparc,
+        BranchFilter::Ia64,
+        BranchFilter::RiscV,
+    ];
+
+    /// Returns bytes in which every filter finds instructions to convert.
+    fn branch_heavy_data(len: usize) -> Vec<u8> {
+        const INSTRUCTIONS: [[u8; 4]; 6] = [
+            [0x10, 0x20, 0x00, 0xEB], // ARM BL
+            [0x01, 0xF0, 0x02, 0xF8], // ARM Thumb BL
+            [0x10, 0x20, 0x00, 0x94], // ARM64 BL
+            [0x48, 0x00, 0x20, 0x01], // PowerPC BL
+            [0x40, 0x00, 0x10, 0x20], // SPARC CALL
+            [0xEF, 0x00, 0x20, 0x01], // RISC-V JAL
+        ];
+        let mut state = 1_u32;
+        let mut data = Vec::new();
+        while data.len() < len {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            data.extend_from_slice(&INSTRUCTIONS[(state >> 16) as usize % INSTRUCTIONS.len()]);
+            // Bundles with template 0x10 have a branch in the last slot.
+            data.extend_from_slice(&[0x10, (state >> 24) as u8, 0, (state >> 8) as u8]);
+        }
+        data.truncate(len);
+        data
+    }
+
+    #[test]
+    fn conversion_does_not_depend_on_alignment() {
+        for filter in ALL_FILTERS
+            .into_iter()
+            .filter(|filter| filter.is_supported())
+        {
+            for mode in [BranchMode::Encode, BranchMode::Decode] {
+                for len in [1, 15, 16, 47, 5000] {
+                    let source = branch_heavy_data(len);
+                    let convert = |offset: usize| {
+                        let mut buffer = vec![0_u8; len + 32];
+                        let start = buffer.as_ptr().align_offset(16) + offset;
+                        buffer[start..start + len].copy_from_slice(&source);
+                        let mut converter = BranchConverter::new(filter, mode, 0x1000);
+                        let processed =
+                            converter.transform_in_place(&mut buffer[start..start + len]);
+                        assert!(buffer[..start].iter().all(|byte| *byte == 0));
+                        assert!(buffer[start + len..].iter().all(|byte| *byte == 0));
+                        (processed, buffer[start..start + len].to_vec())
+                    };
+
+                    let expected = convert(0);
+                    for offset in 1..16 {
+                        assert_eq!(
+                            convert(offset),
+                            expected,
+                            "{filter:?} {mode:?} {len} {offset}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unaligned_data_is_converted_as_in_xz() {
+        // CRC32 of the data after encoding and after decoding with xz and `start=4096`.
+        let cases = [
+            (BranchFilter::X86, 0x4724_31D8, 0x90C1_E1CA),
+            (BranchFilter::Arm, 0x532E_F845, 0xF7D3_9AC1),
+            (BranchFilter::ArmThumb, 0xFC8D_67B3, 0x68A2_A1F2),
+            (BranchFilter::Arm64, 0x755F_AF12, 0xE767_B2DD),
+            (BranchFilter::PowerPc, 0xE64F_5CE1, 0x3966_5356),
+            (BranchFilter::Sparc, 0x02D3_92CE, 0xF311_90A8),
+            (BranchFilter::Ia64, 0x189F_A728, 0x162C_452F),
+            (BranchFilter::RiscV, 0x9711_DE04, 0x0CE0_B2A6),
+        ];
+        let source = branch_heavy_data(5000);
+        for (filter, encoded, decoded) in cases {
+            if !filter.is_supported() {
+                continue;
+            }
+            for (mode, expected) in [(BranchMode::Encode, encoded), (BranchMode::Decode, decoded)] {
+                let mut buffer = vec![0_u8; source.len() + 16];
+                let start = buffer.as_ptr().align_offset(16) + 1;
+                let data = &mut buffer[start..start + source.len()];
+                data.copy_from_slice(&source);
+                BranchConverter::new(filter, mode, 0x1000).transform_in_place(data);
+                assert_eq!(crate::crc32(data), expected, "{filter:?} {mode:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn try_new_accepts_only_supported_filters() {
+        for filter in ALL_FILTERS {
+            let converter = BranchConverter::try_new(filter, BranchMode::Decode, 0);
+            if filter.is_supported() {
+                converter.unwrap().transform_in_place(&mut [0_u8; 32]);
+            } else {
+                assert!(matches!(converter, Err(Error::UnsupportedFeature(_))));
+            }
+        }
+
+        let version = crate::sdk_version();
+        assert_eq!(
+            BranchFilter::Arm64.is_supported(),
+            matches!(version, "23.01" | "26.00")
+        );
+        assert_eq!(BranchFilter::RiscV.is_supported(), version == "26.00");
     }
 
     #[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04", feature = "sdk-19-00"))]

@@ -20,7 +20,11 @@ Low-level FFI crate and mirror workspace for the official `LZMA SDK`.
 - `26.00`
 
 For `9.20` and `16.04`, `build.rs` compiles a copy of `XzDec.c` with a fix for a double free in
-`MixCoder_Free`. The snapshots themselves are not changed.
+`MixCoder_Free`. For `16.04` it also compiles a copy of `7zArcIn.c` with a fix for a null pointer
+access when an archive has an empty name property. The snapshots themselves are not changed.
+
+`SzArEx_Open` in `9.20` reads and writes out of bounds on damaged archives. Do not call it on
+untrusted data.
 
 ## Update flow
 

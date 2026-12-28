@@ -12,7 +12,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub enum Error {
     /// Input data is structurally invalid or corrupt.
     Data,
-    /// The SDK could not allocate enough memory to complete the operation.
+    /// There was not enough memory to complete the operation, or it would exceed a limit set by the
+    /// caller.
     Mem,
     /// A checksum embedded in the payload did not match the decoded contents.
     Crc,

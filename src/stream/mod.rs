@@ -4,6 +4,8 @@
 //! `Stream` value and turn it into a format-specific encoder or decoder.
 
 mod ffi;
+#[cfg(not(feature = "sdk-9-20"))]
+mod look;
 
 use crate::error::Result;
 use crate::{
@@ -11,7 +13,9 @@ use crate::{
     Lzma2Property, LzmaOptions, LzmaProps, RawDecoder, RawEncoder, XzOptions,
 };
 
-pub(crate) use ffi::{LookStream, ReadSeek, SliceInStream, VecOutStream};
+pub(crate) use ffi::{SliceInStream, VecOutStream};
+#[cfg(not(feature = "sdk-9-20"))]
+pub(crate) use look::{LookStream, ReadSeek};
 
 /// Owned entrypoint used to construct encoders and decoders.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

@@ -11,6 +11,10 @@ const FEATURE_VERSIONS: &[(&str, &str)] = &[
     ("CARGO_FEATURE_SDK_26_00", "26.00"),
 ];
 
+/// Turns off multithreading in the SDK. Some structs in the headers depend on it, so `bindgen` and the
+/// C compiler must get the same defines.
+const SINGLE_THREAD_DEFINES: [&str; 2] = ["Z7_ST", "_7ZIP_ST"];
+
 fn selected_version() -> &'static str {
     let selected: Vec<&str> = FEATURE_VERSIONS
         .iter()
@@ -36,36 +40,46 @@ fn collect_existing_sources(c_root: &Path, files: &[&str]) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Writes a copy of `XzDec.c` with a fixed `MixCoder_Free` to `out_dir` and returns its path.
-///
+/// A replacement in an SDK source file: the original text, which must occur once, and the fixed one.
+type Fix = (&'static str, &'static str);
+
 /// `MixCoder_Free` in SDK 9.20 and 16.04 keeps pointers it has freed. When a later block has a
 /// different filter chain, they are freed again, and 9.20 also decodes into the freed buffer.
 /// Newer versions clear the pointers.
-fn write_fixed_xz_dec(c_root: &Path, out_dir: &Path) -> PathBuf {
-    const FIXES: [(&str, &str); 2] = [
-        (
-            "sc->Free(sc->p, p->alloc);",
-            "{ sc->Free(sc->p, p->alloc); sc->p = NULL; }",
-        ),
-        (
-            "p->alloc->Free(p->alloc, p->buf);",
-            "{ p->alloc->Free(p->alloc, p->buf); p->buf = NULL; }",
-        ),
-    ];
+const XZ_DEC_FIXES: [Fix; 2] = [
+    (
+        "sc->Free(sc->p, p->alloc);",
+        "{ sc->Free(sc->p, p->alloc); sc->p = NULL; }",
+    ),
+    (
+        "p->alloc->Free(p->alloc, p->buf);",
+        "{ p->alloc->Free(p->alloc, p->buf); p->buf = NULL; }",
+    ),
+];
 
-    let mut source =
-        fs::read_to_string(c_root.join("XzDec.c")).expect("failed to read the SDK XzDec.c");
-    for (original, fixed) in FIXES {
+/// `MY_ALLOC_ZE_AND_CPY` in SDK 16.04 clears `p` instead of its `to` parameter. `p` is the archive
+/// where the macro is used for file names, so an empty name property leads to a null pointer access.
+const ARC_IN_FIXES: [Fix; 1] = [(
+    "{ if ((size) == 0) p = NULL; else { MY_ALLOC_AND_CPY(",
+    "{ if ((size) == 0) to = NULL; else { MY_ALLOC_AND_CPY(",
+)];
+
+/// Writes a copy of an SDK source file with `fixes` applied to `out_dir` and returns its path.
+fn write_fixed_source(c_root: &Path, out_dir: &Path, name: &str, fixes: &[Fix]) -> PathBuf {
+    let mut source = fs::read_to_string(c_root.join(name))
+        .unwrap_or_else(|error| panic!("failed to read the SDK {name}: {error}"));
+    for (original, fixed) in fixes {
         assert_eq!(
             source.matches(original).count(),
             1,
-            "`{original}` must occur once in XzDec.c"
+            "`{original}` must occur once in {name}"
         );
         source = source.replace(original, fixed);
     }
 
-    let path = out_dir.join("XzDec.c");
-    fs::write(&path, source).expect("failed to write the fixed XzDec.c");
+    let path = out_dir.join(name);
+    fs::write(&path, source)
+        .unwrap_or_else(|error| panic!("failed to write the fixed {name}: {error}"));
     path
 }
 
@@ -107,6 +121,7 @@ fn main() {
     let mut bindings = bindgen::Builder::default()
         .header(wrapper.display().to_string())
         .clang_arg(format!("-I{}", c_root.display()))
+        .clang_args(SINGLE_THREAD_DEFINES.map(|name| format!("-D{name}=1")))
         .allowlist_function("Lzma.*")
         .allowlist_function("SeqInStream.*")
         .allowlist_function("Look.*")
@@ -181,7 +196,6 @@ fn main() {
         &c_root,
         &[
             "7zAlloc.c",
-            "7zArcIn.c",
             "7zBuf.c",
             "7zBuf2.c",
             "7zCrc.c",
@@ -210,9 +224,25 @@ fn main() {
     );
 
     if matches!(version, "9.20" | "16.04") {
-        sources.push(write_fixed_xz_dec(&c_root, &out_dir));
+        sources.push(write_fixed_source(
+            &c_root,
+            &out_dir,
+            "XzDec.c",
+            &XZ_DEC_FIXES,
+        ));
     } else {
         sources.push(c_root.join("XzDec.c"));
+    }
+
+    if version == "16.04" {
+        sources.push(write_fixed_source(
+            &c_root,
+            &out_dir,
+            "7zArcIn.c",
+            &ARC_IN_FIXES,
+        ));
+    } else {
+        sources.extend(collect_existing_sources(&c_root, &["7zArcIn.c"]));
     }
 
     if supports_lzma2_mt {
@@ -231,6 +261,8 @@ fn main() {
 
     let mut build = cc::Build::new();
     build.include(&c_root).files(sources).warnings(false);
-    build.define("Z7_ST", "1").define("_7ZIP_ST", "1");
+    for name in SINGLE_THREAD_DEFINES {
+        build.define(name, "1");
+    }
     build.compile("lzma-sdk");
 }

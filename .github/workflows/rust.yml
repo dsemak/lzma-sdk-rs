@@ -64,4 +64,4 @@ jobs:
           cache-on-failure: true
 
       - name: Test selected SDK feature
-        run: cargo test -p lzma-sdk --no-default-features --features ${{ matrix.feature }}
+        run: cargo test --workspace --no-default-features --features ${{ matrix.feature }}

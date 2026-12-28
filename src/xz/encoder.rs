@@ -25,6 +25,8 @@ pub struct Encoder {
     options: XzOptions,
     buffered_input: Vec<u8>,
     encoded: Option<CompressedData>,
+    /// Error of the failed encode.
+    error: Option<Error>,
     output_offset: usize,
     total_in: u64,
     total_out: u64,
@@ -45,6 +47,7 @@ impl Encoder {
             options,
             buffered_input: Vec::new(),
             encoded: None,
+            error: None,
             output_offset: 0,
             total_in: 0,
             total_out: 0,
@@ -78,22 +81,37 @@ impl Encoder {
     ///
     /// Returns [`Error::Param`](crate::Error::Param) if input is supplied after encoding is finalized,
     /// or a lower-level error if encoding failed.
+    ///
+    /// After a failed encode every call returns the same error, and [`Self::total_in`] does not count
+    /// the input of the failed call.
     pub fn process(
         &mut self,
         input: &[u8],
         output: &mut [u8],
         action: LzmaAction,
     ) -> Result<(usize, usize)> {
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+
         if self.encoded.is_some() && !input.is_empty() {
             return Err(Error::Param);
         }
 
         self.buffered_input.extend_from_slice(input);
-        self.total_in += input.len() as u64;
 
         if action.is_finish() && self.encoded.is_none() {
-            self.encoded = Some(compress(&self.buffered_input, &self.options)?);
+            match compress(&self.buffered_input, &self.options) {
+                Ok(encoded) => self.encoded = Some(encoded),
+                Err(error) => {
+                    self.buffered_input = Vec::new();
+                    self.error = Some(error.clone());
+                    return Err(error);
+                }
+            }
         }
+
+        self.total_in += input.len() as u64;
 
         let bytes_written = match &self.encoded {
             Some(encoded) => {
@@ -153,7 +171,7 @@ pub(crate) fn compress(input: &[u8], options: &XzOptions) -> Result<CompressedDa
 
     let mut output = Vec::with_capacity(input.len().saturating_add(ENCODE_OUTPUT_CAPACITY_SLACK));
 
-    let out_stream = VecOutStream::new(&mut output);
+    let mut out_stream = VecOutStream::new(&mut output);
 
     if input.is_empty() {
         // SAFETY: `out_stream` owns a live `Vec<u8>` for the duration of this call.
@@ -169,7 +187,7 @@ pub(crate) fn compress(input: &[u8], options: &XzOptions) -> Result<CompressedDa
         });
     }
 
-    let input_stream = SliceInStream::new(input);
+    let mut input_stream = SliceInStream::new(input);
     let props = options.to_raw_props()?;
 
     #[cfg(feature = "sdk-9-20")]
@@ -229,7 +247,8 @@ pub(crate) fn compress(input: &[u8], options: &XzOptions) -> Result<CompressedDa
 
 #[cfg(test)]
 mod tests {
-    use crate::{Error, LzmaAction, XzOptions};
+    use crate::lzma::{LiteralContextBits, LiteralPosBits};
+    use crate::{Error, Lzma2Options, LzmaAction, LzmaOptions, XzOptions};
 
     use super::{compress, Encoder};
 
@@ -295,5 +314,26 @@ mod tests {
             .unwrap_err();
 
         assert_eq!(error, Error::Param);
+    }
+
+    #[test]
+    fn failed_encode_is_reported_by_every_later_call() {
+        // LZMA2 allows at most four bits for `lc` and `lp` together.
+        let lzma = LzmaOptions::builder()
+            .literal_context_bits(LiteralContextBits::new(4).unwrap())
+            .literal_pos_bits(LiteralPosBits::new(4).unwrap())
+            .build();
+        let options = XzOptions::default()
+            .with_lzma2_options(Lzma2Options::default().with_lzma_options(lzma));
+        let mut encoder = Encoder::new(options);
+        let mut output = [0_u8; 64];
+
+        for action in [LzmaAction::Finish, LzmaAction::Finish, LzmaAction::Run] {
+            let result = encoder.process(b"abc", &mut output, action);
+            assert_eq!(result, Err(Error::Param));
+            assert_eq!(encoder.total_in(), 0);
+        }
+        assert!(encoder.encoded().is_none());
+        assert_eq!(encoder.buffered_input.capacity(), 0);
     }
 }

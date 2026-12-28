@@ -34,6 +34,8 @@ pub struct Encoder {
     options: LzmaOptions,
     buffered_input: Vec<u8>,
     encoded: Option<CompressedData>,
+    /// Error of the failed encode.
+    error: Option<Error>,
     output_offset: usize,
     total_in: u64,
     total_out: u64,
@@ -54,6 +56,7 @@ impl Encoder {
             options,
             buffered_input: Vec::new(),
             encoded: None,
+            error: None,
             output_offset: 0,
             total_in: 0,
             total_out: 0,
@@ -87,22 +90,37 @@ impl Encoder {
     ///
     /// Returns [`Error::Param`](crate::Error::Param) if input is supplied after encoding is finalized,
     /// or a lower-level error if encoding failed.
+    ///
+    /// After a failed encode every call returns the same error, and [`Self::total_in`] does not count
+    /// the input of the failed call.
     pub fn process(
         &mut self,
         input: &[u8],
         output: &mut [u8],
         action: Action,
     ) -> Result<(usize, usize)> {
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+
         if self.encoded.is_some() && !input.is_empty() {
             return Err(Error::Param);
         }
 
         self.buffered_input.extend_from_slice(input);
-        self.total_in += input.len() as u64;
 
         if action.is_finish() && self.encoded.is_none() {
-            self.encoded = Some(compress(&self.buffered_input, &self.options)?);
+            match compress(&self.buffered_input, &self.options) {
+                Ok(encoded) => self.encoded = Some(encoded),
+                Err(error) => {
+                    self.buffered_input = Vec::new();
+                    self.error = Some(error.clone());
+                    return Err(error);
+                }
+            }
         }
+
+        self.total_in += input.len() as u64;
 
         let bytes_written = match &self.encoded {
             Some(encoded) => {
@@ -204,5 +222,34 @@ fn compress(input: &[u8], options: &LzmaOptions) -> Result<CompressedData> {
         }
 
         return Err(map_status(code));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Encoder;
+    use crate::test_alloc::without_memory;
+    use crate::{Error, LzmaAction, LzmaOptions};
+
+    #[test]
+    fn failed_encode_is_reported_by_every_later_call() {
+        let mut encoder = Encoder::new(LzmaOptions::default());
+        let mut output = [0_u8; 64];
+
+        encoder
+            .process(b"abc", &mut output, LzmaAction::Run)
+            .unwrap();
+        let result = without_memory(|| encoder.process(b"def", &mut output, LzmaAction::Finish));
+        assert_eq!(result, Err(Error::Mem));
+        assert_eq!(encoder.total_in(), 3);
+
+        for action in [LzmaAction::Finish, LzmaAction::Run] {
+            let result = encoder.process(b"def", &mut output, action);
+            assert_eq!(result, Err(Error::Mem));
+            assert_eq!(encoder.total_in(), 3);
+        }
+        assert!(encoder.encoded().is_none());
+        assert_eq!(encoder.buffered_input.capacity(), 0);
+        assert!(!encoder.is_finished());
     }
 }

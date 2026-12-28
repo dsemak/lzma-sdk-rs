@@ -210,6 +210,11 @@ impl Decoder {
     }
 }
 
+// SAFETY: The decoder owns `probs` and `dic`. They come from `malloc`, which lets any thread free
+// them. `buf` may still point to old input or into the state after a call, but the SDK sets it again
+// before it reads it. The SDK has no thread-local data.
+unsafe impl Send for Decoder {}
+
 impl Drop for Decoder {
     fn drop(&mut self) {
         if self.allocated {

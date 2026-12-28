@@ -82,3 +82,46 @@ pub unsafe fn free_with_default_alloc(address: *mut c_void) {
         default_sz_free(ptr::null_mut(), address);
     }
 }
+
+#[cfg(all(
+    test,
+    any(feature = "sdk-19-00", feature = "sdk-23-01", feature = "sdk-26-00")
+))]
+mod tests {
+    use std::mem::MaybeUninit;
+
+    use super::{CLzma2DecMtProps, CXzDecMtProps, Lzma2DecMtProps_Init, XzDecMtProps_Init};
+
+    // The patterns have no `..`, so the test does not compile if the bindings have fields that the
+    // compiled C structs do not.
+    #[test]
+    fn decoder_props_have_only_single_thread_fields() {
+        let mut props = MaybeUninit::<CXzDecMtProps>::zeroed();
+        // SAFETY: `props` is valid storage, and zero is valid for every field.
+        let props = unsafe {
+            XzDecMtProps_Init(props.as_mut_ptr());
+            props.assume_init()
+        };
+        let CXzDecMtProps {
+            inBufSize_ST,
+            outStep_ST,
+            ignoreErrors,
+        } = props;
+        assert_ne!(inBufSize_ST, 0);
+        assert_ne!(outStep_ST, 0);
+        assert_eq!(ignoreErrors, 0);
+
+        let mut props = MaybeUninit::<CLzma2DecMtProps>::zeroed();
+        // SAFETY: `props` is valid storage, and zero is valid for every field.
+        let props = unsafe {
+            Lzma2DecMtProps_Init(props.as_mut_ptr());
+            props.assume_init()
+        };
+        let CLzma2DecMtProps {
+            inBufSize_ST,
+            outStep_ST,
+        } = props;
+        assert_ne!(inBufSize_ST, 0);
+        assert_ne!(outStep_ST, 0);
+    }
+}

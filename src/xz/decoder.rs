@@ -64,6 +64,8 @@ impl Decoder {
 
         init_unpacker(state.as_mut_ptr())?;
 
+        // SAFETY: The storage was zeroed, zero is valid for every field, and `init_unpacker` returned
+        // success.
         let state = unsafe { state.assume_init() };
 
         let mut decoder = Self {
@@ -153,6 +155,12 @@ impl Decoder {
         self.progress.total_out()
     }
 }
+
+// SAFETY: The decoder owns the buffers that `state` points to. They come from `malloc`, which lets
+// any thread free them. The allocator is static. The LZMA2 state on the heap may keep a pointer to
+// old input or into itself, but the SDK sets it again before it reads it. The SDK has no
+// thread-local data.
+unsafe impl Send for Decoder {}
 
 impl Drop for Decoder {
     fn drop(&mut self) {

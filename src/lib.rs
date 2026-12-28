@@ -65,6 +65,7 @@
 //! - [`LzmaAction::Finish`] tells a decoder that no more input follows. The output buffer may be of
 //!   any size: keep calling `process()` until `is_finished()` returns `true`. A truncated stream
 //!   ends with [`Error::InputEof`].
+//! - [`Archive`] needs `sdk-16-04` or newer.
 //! - The vendored SDK is currently built in single-thread mode.
 #![deny(unsafe_op_in_unsafe_fn)]
 
@@ -77,10 +78,12 @@ pub mod filter;
 pub mod lzma;
 pub mod lzma2;
 pub mod stream;
+#[cfg(test)]
+mod test_alloc;
 pub mod xz;
 
 pub use alone::{Decoder as AloneDecoder, Encoder as AloneEncoder, LZMA_ALONE_HEADER_SIZE};
-pub use archive::{Archive, ArchiveEntry};
+pub use archive::{Archive, ArchiveEntry, ArchiveLimits};
 pub use checksum::{crc64, sha256, Crc64, Sha256};
 pub use error::{Error, Result};
 pub use filter::{BranchConverter, BranchFilter, BranchMode, DeltaFilter};
@@ -91,6 +94,9 @@ pub use lzma::{
 pub use lzma2::{Lzma2Decoder, Lzma2Encoder, Lzma2Options, Lzma2OptionsBuilder, Lzma2Property};
 pub use stream::Stream;
 pub use xz::{Decoder, Encoder, XzCompressedData, XzOptions, XzOptionsBuilder};
+
+#[cfg(test)]
+pub(crate) use test_alloc::alloc;
 
 /// Drains pending bytes from the input buffer into the output buffer.
 ///
@@ -119,6 +125,7 @@ pub(crate) fn drain_pending(pending: &[u8], offset: &mut usize, output: &mut [u8
 ///
 /// The returned pointer is expected to remain valid
 /// for the lifetime of all LZMA SDK operations in the process.
+#[cfg(not(test))]
 pub(crate) fn alloc() -> *mut lzma_sdk_sys::ISzAlloc {
     lzma_sdk_sys::default_alloc()
 }
@@ -141,6 +148,7 @@ pub(crate) fn initialize_xz_crc_tables() {
 /// ```
 pub fn crc32(data: &[u8]) -> u32 {
     initialize_xz_crc_tables();
+    // SAFETY: The CRC tables are initialized above, and `data` is valid for `data.len()` bytes.
     unsafe { lzma_sdk_sys::CrcCalc(data.as_ptr().cast(), data.len()) }
 }
 

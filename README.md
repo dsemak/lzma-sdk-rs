@@ -245,6 +245,9 @@ assert_eq!(restored, payload);
 - `LzmaAction::Finish` tells a decoder that no more input follows. The output buffer may be of any
   size: keep calling `process` until `is_finished()` returns `true`. A truncated stream ends with
   `Error::InputEof`.
+- `Archive` reads `.7z` files with `sdk-16-04` or newer. The header parser of SDK 9.20 is not safe on
+  damaged files, so with `sdk-9-20` opening an archive returns `Error::UnsupportedFeature`. Use
+  `ArchiveLimits` for files from untrusted sources.
 - The vendored SDK is built in single-thread mode right now. Thread-count options are exposed for
   compatibility and future work, but they should not be treated as real multi-threaded execution
   today.
