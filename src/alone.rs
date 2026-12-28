@@ -1,6 +1,7 @@
 //! Legacy `.lzma` (`LZMA_Alone`) container helpers.
 
 use crate::error::{invalid_option, Error, Result};
+use crate::lzma::StreamEnd;
 use crate::{drain_pending, LzmaAction, LzmaOptions, LzmaProps, RawDecoder, RawEncoder};
 
 /// Size of the legacy `.lzma` header in bytes.
@@ -89,10 +90,6 @@ impl Encoder {
 pub struct Decoder {
     header: Vec<u8>,
     inner: Option<RawDecoder>,
-    expected_uncompressed_size: Option<u64>,
-    finished: bool,
-    total_in: u64,
-    total_out: u64,
 }
 
 impl Decoder {
@@ -101,97 +98,83 @@ impl Decoder {
         Ok(Self {
             header: Vec::with_capacity(LZMA_ALONE_HEADER_SIZE),
             inner: None,
-            expected_uncompressed_size: None,
-            finished: false,
-            total_in: 0,
-            total_out: 0,
         })
     }
 
     /// Decodes the next chunk of `.lzma` input into `output`.
+    ///
+    /// [`LzmaAction::Finish`] only says that no input follows after `input`. The output may be of
+    /// any size: repeat the call with the input that is left until [`Self::is_finished`] returns
+    /// `true`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the header or the data is corrupted, or [`Error::Param`] if the stream
+    /// is already finished.
+    ///
+    /// With [`LzmaAction::Finish`] a call that can neither consume input nor write output before
+    /// the end of the stream fails with [`Error::InputEof`] if the stream is truncated, or with
+    /// [`Error::OutputEof`] if `output` is empty and there is more to write. These two errors do not
+    /// change the decoder. An error found after `output` was filled is returned by the next call.
     pub fn process(
         &mut self,
         input: &[u8],
         output: &mut [u8],
         action: LzmaAction,
     ) -> Result<(usize, usize)> {
-        if self.finished {
+        if self.is_finished() {
             return Err(Error::Param);
         }
 
-        let mut consumed = 0usize;
-        let mut written = 0usize;
-
-        if self.inner.is_none() {
-            let needed = LZMA_ALONE_HEADER_SIZE.saturating_sub(self.header.len());
-            let take = needed.min(input.len());
-            self.header.extend_from_slice(&input[..take]);
-            consumed += take;
-
-            if self.header.len() < LZMA_ALONE_HEADER_SIZE {
-                if action.is_finish() {
-                    return Err(Error::InputEof);
-                }
-                self.total_in += consumed as u64;
-                return Ok((consumed, 0));
-            }
-
-            let header = decode_header(
-                self.header
-                    .as_slice()
-                    .try_into()
-                    .expect("fixed-size header"),
-            )?;
-            self.expected_uncompressed_size = header.uncompressed_size;
-            self.inner = Some(RawDecoder::new(&header.props)?);
+        if let Some(inner) = &mut self.inner {
+            return inner.process(input, output, action);
         }
 
-        let payload = &input[consumed..];
-        let inner = self.inner.as_mut().expect("decoder initialized");
-        let (payload_read, payload_written) = inner.process(payload, output, action)?;
-        consumed += payload_read;
-        written += payload_written;
-
-        let total_out = self
-            .total_out
-            .checked_add(written as u64)
-            .ok_or(Error::SizeOverflow)?;
-        self.finished = inner.is_finished();
-        if let Some(expected_uncompressed_size) = self.expected_uncompressed_size {
-            if total_out > expected_uncompressed_size {
-                return Err(Error::Data);
+        let needed = LZMA_ALONE_HEADER_SIZE.saturating_sub(self.header.len());
+        if input.len() < needed {
+            if action.is_finish() {
+                return Err(Error::InputEof);
             }
-
-            if self.finished && total_out != expected_uncompressed_size {
-                return Err(Error::Data);
-            }
-
-            if action.is_finish()
-                && total_out == expected_uncompressed_size
-                && consumed == input.len()
-            {
-                self.finished = true;
-            }
+            self.header.extend_from_slice(input);
+            return Ok((input.len(), 0));
         }
-        self.total_in += consumed as u64;
-        self.total_out = total_out;
 
-        Ok((consumed, written))
+        let (header_part, payload) = input.split_at(needed);
+        self.header.extend_from_slice(header_part);
+        let header = decode_header(
+            self.header
+                .as_slice()
+                .try_into()
+                .expect("fixed-size header"),
+        )?;
+        let end = match header.uncompressed_size {
+            Some(size) => StreamEnd::Size(size),
+            None => StreamEnd::Marker,
+        };
+        let inner = self.inner.insert(RawDecoder::with_end(&header.props, end)?);
+
+        // The header is progress even if there is nothing to decode yet.
+        if payload.is_empty() {
+            return Ok((needed, 0));
+        }
+
+        let (consumed, written) = inner.process(payload, output, action)?;
+        Ok((needed + consumed, written))
     }
 
     /// Returns `true` once the decoder has finished the current stream.
     pub fn is_finished(&self) -> bool {
-        self.finished
+        self.inner.as_ref().is_some_and(RawDecoder::is_finished)
     }
 
     /// Returns the total number of encoded bytes consumed so far.
     pub fn total_in(&self) -> u64 {
-        self.total_in
+        self.header.len() as u64 + self.inner.as_ref().map_or(0, RawDecoder::total_in)
     }
 
     /// Returns the total number of decoded bytes produced so far.
     pub fn total_out(&self) -> u64 {
-        self.total_out
+        self.inner.as_ref().map_or(0, RawDecoder::total_out)
     }
 }
 

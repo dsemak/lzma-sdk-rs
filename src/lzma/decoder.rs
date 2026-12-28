@@ -5,7 +5,8 @@
 use std::mem::MaybeUninit;
 
 use crate::alloc;
-use crate::error::{map_status, Result};
+use crate::decode::{Progress, Step, StepState};
+use crate::error::{map_status, Error, Result};
 use crate::{FinishMode, LzmaAction, LzmaProps};
 
 /// Outcome reported by raw `LZMA` decoding.
@@ -42,23 +43,27 @@ impl DecodeStatus {
             _ => Self::NotSpecified,
         }
     }
+}
 
-    /// Returns `true` when the status represents a completed stream.
-    fn is_finished(self) -> bool {
-        matches!(
-            self,
-            Self::FinishedWithMark | Self::MaybeFinishedWithoutMark
-        )
-    }
+/// How the end of a raw `LZMA` stream is found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StreamEnd {
+    /// The stream ends with a marker, or without one at the end of the input.
+    MarkerOrInputEnd,
+    /// The stream ends with a marker.
+    Marker,
+    /// The stream ends after this many decoded bytes. A marker may follow.
+    Size(u64),
 }
 
 /// Stateful raw `LZMA` decoder for incremental processing.
 pub struct Decoder {
     state: lzma_sdk_sys::CLzmaDec,
     allocated: bool,
-    finished: bool,
-    total_in: u64,
-    total_out: u64,
+    end: StreamEnd,
+    /// Number of bytes decoded by the SDK, with the byte that [`Progress`] may hold back.
+    decoded: u64,
+    progress: Progress,
 }
 
 impl Decoder {
@@ -76,6 +81,11 @@ impl Decoder {
     ///
     /// Returns an error if the SDK cannot allocate or initialize the decoder.
     pub fn new(props: &LzmaProps) -> Result<Self> {
+        Self::with_end(props, StreamEnd::MarkerOrInputEnd)
+    }
+
+    /// Creates a new raw `LZMA` decoder for a stream that ends as described by `end`.
+    pub(crate) fn with_end(props: &LzmaProps, end: StreamEnd) -> Result<Self> {
         let encoded = props.encode();
         let mut state = MaybeUninit::<lzma_sdk_sys::CLzmaDec>::zeroed();
 
@@ -100,9 +110,9 @@ impl Decoder {
         let mut decoder = Self {
             state,
             allocated: true,
-            finished: false,
-            total_in: 0,
-            total_out: 0,
+            end,
+            decoded: 0,
+            progress: Progress::default(),
         };
 
         decoder.reset();
@@ -117,9 +127,8 @@ impl Decoder {
             lzma_sdk_sys::LzmaDec_Init(&mut self.state);
         }
 
-        self.finished = false;
-        self.total_in = 0;
-        self.total_out = 0;
+        self.decoded = 0;
+        self.progress.reset(None);
     }
 
     /// Decodes a chunk of raw `LZMA`-encoded input into the provided output buffer.
@@ -139,35 +148,65 @@ impl Decoder {
     /// Returns [`Ok((input_consumed, output_written))`] with the number of input bytes consumed and
     /// output bytes written in this step.
     ///
+    /// [`LzmaAction::Finish`](crate::LzmaAction::Finish) only says that no input follows after
+    /// `input`. The output may be of any size: repeat the call with the input that is left until
+    /// [`Self::is_finished`] returns `true`.
+    ///
+    /// A stream without an end marker does not say where it ends. It counts as finished when all
+    /// input is used with [`LzmaAction::Finish`](crate::LzmaAction::Finish), `output` is full, and
+    /// the data may end there. This has two effects:
+    ///
+    /// * If `output` has room left after the last byte, the data is written, but the next call fails
+    ///   with [`Error::InputEof`](crate::error::Error::InputEof). So does a call with room in
+    ///   `output` after the stream has finished.
+    /// * If `output` is smaller than the data, [`Self::is_finished`] may return `true` while bytes
+    ///   are still missing.
+    ///
+    /// If the size is known, do not pass a larger `output` than the data needs, and repeat the call
+    /// until [`Self::total_out`] reaches the size.
+    ///
     /// # Errors
     ///
     /// Returns an error if the decode operation cannot proceed or the stream is corrupted.
+    ///
+    /// With [`LzmaAction::Finish`](crate::LzmaAction::Finish) a call that can neither consume input
+    /// nor write output before the end of the stream fails with
+    /// [`Error::InputEof`](crate::error::Error::InputEof) if the stream is truncated, or with
+    /// [`Error::OutputEof`](crate::error::Error::OutputEof) if `output` is empty and there is more
+    /// to write. These two errors do not change the decoder.
+    ///
+    /// After any other error every call returns the same error until [`Self::reset`] is called. An
+    /// error found after `output` was filled is returned by the next call.
     pub fn process(
         &mut self,
         input: &[u8],
         output: &mut [u8],
         action: LzmaAction,
     ) -> Result<(usize, usize)> {
-        let step = decode(&mut self.state, input, output, action.finish_mode())?;
-        self.finished = step.status.is_finished();
-        self.total_in += step.input_consumed as u64;
-        self.total_out += step.output_written as u64;
-        Ok((step.input_consumed, step.output_written))
+        let state = &mut self.state;
+        let decoded = &mut self.decoded;
+        let end = self.end;
+        self.progress
+            .process(input, output, action, |input, output| {
+                decode_step(state, decoded, end, input, output, action)
+            })
     }
 
     /// Returns `true` once the decoder has finished the current stream.
+    ///
+    /// For a stream without an end marker this may be too early, see [`Self::process`].
     pub fn is_finished(&self) -> bool {
-        self.finished
+        self.progress.is_finished()
     }
 
     /// Returns the total number of compressed bytes consumed so far.
     pub fn total_in(&self) -> u64 {
-        self.total_in
+        self.progress.total_in()
     }
 
     /// Returns the total number of decoded bytes produced so far.
     pub fn total_out(&self) -> u64 {
-        self.total_out
+        self.progress.total_out()
     }
 }
 
@@ -190,6 +229,61 @@ struct DecodeStep {
     output_written: usize,
     /// Status of the last decode operation.
     status: DecodeStatus,
+}
+
+/// Decodes up to the end of the stream or of the buffers and checks whether the stream has ended.
+///
+/// `decoded` is the number of bytes decoded so far and is updated by this call.
+fn decode_step(
+    state: &mut lzma_sdk_sys::CLzmaDec,
+    decoded: &mut u64,
+    end: StreamEnd,
+    input: &[u8],
+    output: &mut [u8],
+    action: LzmaAction,
+) -> Result<Step> {
+    let mut room = output.len();
+    let mut finish_mode = FinishMode::Any;
+
+    if let StreamEnd::Size(size) = end {
+        let left = size.saturating_sub(*decoded);
+        // If `left` does not fit in `usize`, it does not fit in `output` either.
+        if let Some(left) = usize::try_from(left).ok().filter(|left| *left <= room) {
+            room = left;
+            finish_mode = FinishMode::End;
+        }
+    }
+
+    let step = decode(state, input, &mut output[..room], finish_mode)?;
+    *decoded += step.output_written as u64;
+
+    let step_state = match (step.status, end) {
+        (DecodeStatus::FinishedWithMark, StreamEnd::Size(size)) if *decoded != size => {
+            return Err(Error::Data);
+        }
+        (DecodeStatus::FinishedWithMark, _) => StepState::Finished,
+        // The SDK reports this status when the bytes it looks at are all zero. This also happens in
+        // the middle of a stream, so it is the end only if nothing else can follow.
+        (DecodeStatus::MaybeFinishedWithoutMark, StreamEnd::Size(size)) if *decoded == size => {
+            StepState::Finished
+        }
+        (DecodeStatus::MaybeFinishedWithoutMark, StreamEnd::MarkerOrInputEnd) => {
+            // The SDK may keep input it reported as consumed in `tempBuf`.
+            let input_is_used = step.input_consumed == input.len() && state.tempBufSize == 0;
+            if action.is_finish() && input_is_used {
+                StepState::Finished
+            } else {
+                StepState::MaybeFinished
+            }
+        }
+        _ => StepState::InProgress,
+    };
+
+    Ok(Step {
+        consumed: step.input_consumed,
+        written: step.output_written,
+        state: step_state,
+    })
 }
 
 /// Performs a single raw LZMA decode operation into the provided output buffer.

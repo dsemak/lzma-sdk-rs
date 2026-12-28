@@ -90,9 +90,9 @@ impl Props {
         // SAFETY: `LzmaProps_Decode` returned `SZ_OK`, so `props` was fully initialized.
         let props = unsafe { props.assume_init() };
         Self::new(
-            LiteralContextBits::new(props.lc as u32)?,
-            LiteralPosBits::new(props.lp as u32)?,
-            PosBits::new(props.pb as u32)?,
+            LiteralContextBits::new(widen(props.lc))?,
+            LiteralPosBits::new(widen(props.lp))?,
+            PosBits::new(widen(props.pb))?,
             props.dicSize,
         )
     }
@@ -125,6 +125,13 @@ impl Props {
     pub fn dict_size(self) -> u32 {
         self.dict_size
     }
+}
+
+/// Converts a raw property field to `u32`.
+///
+/// `lc`, `lp` and `pb` are `unsigned` in SDK 9.20 and 16.04 and `Byte` in later versions.
+fn widen(value: impl Into<u32>) -> u32 {
+    value.into()
 }
 
 #[cfg(test)]
@@ -164,6 +171,17 @@ mod tests {
         let decoded = Props::decode(&encoded).unwrap();
 
         assert_eq!(decoded, props);
+    }
+
+    #[test]
+    fn decode_reads_each_component() {
+        // (pb * 5 + lp) * 9 + lc, then the dictionary size in little endian.
+        let decoded = Props::decode(&[(2 * 5 + 1) * 9 + 3, 0, 0, 0x10, 0]).unwrap();
+
+        assert_eq!(decoded.lc(), LiteralContextBits::new(3).unwrap());
+        assert_eq!(decoded.lp(), LiteralPosBits::new(1).unwrap());
+        assert_eq!(decoded.pb(), PosBits::new(2).unwrap());
+        assert_eq!(decoded.dict_size(), 1 << 20);
     }
 
     #[test]

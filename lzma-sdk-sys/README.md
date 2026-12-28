@@ -19,6 +19,9 @@ Low-level FFI crate and mirror workspace for the official `LZMA SDK`.
 - `23.01`
 - `26.00`
 
+For `9.20` and `16.04`, `build.rs` compiles a copy of `XzDec.c` with a fix for a double free in
+`MixCoder_Free`. The snapshots themselves are not changed.
+
 ## Update flow
 
 ```bash

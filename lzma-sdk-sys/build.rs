@@ -36,6 +36,39 @@ fn collect_existing_sources(c_root: &Path, files: &[&str]) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Writes a copy of `XzDec.c` with a fixed `MixCoder_Free` to `out_dir` and returns its path.
+///
+/// `MixCoder_Free` in SDK 9.20 and 16.04 keeps pointers it has freed. When a later block has a
+/// different filter chain, they are freed again, and 9.20 also decodes into the freed buffer.
+/// Newer versions clear the pointers.
+fn write_fixed_xz_dec(c_root: &Path, out_dir: &Path) -> PathBuf {
+    const FIXES: [(&str, &str); 2] = [
+        (
+            "sc->Free(sc->p, p->alloc);",
+            "{ sc->Free(sc->p, p->alloc); sc->p = NULL; }",
+        ),
+        (
+            "p->alloc->Free(p->alloc, p->buf);",
+            "{ p->alloc->Free(p->alloc, p->buf); p->buf = NULL; }",
+        ),
+    ];
+
+    let mut source =
+        fs::read_to_string(c_root.join("XzDec.c")).expect("failed to read the SDK XzDec.c");
+    for (original, fixed) in FIXES {
+        assert_eq!(
+            source.matches(original).count(),
+            1,
+            "`{original}` must occur once in XzDec.c"
+        );
+        source = source.replace(original, fixed);
+    }
+
+    let path = out_dir.join("XzDec.c");
+    fs::write(&path, source).expect("failed to write the fixed XzDec.c");
+    path
+}
+
 fn main() {
     let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let version = selected_version();
@@ -171,11 +204,16 @@ fn main() {
             "Sha256.c",
             "Xz.c",
             "XzCrc64.c",
-            "XzDec.c",
             "XzEnc.c",
             "XzIn.c",
         ],
     );
+
+    if matches!(version, "9.20" | "16.04") {
+        sources.push(write_fixed_xz_dec(&c_root, &out_dir));
+    } else {
+        sources.push(c_root.join("XzDec.c"));
+    }
 
     if supports_lzma2_mt {
         sources.extend(collect_existing_sources(

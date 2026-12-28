@@ -242,6 +242,9 @@ assert_eq!(restored, payload);
 - Encoders created through the owned API still buffer input until `LzmaAction::Finish`. That is a
   limitation of the current safe wrapper over the one-shot SDK encode primitives. Decoding is
   actually incremental.
+- `LzmaAction::Finish` tells a decoder that no more input follows. The output buffer may be of any
+  size: keep calling `process` until `is_finished()` returns `true`. A truncated stream ends with
+  `Error::InputEof`.
 - The vendored SDK is built in single-thread mode right now. Thread-count options are exposed for
   compatibility and future work, but they should not be treated as real multi-threaded execution
   today.

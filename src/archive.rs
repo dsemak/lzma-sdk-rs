@@ -158,7 +158,7 @@ impl Archive {
         self.entries.get(index)
     }
 
-    /// Extracts a file entry by index and returns its uncompressed contents as a new Vec<u8>.
+    /// Extracts a file entry by index and returns its uncompressed contents as a new `Vec<u8>`.
     ///
     /// # Arguments
     ///

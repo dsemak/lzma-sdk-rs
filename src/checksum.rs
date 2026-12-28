@@ -4,13 +4,13 @@ use std::mem::MaybeUninit;
 
 /// Helper function to initialize SHA-256.
 #[cfg(any(feature = "sdk-23-01", feature = "sdk-26-00"))]
-fn initialize_sha256() {
+pub(crate) fn initialize_sha256() {
     lzma_sdk_sys::initialize_sha256();
 }
 
 /// Helper function to initialize SHA-256.
 #[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04", feature = "sdk-19-00"))]
-fn initialize_sha256() {
+pub(crate) fn initialize_sha256() {
     // No initialization needed for older SDK versions.
 }
 

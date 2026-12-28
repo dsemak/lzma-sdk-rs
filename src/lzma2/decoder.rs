@@ -5,60 +5,15 @@
 use std::mem::MaybeUninit;
 
 use crate::alloc;
+use crate::decode::{Progress, Step, StepState};
 use crate::error::{map_status, Result};
 use crate::{FinishMode, Lzma2Property, LzmaAction};
-
-/// Outcome reported by `LZMA2` decoding.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DecodeStatus {
-    /// The SDK did not provide a more specific status value.
-    NotSpecified,
-    /// The stream finished and consumed an explicit end marker.
-    FinishedWithMark,
-    /// The stream is still in progress.
-    NotFinished,
-    /// More input is required to continue decoding.
-    NeedsMoreInput,
-    /// The stream may have finished even though no explicit marker was seen.
-    MaybeFinishedWithoutMark,
-}
-
-impl DecodeStatus {
-    /// Converts a raw `LZMA2` status code to a [`DecodeStatus`].
-    fn from_raw(status: lzma_sdk_sys::ELzmaStatus) -> Self {
-        match status {
-            value if value == lzma_sdk_sys::ELzmaStatus_LZMA_STATUS_FINISHED_WITH_MARK => {
-                Self::FinishedWithMark
-            }
-            value if value == lzma_sdk_sys::ELzmaStatus_LZMA_STATUS_NOT_FINISHED => {
-                Self::NotFinished
-            }
-            value if value == lzma_sdk_sys::ELzmaStatus_LZMA_STATUS_NEEDS_MORE_INPUT => {
-                Self::NeedsMoreInput
-            }
-            value if value == lzma_sdk_sys::ELzmaStatus_LZMA_STATUS_MAYBE_FINISHED_WITHOUT_MARK => {
-                Self::MaybeFinishedWithoutMark
-            }
-            _ => Self::NotSpecified,
-        }
-    }
-
-    /// Returns `true` when the status represents a completed stream.
-    fn is_finished(self) -> bool {
-        matches!(
-            self,
-            Self::FinishedWithMark | Self::MaybeFinishedWithoutMark
-        )
-    }
-}
 
 /// Stateful `LZMA2` decoder for incremental processing.
 pub struct Decoder {
     state: lzma_sdk_sys::CLzma2Dec,
     allocated: bool,
-    finished: bool,
-    total_in: u64,
-    total_out: u64,
+    progress: Progress,
 }
 
 impl Decoder {
@@ -94,9 +49,7 @@ impl Decoder {
         let mut decoder = Self {
             state,
             allocated: true,
-            finished: false,
-            total_in: 0,
-            total_out: 0,
+            progress: Progress::default(),
         };
 
         decoder.reset();
@@ -111,9 +64,7 @@ impl Decoder {
             lzma_sdk_sys::Lzma2Dec_Init(&mut self.state);
         }
 
-        self.finished = false;
-        self.total_in = 0;
-        self.total_out = 0;
+        self.progress.reset(None);
     }
 
     /// Decodes a chunk of compressed `LZMA2` input data into the provided output buffer.
@@ -131,35 +82,48 @@ impl Decoder {
     /// Returns a [`Result`] with the number of input bytes consumed and output bytes written,
     /// or an [`Error`](crate::error::Error) if decoding fails.
     ///
+    /// [`LzmaAction::Finish`](crate::LzmaAction::Finish) only says that no input follows after
+    /// `input`. The output may be of any size: repeat the call with the input that is left until
+    /// [`Self::is_finished`] returns `true`.
+    ///
     /// # Errors
     ///
     /// Returns an error if the underlying SDK reports a failure during decoding.
+    ///
+    /// With [`LzmaAction::Finish`](crate::LzmaAction::Finish) a call that can neither consume input
+    /// nor write output before the end of the stream fails with
+    /// [`Error::InputEof`](crate::error::Error::InputEof) if the stream is truncated, or with
+    /// [`Error::OutputEof`](crate::error::Error::OutputEof) if `output` is empty and there is more
+    /// to write. These two errors do not change the decoder.
+    ///
+    /// After any other error every call returns the same error until [`Self::reset`] is called. An
+    /// error found after `output` was filled is returned by the next call.
     pub fn process(
         &mut self,
         input: &[u8],
         output: &mut [u8],
         action: LzmaAction,
     ) -> Result<(usize, usize)> {
-        let step = decode(&mut self.state, input, output, action.finish_mode())?;
-        self.finished = step.status.is_finished();
-        self.total_in += step.input_consumed as u64;
-        self.total_out += step.output_written as u64;
-        Ok((step.input_consumed, step.output_written))
+        let state = &mut self.state;
+        self.progress
+            .process(input, output, action, |input, output| {
+                decode(state, input, output)
+            })
     }
 
     /// Returns `true` once the decoder has finished the current stream.
     pub fn is_finished(&self) -> bool {
-        self.finished
+        self.progress.is_finished()
     }
 
     /// Returns the total number of compressed bytes consumed so far.
     pub fn total_in(&self) -> u64 {
-        self.total_in
+        self.progress.total_in()
     }
 
     /// Returns the total number of decoded bytes produced so far.
     pub fn total_out(&self) -> u64 {
-        self.total_out
+        self.progress.total_out()
     }
 }
 
@@ -174,16 +138,6 @@ impl Drop for Decoder {
     }
 }
 
-/// Step result of a raw `LZMA2` decode operation.
-struct DecodeStep {
-    /// Number of bytes of input consumed.
-    input_consumed: usize,
-    /// Number of bytes of output written.
-    output_written: usize,
-    /// Status of the last decode operation.
-    status: DecodeStatus,
-}
-
 /// Performs a single raw `LZMA2` decode operation into the provided output buffer.
 ///
 /// This function advances the decoder state by consuming bytes from the input and producing
@@ -194,11 +148,10 @@ struct DecodeStep {
 /// - `state`: Mutable reference to the decoder state allocated by the LZMA SDK.
 /// - `input`: Slice of input (compressed) bytes to decode from.
 /// - `output`: Mutable slice to receive decoded bytes.
-/// - `finish_mode`: Indicates the decoding termination behavior (see [`FinishMode`]).
 ///
 /// # Returns
 ///
-/// Returns a [`Result`] containing a [`DecodeStep`] with details on how many bytes
+/// Returns a [`Result`] containing a [`Step`] with details on how many bytes
 /// were consumed from the input and written to the output, as well as the operation status.
 /// Returns an [`Error`](crate::error::Error) if the decode operation fails.
 ///
@@ -206,12 +159,7 @@ struct DecodeStep {
 ///
 /// Returns an error if the underlying SDK returns a non-success status code, or if any other
 /// issue occurs during the decode operation.
-fn decode(
-    state: &mut lzma_sdk_sys::CLzma2Dec,
-    input: &[u8],
-    output: &mut [u8],
-    finish_mode: FinishMode,
-) -> Result<DecodeStep> {
+fn decode(state: &mut lzma_sdk_sys::CLzma2Dec, input: &[u8], output: &mut [u8]) -> Result<Step> {
     let mut input_consumed = input.len();
     let mut output_written = output.len();
     let mut status = lzma_sdk_sys::ELzmaStatus_LZMA_STATUS_NOT_SPECIFIED;
@@ -225,7 +173,8 @@ fn decode(
             &mut output_written,
             input.as_ptr(),
             &mut input_consumed,
-            finish_mode.as_raw(),
+            // `FinishMode::End` fails if the stream does not end within `output`.
+            FinishMode::Any.as_raw(),
             &mut status,
         )
     };
@@ -234,10 +183,16 @@ fn decode(
         return Err(map_status(code));
     }
 
-    Ok(DecodeStep {
-        input_consumed,
-        output_written,
-        status: DecodeStatus::from_raw(status),
+    let state = if status == lzma_sdk_sys::ELzmaStatus_LZMA_STATUS_FINISHED_WITH_MARK {
+        StepState::Finished
+    } else {
+        StepState::InProgress
+    };
+
+    Ok(Step {
+        consumed: input_consumed,
+        written: output_written,
+        state,
     })
 }
 

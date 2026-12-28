@@ -2,6 +2,7 @@
 //!
 //! This module exposes a safe, ergonomic interface to the low-level XZ encoding routines.
 
+use crate::checksum::initialize_sha256;
 use crate::error::{map_status, Error, Result};
 use crate::stream::{SliceInStream, VecOutStream};
 use crate::{drain_pending, initialize_xz_crc_tables, LzmaAction, XzOptions};
@@ -148,6 +149,7 @@ impl Encoder {
 /// [`CompressedData`] containing the properties, the encoded output, and uncompressed input length.
 pub(crate) fn compress(input: &[u8], options: &XzOptions) -> Result<CompressedData> {
     initialize_xz_crc_tables();
+    initialize_sha256();
 
     let mut output = Vec::with_capacity(input.len().saturating_add(ENCODE_OUTPUT_CAPACITY_SLACK));
 

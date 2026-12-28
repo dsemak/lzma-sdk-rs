@@ -13,6 +13,8 @@ pub use options::OptionsBuilder as LzmaOptionsBuilder;
 pub use options::{Algorithm, EndMarkerMode, HashBytes, MatchFinderMode};
 pub use options::{CompressionLevel, FastBytes, LiteralContextBits, LiteralPosBits, PosBits};
 
+pub(crate) use decoder::StreamEnd;
+
 pub use decoder::Decoder as RawDecoder;
 
 pub use encoder::CompressedData as LzmaCompressedData;
@@ -28,18 +30,15 @@ pub use Action as LzmaAction;
 pub enum Action {
     /// Continue buffering or decoding input without finalizing the stream.
     Run,
-    /// Finalize the current stream and flush all remaining output.
+    /// No more input follows after this call's input. Finalize the current stream and flush all
+    /// remaining output.
+    ///
+    /// The output does not have to fit in one call. Repeat the call with the input that is left
+    /// until the encoder or decoder is finished.
     Finish,
 }
 
 impl Action {
-    pub(crate) fn finish_mode(self) -> FinishMode {
-        match self {
-            Self::Run => FinishMode::Any,
-            Self::Finish => FinishMode::End,
-        }
-    }
-
     pub(crate) fn is_finish(self) -> bool {
         matches!(self, Self::Finish)
     }

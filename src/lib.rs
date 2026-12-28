@@ -62,12 +62,16 @@
 //! - Raw `LZMA` unknown-size decoding is reliable only for streams with an end marker.
 //! - The high-level encoders currently buffer input until [`LzmaAction::Finish`],
 //!   because the safe wrapper still builds on one-shot SDK encode primitives.
+//! - [`LzmaAction::Finish`] tells a decoder that no more input follows. The output buffer may be of
+//!   any size: keep calling `process()` until `is_finished()` returns `true`. A truncated stream
+//!   ends with [`Error::InputEof`].
 //! - The vendored SDK is currently built in single-thread mode.
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod alone;
 pub mod archive;
 pub mod checksum;
+mod decode;
 pub mod error;
 pub mod filter;
 pub mod lzma;
