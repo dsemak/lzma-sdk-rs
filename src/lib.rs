@@ -67,6 +67,11 @@
 //!   buffer may be of any size: keep calling `process()` until `is_finished()` returns `true`. A
 //!   truncated stream ends with [`Error::InputEof`]. For a damaged stream `process()` first returns
 //!   what it has decoded and then the error.
+//! - [`LzmaAction::SyncFlush`] writes all input so far, so that a reader can decode it, and keeps the
+//!   dictionary. [`LzmaAction::FullFlush`] and [`LzmaAction::FullBarrier`] end the current `XZ` block.
+//!   See [`Encoder::process`] and [`Lzma2Encoder::process`].
+//! - [`Encoder::update_filters`] sets other options and filters for the next blocks.
+//! - [`Preset`] gives the options of an `xz` level. The default of all options is level 6.
 //! - The `XZ` encoder and the raw encoders and decoders take a list of up to three filters, see
 //!   [`Filter`].
 //! - [`Archive`] needs `sdk-16-04` or newer.
@@ -95,8 +100,8 @@ pub use checksum::{crc64, sha256, Crc64, Sha256};
 pub use error::{Error, Result};
 pub use filter::{BranchConverter, BranchFilter, BranchMode, DeltaFilter, Filter};
 pub use lzma::{
-    FinishMode, LzmaAction, LzmaOptions, LzmaOptionsBuilder, LzmaProps, RawDecoder, RawEncoder,
-    LZMA_PROPS_SIZE,
+    FinishMode, LzmaAction, LzmaOptions, LzmaOptionsBuilder, LzmaProps, Preset, RawDecoder,
+    RawEncoder, LZMA_PROPS_SIZE,
 };
 pub use lzma2::{Lzma2Decoder, Lzma2Encoder, Lzma2Options, Lzma2OptionsBuilder, Lzma2Property};
 pub use stream::Stream;

@@ -71,17 +71,64 @@ assert_eq!(restored, input);
 # Ok::<(), lzma_sdk::Error>(())
 ```
 
+## Presets
+
+`Preset` has the levels 0 to 9 of `xz` and their extreme variants, and `from_preset` gives the options
+for them. The default of all options is level 6, as in `xz`. Setters after the preset replace single
+values.
+
+```rust
+use std::num::NonZeroU32;
+
+use lzma_sdk::lzma::{FastBytes, MatchFinder};
+use lzma_sdk::{Decoder, Lzma2Options, LzmaAction, LzmaOptions, Preset, XzOptions};
+
+// Like `xz -1e`.
+let options = XzOptions::from_preset(Preset::new(1)?.with_extreme(true));
+let compressed = lzma_sdk::xz::compress(b"payload", &options)?.compressed;
+
+let mut decoder = Decoder::new()?;
+let mut decoded = [0_u8; 64];
+let (_, decoded_len) = decoder.process(&compressed, &mut decoded, LzmaAction::Finish)?;
+assert_eq!(&decoded[..decoded_len], b"payload");
+
+// Like `xz --lzma2=preset=1,mf=bt3,nice=100,depth=20`.
+let lzma = LzmaOptions::builder()
+    .preset(Preset::new(1)?)
+    .match_finder(MatchFinder::BinaryTree3)
+    .fast_bytes(FastBytes::new(100)?)
+    .match_cycles(NonZeroU32::new(20))
+    .build();
+assert_eq!(lzma.dict_size(), 1 << 20);
+let options = XzOptions::default()
+    .with_lzma2_options(Lzma2Options::default().with_lzma_options(lzma));
+# lzma_sdk::xz::compress(b"payload", &options)?;
+# Ok::<(), lzma_sdk::Error>(())
+```
+
+The options differ from those of liblzma in these points:
+
+- The SDK has no `hc3` match finder. Level 0 uses `MatchFinder::HashChain4` instead.
+- The nice length, here `FastBytes`, is at least 5. liblzma also accepts 2 to 4.
+- The largest dictionary is 1 GiB with `sdk-9-20`, 1.5 GiB with `sdk-16-04` and `sdk-19-00`, and
+  3.75 GiB with newer versions.
+
+An option that the selected SDK version does not have is an error when the encoder is created. This is
+`Error::UnsupportedFeature`. `LzmaOptions::with_reduce_size` needs `sdk-16-04`, `with_hash_out_bits` and
+`with_affinity` need `sdk-23-01`, and the other affinity options need `sdk-26-00`.
+`XzOptions::with_reduce_size` needs `sdk-19-00`.
+
 ## Format-Specific Examples
 
 ### Raw `LZMA`
 
 ```rust
-use lzma_sdk::lzma::{CompressionLevel, EndMarkerMode, FastBytes};
-use lzma_sdk::{LzmaAction, LzmaOptions, LzmaProps, Stream};
+use lzma_sdk::lzma::{EndMarkerMode, FastBytes};
+use lzma_sdk::{LzmaAction, LzmaOptions, LzmaProps, Preset, Stream};
 
 let options = LzmaOptions::builder()
-    .level(CompressionLevel::new(7)?)
-    .fast_bytes(FastBytes::new(64)?)
+    .preset(Preset::new(4)?)
+    .fast_bytes(FastBytes::new(32)?)
     .end_marker(EndMarkerMode::Enabled)
     .build();
 
@@ -252,8 +299,8 @@ assert_eq!(&decoded[..decoded_len], b"payload");
 
 ## Notes
 
-- Raw `LZMA` gives you typed props plus the usual tuning knobs like algorithm, match finder mode,
-  hash bytes, and end-marker handling.
+- Raw `LZMA` gives you typed props plus the usual tuning knobs like algorithm, match finder, fast bytes,
+  and end-marker handling.
 - `properties()` of the raw `LZMA` encoder and `property()` of the `LZMA2` encoder return what a
   decoder needs. They are known before the first call of `process`.
 - `lzma2::compress` and `xz::compress` compress a slice with one call.
@@ -272,6 +319,15 @@ assert_eq!(&decoded[..decoded_len], b"payload");
   be of any size: keep calling `process` until `is_finished()` returns `true`. A truncated stream ends
   with `Error::InputEof`. For a damaged stream `process` first returns what it has decoded and then
   the error.
+- `LzmaAction::SyncFlush` writes all input so far, so that a reader can decode it, and keeps the
+  dictionary. The `LZMA2` and the `XZ` encoder support it, but not with branch filters or with sizes in
+  the block headers. `LzmaAction::FullFlush` and `LzmaAction::FullBarrier` end the current `XZ` block.
+  Repeat the call with the same action until `is_flushed()` returns `true`. With a binary tree match
+  finder no matches start in the last bytes before a sync flush, up to the number of fast bytes, so
+  many small flushes make the output larger.
+- `Encoder::update_filters` sets other `LZMA2` options and filters for the next blocks. In the middle
+  of a block, and with `Lzma2Encoder::update_options`, only `lc`, `lp` and `pb` can change after a sync
+  flush.
 - `Archive` reads `.7z` files with `sdk-16-04` or newer. The header parser of SDK 9.20 is not safe on
   damaged files, so with `sdk-9-20` opening an archive returns `Error::UnsupportedFeature`. Use
   `ArchiveLimits` for files from untrusted sources.

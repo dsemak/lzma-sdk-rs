@@ -3,6 +3,7 @@
 //! The SDK encoder pulls its input through a callback and cannot stop in the middle of a chunk. So it
 //! is called for one chunk at a time, and only when all input that the chunk may read is there.
 
+use std::mem;
 use std::ptr::NonNull;
 
 use lzma_sdk_c_sys::{CLzmaEncHandle, CLzmaEncProps, ISeqInStream, ISeqOutStream, SRes};
@@ -29,6 +30,8 @@ pub(crate) struct LzmaEnc {
     output: NonNull<OutputQueue>,
     /// Filters before the input queue.
     filters: FilterChain,
+    /// Whether the input queue ends in a flush, and not at the end of the stream or block.
+    is_flushing: bool,
 }
 
 impl LzmaEnc {
@@ -43,6 +46,7 @@ impl LzmaEnc {
             input: NonNull::from(Box::leak(Box::new(InputQueue::new()))),
             output: NonNull::from(Box::leak(Box::new(OutputQueue::new()))),
             filters,
+            is_flushing: false,
         };
 
         // SAFETY: `handle` is a live encoder, and `props` is a valid struct.
@@ -86,6 +90,31 @@ impl LzmaEnc {
         let queued = self.filters.finish(&mut |bytes| input.push(bytes))?;
         input.end();
         Ok(queued)
+    }
+
+    /// Makes the SDK code all input that is in the queue. More input can follow after
+    /// [`Self::resume_input`].
+    pub(crate) fn flush_input(&mut self) {
+        self.is_flushing = true;
+        self.input().end();
+    }
+
+    pub(crate) fn is_flushing(&self) -> bool {
+        self.is_flushing
+    }
+
+    pub(crate) fn resume_input(&mut self) {
+        self.is_flushing = false;
+        self.input().restart();
+    }
+
+    pub(crate) fn filters(&self) -> &FilterChain {
+        &self.filters
+    }
+
+    /// Replaces the filters. The input must have ended.
+    pub(crate) fn set_filters(&mut self, filters: FilterChain) {
+        self.filters = filters;
     }
 
     /// Lets new input follow after [`Self::end_input`]. It does not depend on the input before it.
@@ -188,11 +217,33 @@ pub(crate) trait ChunkCoder {
         enc.end_input()
     }
 
+    /// Checks that the coder supports `action`, which is one of the flushing actions.
+    fn check_flush(&self, enc: &LzmaEnc, action: LzmaAction) -> Result<()>;
+
+    /// Ends the input for the flush `action` and returns the number of bytes that this adds to the
+    /// input queue. May be called again.
+    fn flush_input(&mut self, enc: &mut LzmaEnc, _action: LzmaAction) -> Result<usize> {
+        enc.flush_input();
+        Ok(0)
+    }
+
+    /// Whether no chunk is left to code for a flush after [`Self::flush_input`].
+    fn is_flushed(&self, available: usize) -> bool {
+        available == 0
+    }
+
     /// Codes the next chunk to the output queue of `enc`, which has no bytes for the caller.
     ///
     /// `available` is the number of queued bytes not coded yet. It is less than
-    /// [`Self::needed_input`] only at the end of the input.
+    /// [`Self::needed_input`] only at the end of the input or during a flush.
     fn code(&mut self, enc: &mut LzmaEnc, available: usize) -> Result<Chunk>;
+}
+
+/// A flush that is not complete yet.
+struct PendingFlush {
+    action: LzmaAction,
+    /// Number of input bytes that the last call has not used.
+    input_left: usize,
 }
 
 /// Streaming encoder on top of a [`ChunkCoder`].
@@ -204,6 +255,9 @@ pub(crate) struct ChunkEncoder<C> {
     is_input_ended: bool,
     /// Whether the whole stream is in the output queue.
     is_coded: bool,
+    pending_flush: Option<PendingFlush>,
+    /// Whether the last flush is complete and nothing follows it yet.
+    is_flushed: bool,
     error: Option<Error>,
     total_in: u64,
     total_out: u64,
@@ -217,6 +271,8 @@ impl<C: ChunkCoder> ChunkEncoder<C> {
             available: 0,
             is_input_ended: false,
             is_coded: false,
+            pending_flush: None,
+            is_flushed: false,
             error: None,
             total_in: 0,
             total_out: 0,
@@ -234,23 +290,25 @@ impl<C: ChunkCoder> ChunkEncoder<C> {
         output: &mut [u8],
         action: LzmaAction,
     ) -> Result<(usize, usize)> {
-        if let Some(error) = &self.error {
-            return Err(error.clone());
-        }
-        if self.is_input_ended && !input.is_empty() {
-            return Err(Error::Param);
-        }
+        self.check_call(input, action)?;
 
         let mut consumed = 0;
         let mut written = 0;
+        let mut is_flushed = false;
         let result = loop {
             match self.take_input(&input[consumed..]) {
                 Ok(taken) => consumed += taken,
                 Err(error) => break Err(error),
             }
+            let is_flushing = action.is_flush() && consumed == input.len();
             if action.is_finish() && consumed == input.len() {
                 self.is_input_ended = true;
                 match self.coder.end_input(&mut self.enc) {
+                    Ok(queued) => self.available += queued,
+                    Err(error) => break Err(error),
+                }
+            } else if is_flushing {
+                match self.coder.flush_input(&mut self.enc, action) {
                     Ok(queued) => self.available += queued,
                     Err(error) => break Err(error),
                 }
@@ -258,8 +316,14 @@ impl<C: ChunkCoder> ChunkEncoder<C> {
 
             written += self.enc.output().drain(&mut output[written..]);
 
-            let is_ready = self.is_input_ended || self.available >= self.coder.needed_input();
+            let is_ready =
+                self.is_input_ended || is_flushing || self.available >= self.coder.needed_input();
             if self.enc.has_output() || self.is_coded || !is_ready {
+                break Ok(());
+            }
+            if is_flushing && self.coder.is_flushed(self.available) {
+                self.enc.resume_input();
+                is_flushed = true;
                 break Ok(());
             }
             if let Err(error) = self.code_chunk() {
@@ -269,6 +333,13 @@ impl<C: ChunkCoder> ChunkEncoder<C> {
 
         self.total_in += consumed as u64;
         self.total_out += written as u64;
+        if consumed != 0 || action != LzmaAction::Run {
+            self.is_flushed = is_flushed;
+        }
+        self.pending_flush = (action.is_flush() && !is_flushed).then(|| PendingFlush {
+            action,
+            input_left: input.len() - consumed,
+        });
         if let Err(error) = &result {
             self.error = Some(error.clone());
             self.enc.input().clear();
@@ -279,10 +350,55 @@ impl<C: ChunkCoder> ChunkEncoder<C> {
             return Ok((consumed, written));
         }
         result?;
-        if action.is_finish() && !self.is_finished() {
+        let is_unfinished = action.is_finish() && !self.is_finished();
+        if is_unfinished || self.pending_flush.is_some() {
             return Err(Error::OutputEof);
         }
         Ok((0, 0))
+    }
+
+    /// Checks that `process` may be called with these arguments now.
+    fn check_call(&self, input: &[u8], action: LzmaAction) -> Result<()> {
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+        if let Some(flush) = &self.pending_flush {
+            if action != flush.action || input.len() != flush.input_left {
+                return Err(Error::Param);
+            }
+            return Ok(());
+        }
+        if self.is_input_ended && (!input.is_empty() || action.is_flush()) {
+            return Err(Error::Param);
+        }
+        if action.is_flush() {
+            self.coder.check_flush(&self.enc, action)?;
+        }
+        Ok(())
+    }
+
+    /// Checks that the options may change now, as far as this does not depend on the coder.
+    pub(crate) fn check_update(&self) -> Result<()> {
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+        if self.pending_flush.is_some() || self.is_input_ended {
+            return Err(Error::Param);
+        }
+        Ok(())
+    }
+
+    /// Returns the coder and its SDK encoder to change their options.
+    pub(crate) fn parts(&mut self) -> (&mut LzmaEnc, &mut C) {
+        (&mut self.enc, &mut self.coder)
+    }
+
+    /// Replaces the SDK encoder and its filters. All input must be coded. The caller still gets the
+    /// output of the old encoder.
+    pub(crate) fn replace_enc(&mut self, mut enc: LzmaEnc) {
+        debug_assert_eq!(self.available, 0);
+        mem::swap(self.enc.output(), enc.output());
+        self.enc = enc;
     }
 
     /// Accepts as much of `input` as the next chunk may need and returns the number of bytes.
@@ -306,6 +422,10 @@ impl<C: ChunkCoder> ChunkEncoder<C> {
 
     pub(crate) fn is_finished(&self) -> bool {
         self.error.is_none() && self.is_coded && !self.enc.has_output()
+    }
+
+    pub(crate) fn is_flushed(&self) -> bool {
+        self.is_flushed
     }
 
     pub(crate) fn total_in(&self) -> u64 {

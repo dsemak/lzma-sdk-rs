@@ -112,6 +112,13 @@ const LZMA_ENC_RESET_FIX: Fix = (
   else if (reInit)",
 );
 
+/// Reads a file from `c/` that goes to the end of an SDK source file.
+fn read_added_source(manifest_dir: &Path, name: &str) -> String {
+    let path = manifest_dir.join("c").join(name);
+    println!("cargo:rerun-if-changed={}", path.display());
+    fs::read_to_string(&path).unwrap_or_else(|error| panic!("failed to read {name}: {error}"))
+}
+
 /// Writes a copy of an SDK source file with `fixes` applied and `added` at its end to `out_dir` and
 /// returns its path.
 fn write_fixed_source(
@@ -175,7 +182,6 @@ fn main() {
             "BraIA64.c",
             "CpuArch.c",
             "Delta.c",
-            "LzFind.c",
             "Lzma2Dec.c",
             "Lzma2Enc.c",
             "LzmaDec.c",
@@ -187,10 +193,24 @@ fn main() {
         ],
     );
 
-    let enc_step_path = manifest_dir.join("c").join("LzmaEncStep.c");
-    println!("cargo:rerun-if-changed={}", enc_step_path.display());
-    let enc_step = fs::read_to_string(&enc_step_path)
-        .unwrap_or_else(|error| panic!("failed to read LzmaEncStep.c: {error}"));
+    sources.push(write_fixed_source(
+        &c_root,
+        &out_dir,
+        "LzFind.c",
+        &[],
+        &read_added_source(&manifest_dir, "LzFindFlush.c"),
+    ));
+
+    let enc_step = read_added_source(&manifest_dir, "LzmaEncStep.c");
+    let enc_flush = read_added_source(&manifest_dir, "LzmaEncFlush.c");
+    let finder_type = if matches!(version, "9.20" | "16.04" | "19.00") {
+        "IMatchFinder"
+    } else {
+        "IMatchFinder2"
+    };
+    let finder_field = format!("{finder_type} matchFinder;");
+    let flush_fields =
+        format!("{finder_field}\n  {finder_type} flushFinder;\n  UInt32 flushAhead;");
     // The last of the two statements that move the encoder.
     let move_end = if matches!(version, "9.20" | "16.04") {
         "nowPos32 += len;"
@@ -202,8 +222,12 @@ fn main() {
         &c_root,
         &out_dir,
         "LzmaEnc.c",
-        &[(move_end, &checked_move), LZMA_ENC_RESET_FIX],
-        &enc_step,
+        &[
+            (move_end, &checked_move),
+            LZMA_ENC_RESET_FIX,
+            (&finder_field, &flush_fields),
+        ],
+        &[enc_step, enc_flush].concat(),
     ));
 
     if matches!(version, "9.20" | "16.04") {

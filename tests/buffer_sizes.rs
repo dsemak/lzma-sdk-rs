@@ -971,7 +971,7 @@ fn lzma_files_from_xz_utils_decode_or_fail_with_any_buffer_sizes() {
 
 enum AnyEncoder {
     Raw(RawEncoder),
-    Lzma2(Lzma2Encoder),
+    Lzma2(Box<Lzma2Encoder>),
     Alone(AloneEncoder),
 }
 
@@ -982,8 +982,10 @@ impl AnyEncoder {
         [
             Self::Raw(RawEncoder::new(lzma_options()).unwrap()),
             Self::Raw(RawEncoder::with_filters(lzma_options(), &FILTERS).unwrap()),
-            Self::Lzma2(Lzma2Encoder::new(lzma2.clone()).unwrap()),
-            Self::Lzma2(Lzma2Encoder::with_filters(lzma2, &FILTERS).unwrap()),
+            Self::Lzma2(Box::new(Lzma2Encoder::new(lzma2.clone()).unwrap())),
+            Self::Lzma2(Box::new(
+                Lzma2Encoder::with_filters(lzma2, &FILTERS).unwrap(),
+            )),
             Self::Alone(AloneEncoder::new(lzma_options()).unwrap()),
         ]
     }

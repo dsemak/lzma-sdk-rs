@@ -1,20 +1,24 @@
 //! `FastBytes` option for raw `LZMA` encoding.
 //
-//! The `FastBytes` parameter specifies the number of fast bytes that the raw LZMA encoder uses when searching for matches.
-//! "Fast bytes" determine the maximum number of bytes for which the encoder performs a fast match search before switching to a slower, more thorough match finding.
+//! This is the nice length of liblzma. When the match finder finds a match of at least this length, the
+//! encoder takes it and does not look for a better one. Higher values usually make the output smaller
+//! and the encoder slower.
 //!
-//! Higher values for `FastBytes` can improve compression ratio for some kinds of data, but may also increase memory usage
-//! and decrease encoding speed. The valid range for this option is 5 (minimum) to 273 (maximum), following the LZMA SDK specification.
+//! The range is 5 to 273. liblzma also accepts 2 to 4, but the SDK would use 5 for them, so they are an
+//! error here.
 
 use crate::error::{invalid_option, Error};
 
 const MIN_FAST_BYTES: u32 = 5;
 const MAX_FAST_BYTES: u32 = 273;
-const DEFAULT_FAST_BYTES: u32 = 32;
+const DEFAULT_FAST_BYTES: u32 = 64;
 
-/// Number of fast bytes used by the encoder.
+/// Number of fast bytes used by the encoder, from 5 to 273.
+///
+/// This is the nice length of liblzma, which also accepts 2 to 4. The SDK would use 5 for them, so they
+/// are an error here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct FastBytes(u32);
+pub struct FastBytes(pub(super) u32);
 
 impl FastBytes {
     /// Minimum [`FastBytes`] value supported by the encoder.
@@ -69,10 +73,10 @@ mod tests {
     #[test]
     fn validates_supported_range() {
         assert_eq!(FastBytes::MIN.get(), 5);
-        assert_eq!(FastBytes::DEFAULT.get(), 32);
+        assert_eq!(FastBytes::DEFAULT.get(), 64);
         assert_eq!(FastBytes::MAX.get(), 273);
         assert_eq!(FastBytes::new(5).unwrap(), FastBytes::MIN);
-        assert_eq!(FastBytes::new(32).unwrap(), FastBytes::DEFAULT);
+        assert_eq!(FastBytes::new(64).unwrap(), FastBytes::DEFAULT);
         assert_eq!(FastBytes::new(273).unwrap(), FastBytes::MAX);
         assert!(FastBytes::new(4).is_err());
         assert!(FastBytes::new(274).is_err());

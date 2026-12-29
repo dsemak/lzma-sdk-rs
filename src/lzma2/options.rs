@@ -7,9 +7,11 @@
 use std::mem::MaybeUninit;
 
 use crate::error::{invalid_option, Error};
-use crate::LzmaOptions;
+use crate::{LzmaOptions, Preset};
 
 /// High-level `LZMA2` compression options.
+///
+/// The default is [`Preset::DEFAULT`], the same as in `xz`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Options {
     lzma: LzmaOptions,
@@ -38,6 +40,11 @@ impl Options {
     pub const MIN_NUM_TOTAL_THREADS: u32 = 1;
     /// Default total thread count used by the wrapper.
     pub const DEFAULT_NUM_TOTAL_THREADS: u32 = 1;
+
+    /// Creates options with the values that `xz` uses for `preset`, see [`LzmaOptions::from_preset`].
+    pub fn from_preset(preset: Preset) -> Self {
+        Self::default().with_lzma_options(LzmaOptions::from_preset(preset))
+    }
 
     /// Creates a builder for `LZMA2` compression options.
     pub fn builder() -> OptionsBuilder {
@@ -93,14 +100,36 @@ impl Options {
         Ok(self)
     }
 
-    /// Sets the number of thread groups.
+    /// Sets the number of thread groups. Only SDK 26.00 has this option.
     pub fn with_num_thread_groups(mut self, value: u32) -> Self {
         self.num_thread_groups = Some(value);
         self
     }
 
+    /// Returns the nested raw `LZMA` options.
+    pub(crate) fn lzma(&self) -> &LzmaOptions {
+        &self.lzma
+    }
+
+    /// Whether the options are the same except for `lc`, `lp` and `pb`.
+    pub(crate) fn differs_only_in_lc_lp_pb(&self, other: &Self) -> bool {
+        self.lzma.differs_only_in_lc_lp_pb(&other.lzma)
+            && self.clone().with_lzma_options(other.lzma.clone()) == *other
+    }
+
     /// Converts these options into the raw SDK encoder properties structure.
-    pub fn to_raw_props(&self) -> lzma_sdk_c_sys::CLzma2EncProps {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::UnsupportedFeature`] if the selected SDK version does not have an option.
+    pub fn to_raw_props(&self) -> Result<lzma_sdk_c_sys::CLzma2EncProps, Error> {
+        #[cfg(not(feature = "sdk-26-00"))]
+        if self.num_thread_groups.is_some() {
+            return Err(Error::UnsupportedFeature(
+                "LZMA2 thread groups require sdk-26-00 or newer".into(),
+            ));
+        }
+
         let mut props = MaybeUninit::<lzma_sdk_c_sys::CLzma2EncProps>::zeroed();
 
         // SAFETY: `props` points to valid storage for the SDK to initialize with defaults.
@@ -111,7 +140,7 @@ impl Options {
         // SAFETY: `Lzma2EncProps_Init` initialized all fields in the structure.
         let mut props = unsafe { props.assume_init() };
 
-        props.lzmaProps = self.lzma.to_raw_encoder_props();
+        props.lzmaProps = self.lzma.to_raw_encoder_props()?;
 
         if let Some(block_size) = self.block_size {
             #[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04"))]
@@ -147,7 +176,7 @@ impl Options {
             props.numThreadGroups = num_thread_groups;
         }
 
-        props
+        Ok(props)
     }
 }
 
@@ -199,7 +228,7 @@ impl OptionsBuilder {
         Ok(self)
     }
 
-    /// Sets the number of thread groups.
+    /// Sets the number of thread groups. Only SDK 26.00 has this option.
     pub fn num_thread_groups(mut self, value: u32) -> Self {
         self.options.num_thread_groups = Some(value);
         self
@@ -243,10 +272,9 @@ mod tests {
             .num_block_threads_max(4)
             .num_total_threads(3)
             .unwrap()
-            .num_thread_groups(5)
             .build();
 
-        let props = options.to_raw_props();
+        let props = options.to_raw_props().unwrap();
 
         assert_eq!(props.blockSize, 1 << 20);
         #[cfg(any(feature = "sdk-19-00", feature = "sdk-23-01", feature = "sdk-26-00"))]
@@ -256,9 +284,19 @@ mod tests {
         #[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04"))]
         assert_eq!(props.numBlockThreads, 4);
         assert_eq!(props.numTotalThreads, 3);
-        #[cfg(feature = "sdk-26-00")]
-        assert_eq!(props.numThreadGroups, 5);
         assert_eq!(props.lzmaProps.writeEndMark, EndMarkerMode::Enabled as u32);
+    }
+
+    #[test]
+    fn thread_groups_need_sdk_26_00() {
+        let result = Options::default().with_num_thread_groups(5).to_raw_props();
+        #[cfg(feature = "sdk-26-00")]
+        assert_eq!(result.unwrap().numThreadGroups, 5);
+        #[cfg(not(feature = "sdk-26-00"))]
+        assert!(matches!(
+            result.err(),
+            Some(crate::Error::UnsupportedFeature(_))
+        ));
     }
 
     #[test]

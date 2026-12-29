@@ -116,6 +116,48 @@ unsafe extern "C" {
         finished: *mut ::core::ffi::c_int,
         processed: *mut u64,
     ) -> SRes;
+
+    /// Prepares the encoder for input that ends in a flush.
+    ///
+    /// Without this call the encoder cannot go on after it has read the end of the input. The calls of
+    /// `LzmaEnc_CodeOneMemBlock` that follow find no matches at the last bytes of the input: up to the
+    /// number of fast bytes with a binary tree, or a few bytes with a hash chain.
+    ///
+    /// # Safety
+    ///
+    /// `LzmaEnc_PrepareForLzma2` must have succeeded on `p`, and since then the encoder must not have
+    /// read the end of the input. The function must not be called again before [`LzmaEncFlush_Resume`]
+    /// is called with 0 or the next stream is started.
+    pub fn LzmaEncFlush_Begin(p: CLzmaEncHandle);
+
+    /// Lets the encoder read more input after a flush.
+    ///
+    /// `flushing` is not 0 if this input ends in a flush too. The function reads from the input stream,
+    /// and `LzmaEnc_CodeOneMemBlock` returns the error if that fails.
+    ///
+    /// # Safety
+    ///
+    /// [`LzmaEncFlush_Begin`] must have been called on `p` for the current stream, and the encoder must
+    /// have coded all input up to the flush. After a call with 0 the function must not be called again
+    /// before the next [`LzmaEncFlush_Begin`].
+    pub fn LzmaEncFlush_Resume(p: CLzmaEncHandle, flushing: ::core::ffi::c_int);
+
+    /// Changes `lc`, `lp` and `pb` and resets the coding state. The dictionary stays.
+    ///
+    /// If there is not enough memory, the call returns `SZ_ERROR_MEM` and changes nothing.
+    ///
+    /// # Safety
+    ///
+    /// `LzmaEnc_PrepareForLzma2` must have succeeded on `p`, and the encoder must have coded all input
+    /// that it has read. `lc` must be at most 8, and `lp` and `pb` at most 4. `alloc` must be the
+    /// allocator used for every other call on `p`.
+    pub fn LzmaEncFlush_SetLcLpPb(
+        p: CLzmaEncHandle,
+        lc: ::core::ffi::c_uint,
+        lp: ::core::ffi::c_uint,
+        pb: ::core::ffi::c_uint,
+        alloc: *mut ISzAlloc,
+    ) -> SRes;
 }
 
 unsafe extern "C" {

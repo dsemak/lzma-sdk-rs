@@ -6,7 +6,7 @@
 use std::num::NonZeroU32;
 
 use crate::error::Result;
-use crate::{Error, Filter, Lzma2Options};
+use crate::{Error, Filter, Lzma2Options, Preset};
 
 /// Integrity check used by the `XZ` container.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,6 +77,8 @@ impl RawProps {
 }
 
 /// High-level `XZ` encoder options.
+///
+/// The default is [`Preset::DEFAULT`], the same as in `xz`, but with [`Check::Crc32`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Options {
     lzma2: Lzma2Options,
@@ -109,6 +111,15 @@ impl Default for Options {
 }
 
 impl Options {
+    /// Creates options with the values that `xz` uses for `preset`, see
+    /// [`LzmaOptions::from_preset`](crate::LzmaOptions::from_preset).
+    ///
+    /// The check is not a part of the preset. It is [`Check::Crc32`] here, while `xz` uses
+    /// [`Check::Crc64`].
+    pub fn from_preset(preset: Preset) -> Self {
+        Self::default().with_lzma2_options(Lzma2Options::from_preset(preset))
+    }
+
     /// Creates a builder for `XZ` compression options.
     pub fn builder() -> OptionsBuilder {
         OptionsBuilder {
@@ -154,25 +165,25 @@ impl Options {
         self
     }
 
-    /// Sets the number of thread groups.
+    /// Sets the number of thread groups. Only SDK 26.00 has this option.
     pub fn with_num_thread_groups(mut self, groups: u32) -> Self {
         self.num_thread_groups = Some(groups);
         self
     }
 
-    /// Sets the total number of threads.
+    /// Sets the total number of threads. Only SDK 19.00 and newer have this option.
     pub fn with_num_total_threads(mut self, threads: NonZeroU32) -> Self {
         self.num_total_threads = Some(threads.get());
         self
     }
 
-    /// Sets the reduced number of block threads.
+    /// Sets the reduced number of block threads. Only SDK 19.00 and newer have this option.
     pub fn with_num_block_threads_reduced(mut self, threads: u32) -> Self {
         self.num_block_threads_reduced = Some(threads);
         self
     }
 
-    /// Sets the maximum number of block threads.
+    /// Sets the maximum number of block threads. Only SDK 19.00 and newer have this option.
     pub fn with_num_block_threads_max(mut self, threads: u32) -> Self {
         self.num_block_threads_max = Some(threads);
         self
@@ -188,10 +199,23 @@ impl Options {
         self
     }
 
-    /// Hints the source size so the SDK can tune its internal settings.
+    /// Hints the source size, so that the encoder does not use a larger dictionary than it needs.
+    ///
+    /// If the `LZMA` options have a hint too, the smaller one counts. SDK 9.20 and 16.04 do not have this
+    /// option, but with 16.04 the one of the `LZMA` options works.
     pub fn with_reduce_size(mut self, reduce_size: u64) -> Self {
         self.reduce_size = Some(reduce_size);
         self
+    }
+
+    /// Returns the nested `LZMA2` options.
+    pub(crate) fn lzma2(&self) -> &Lzma2Options {
+        &self.lzma2
+    }
+
+    /// Returns the filters before `LZMA2`.
+    pub(crate) fn filters(&self) -> &[Filter] {
+        &self.filters
     }
 
     /// Checks the options and fills in the automatic values.
@@ -213,7 +237,7 @@ impl Options {
             Some(block_size) => block_size,
         };
         #[cfg_attr(feature = "sdk-9-20", allow(unused_mut))]
-        let mut lzma2 = self.lzma2.to_raw_props();
+        let mut lzma2 = self.lzma2.to_raw_props()?;
         #[cfg(feature = "sdk-16-04")]
         {
             lzma2.lzmaProps.reduceSize = lzma2.lzmaProps.reduceSize.min(block_size);
@@ -280,7 +304,7 @@ impl Options {
             ));
         }
 
-        Ok(self.lzma2.to_raw_props())
+        self.lzma2.to_raw_props()
     }
 
     /// Converts these options into the raw SDK encoder properties structure.
@@ -303,7 +327,7 @@ impl Options {
         }
 
         Ok(RawProps {
-            lzma2_props: self.lzma2.to_raw_props(),
+            lzma2_props: self.lzma2.to_raw_props()?,
             filter_props: self.to_filter_props()?,
             check_id: self.check.id().into(),
         })
@@ -333,7 +357,7 @@ impl Options {
         // SAFETY: `XzProps_Init` populated the struct with valid defaults.
         let mut props = unsafe { props.assume_init() };
 
-        props.lzma2Props = self.lzma2.to_raw_props();
+        props.lzma2Props = self.lzma2.to_raw_props()?;
         props.checkId = self.check.id().into();
 
         if let Some(block_size) = self.block_size {
@@ -368,7 +392,9 @@ impl Options {
             props.forceWriteSizesInHeader = 1;
         }
 
-        if let Some(reduce_size) = self.reduce_size {
+        // `Xz_Encode` ignores the hint in the LZMA options.
+        let reduce_sizes = [self.reduce_size, self.lzma2.lzma().reduce_size()];
+        if let Some(reduce_size) = reduce_sizes.into_iter().flatten().min() {
             props.reduceSize = reduce_size;
         }
 
@@ -446,25 +472,25 @@ impl OptionsBuilder {
         self
     }
 
-    /// Sets the number of thread groups.
+    /// Sets the number of thread groups. Only SDK 26.00 has this option.
     pub fn num_thread_groups(mut self, groups: u32) -> Self {
         self.options.num_thread_groups = Some(groups);
         self
     }
 
-    /// Sets the total number of threads.
+    /// Sets the total number of threads. Only SDK 19.00 and newer have this option.
     pub fn num_total_threads(mut self, threads: NonZeroU32) -> Self {
         self.options.num_total_threads = Some(threads.get());
         self
     }
 
-    /// Sets the reduced number of block threads.
+    /// Sets the reduced number of block threads. Only SDK 19.00 and newer have this option.
     pub fn num_block_threads_reduced(mut self, threads: u32) -> Self {
         self.options.num_block_threads_reduced = Some(threads);
         self
     }
 
-    /// Sets the maximum number of block threads.
+    /// Sets the maximum number of block threads. Only SDK 19.00 and newer have this option.
     pub fn num_block_threads_max(mut self, threads: u32) -> Self {
         self.options.num_block_threads_max = Some(threads);
         self
@@ -480,7 +506,10 @@ impl OptionsBuilder {
         self
     }
 
-    /// Hints the source size so the SDK can tune its internal settings.
+    /// Hints the source size, so that the encoder does not use a larger dictionary than it needs.
+    ///
+    /// If the `LZMA` options have a hint too, the smaller one counts. SDK 9.20 and 16.04 do not have this
+    /// option, but with 16.04 the one of the `LZMA` options works.
     pub fn reduce_size(mut self, reduce_size: u64) -> Self {
         self.options.reduce_size = Some(reduce_size);
         self

@@ -131,6 +131,13 @@ impl FilterChain {
         Ok(Self { filters })
     }
 
+    /// Whether every filter passes on all of its input at once, so that a flush can go through.
+    pub(crate) fn supports_sync_flush(&self) -> bool {
+        self.filters
+            .iter()
+            .all(|filter| matches!(filter.converter, Converter::Delta { .. }))
+    }
+
     /// Prepares the filters for a new block or stream.
     pub(crate) fn reset(&mut self) {
         for filter in &mut self.filters {

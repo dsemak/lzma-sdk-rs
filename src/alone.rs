@@ -26,8 +26,9 @@ impl Encoder {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Param`] if the SDK does not accept the options, or [`Error::Mem`] if there is
-    /// not enough memory.
+    /// Returns [`Error::UnsupportedFeature`] if the selected SDK version does not have an option,
+    /// [`Error::Param`] if the SDK does not accept the options, or [`Error::Mem`] if there is not
+    /// enough memory.
     pub fn new(options: LzmaOptions) -> Result<Self> {
         let options = options.with_end_marker(crate::lzma::EndMarkerMode::Enabled);
         Ok(Self {
@@ -90,7 +91,7 @@ impl Decoder {
     /// # Errors
     ///
     /// Returns an error if the header or the data is corrupted, or [`Error::Param`] if the stream
-    /// is already finished.
+    /// is already finished or `action` is a flushing action.
     ///
     /// With [`LzmaAction::Finish`] a call that can neither consume input nor write output before
     /// the end of the stream fails with [`Error::InputEof`] if the stream is truncated, or with
@@ -110,7 +111,7 @@ impl Decoder {
         output: &mut [u8],
         action: LzmaAction,
     ) -> Result<(usize, usize)> {
-        if self.is_finished() {
+        if self.is_finished() || action.is_flush() {
             return Err(Error::Param);
         }
 
@@ -251,17 +252,17 @@ fn decode_header(header: &[u8; LZMA_ALONE_HEADER_SIZE]) -> Result<AloneHeader> {
 
 #[cfg(test)]
 mod tests {
-    use super::{round_dict_size, Decoder, Encoder, LZMA_ALONE_HEADER_SIZE};
+    use super::{encode_header, round_dict_size, Decoder, Encoder, LZMA_ALONE_HEADER_SIZE};
+    use crate::chain::FilterChain;
     use crate::encode::testing::{mixed, run_stream};
-    use crate::lzma::{CompressionLevel, EndMarkerMode};
+    use crate::encode::LzmaEnc;
+    use crate::lzma::EndMarkerMode;
     use crate::test_alloc::without_memory;
-    use crate::{LzmaAction, LzmaOptions, RawEncoder};
+    use crate::{LzmaAction, LzmaOptions, Preset, RawEncoder};
 
     #[test]
     fn round_trip_lzma_alone_stream() {
-        let options = LzmaOptions::default()
-            .with_end_marker(crate::lzma::EndMarkerMode::Enabled)
-            .with_reduce_size(32);
+        let options = LzmaOptions::default().with_end_marker(EndMarkerMode::Enabled);
         let mut encoder = Encoder::new(options).unwrap();
         let input = b"legacy container payload";
         let mut encoded = vec![0u8; 512];
@@ -295,9 +296,7 @@ mod tests {
 
     #[test]
     fn encoder_drains_output_incrementally() {
-        let options = LzmaOptions::builder()
-            .level(CompressionLevel::DEFAULT)
-            .build();
+        let options = LzmaOptions::default();
         let mut encoder = Encoder::new(options).unwrap();
         let input = b"drain me slowly";
         let _ = encoder.process(input, &mut [], LzmaAction::Finish).unwrap();
@@ -389,6 +388,27 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_header_has_the_dictionary_of_the_preset() {
+        for level in 0..=Preset::MAX_LEVEL {
+            let options = LzmaOptions::from_preset(Preset::new(level).unwrap());
+            let size = options.dict_size();
+            assert_eq!(header_dict_size(&options), size, "level {level}");
+        }
+        for size in [4097, (1 << 23) + 1, LzmaOptions::MAX_DICT_SIZE] {
+            let options = LzmaOptions::default().with_dict_size(size).unwrap();
+            assert!(header_dict_size(&options) >= size, "{size}");
+        }
+    }
+
+    /// Returns the dictionary size in the header without allocating the dictionary.
+    fn header_dict_size(options: &LzmaOptions) -> u32 {
+        let props = options.to_raw_encoder_props().unwrap();
+        let enc = LzmaEnc::new(&props, FilterChain::encoder(&[]).unwrap()).unwrap();
+        let header = encode_header(enc.properties().unwrap());
+        u32::from_le_bytes(header[1..5].try_into().unwrap())
     }
 
     #[test]

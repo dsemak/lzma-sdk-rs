@@ -5,11 +5,11 @@ use std::slice;
 
 use crate::chain::FilterChain;
 use crate::encode::{Chunk, ChunkCoder, ChunkEncoder, LzmaEnc, LOOKAHEAD};
-use crate::error::{map_status, Error, Result};
+use crate::error::{invalid_option, map_status, Error, Result};
 #[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04"))]
 use crate::stream::SliceInStream;
 use crate::stream::VecOutStream;
-use crate::{alloc, Filter, Lzma2Options, Lzma2Property, LzmaAction};
+use crate::{alloc, Filter, Lzma2Options, Lzma2Property, LzmaAction, LzmaOptions};
 
 /// Slack added to the input length to allocate the output buffer.
 const ENCODE_OUTPUT_CAPACITY_SLACK: usize = 1024;
@@ -90,6 +90,20 @@ const CHUNK_BUFFER_SIZE: usize = MAX_PACKED_SIZE + 16;
 /// the check that `build.rs` adds ends the chunk before a match could cross the limit.
 const MAX_CHUNK_INPUT: usize = MAX_CHUNK_SIZE + LOOKAHEAD;
 
+/// Largest sum of `lc` and `lp` in `LZMA2` data.
+const MAX_LC_LP: u32 = 4;
+
+/// How the SDK encoder has got ready for a flush.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FlushState {
+    /// The input goes on.
+    Off,
+    /// The input ends in a flush.
+    Flushing,
+    /// All input up to the flush is coded.
+    Flushed,
+}
+
 /// Codes `LZMA2` chunks like `Lzma2EncInt_EncodeSubblock` and `Lzma2Enc_EncodeMt1` in `Lzma2Enc.c`.
 pub(crate) struct Lzma2ChunkCoder {
     /// First byte of the LZMA properties, which holds `lc`, `lp` and `pb`.
@@ -104,6 +118,7 @@ pub(crate) struct Lzma2ChunkCoder {
     is_first_chunk: bool,
     /// Whether the next compressed chunk must reset the state and set the properties.
     needs_reset: bool,
+    flush: FlushState,
     /// Output of the SDK for one chunk.
     packed: Vec<u8>,
 }
@@ -150,6 +165,7 @@ impl Lzma2ChunkCoder {
             is_block_started: false,
             is_first_chunk: true,
             needs_reset: true,
+            flush: FlushState::Off,
             packed,
         };
         coder.start_block(enc)?;
@@ -184,7 +200,56 @@ impl Lzma2ChunkCoder {
         self.is_block_started = true;
         self.is_first_chunk = true;
         self.needs_reset = true;
+        self.flush = FlushState::Off;
         Ok(())
+    }
+
+    /// Changes `lc`, `lp` and `pb` for the chunks that follow. All input must be coded. After an error
+    /// the old values stay.
+    pub(crate) fn set_lc_lp_pb(&mut self, enc: &mut LzmaEnc, options: &LzmaOptions) -> Result<()> {
+        let [lc, lp, pb] = [options.lc().get(), options.lp().get(), options.pb().get()];
+        if lc + lp > MAX_LC_LP {
+            return Err(Error::Param);
+        }
+        let lzma_props = ((pb * 5 + lp) * 9 + lc) as u8;
+        if lzma_props == self.lzma_props {
+            return Ok(());
+        }
+
+        // SAFETY: `Self::new` has started a block, all input is coded, and the types of the options
+        // and the check above limit the values.
+        enc.check(unsafe {
+            lzma_sdk_c_sys::LzmaEncFlush_SetLcLpPb(enc.handle(), lc, lp, pb, alloc())
+        })?;
+        self.lzma_props = lzma_props;
+        self.needs_reset = true;
+        Ok(())
+    }
+
+    /// Gets the SDK encoder ready for a chunk of the current block, before or after a flush.
+    fn prepare_flush(&mut self, enc: &LzmaEnc, available: usize) {
+        // If the block ends here too, nothing follows that the flush has to prepare for.
+        let is_flushing = enc.is_flushing() && (available as u64) < self.block_left;
+        match self.flush {
+            FlushState::Off if is_flushing => {
+                // SAFETY: The block is started. Its input has not ended before, or the state would be
+                // `Flushed`.
+                unsafe { lzma_sdk_c_sys::LzmaEncFlush_Begin(enc.handle()) };
+            }
+            FlushState::Flushed => {
+                // SAFETY: The state shows that `LzmaEncFlush_Begin` was called for this block and that
+                // all input up to the flush is coded.
+                unsafe {
+                    lzma_sdk_c_sys::LzmaEncFlush_Resume(enc.handle(), is_flushing.into());
+                }
+            }
+            FlushState::Off | FlushState::Flushing => return,
+        }
+        self.flush = if is_flushing {
+            FlushState::Flushing
+        } else {
+            FlushState::Off
+        };
     }
 
     /// Writes the last `size` bytes of input that the SDK has coded as chunks without compression.
@@ -251,6 +316,20 @@ impl ChunkCoder for Lzma2ChunkCoder {
             .min(Self::MAX_INPUT)
     }
 
+    fn check_flush(&self, enc: &LzmaEnc, action: LzmaAction) -> Result<()> {
+        if action != LzmaAction::SyncFlush {
+            return Err(Error::UnsupportedFeature(
+                "LZMA2 streams have no blocks for a full flush".into(),
+            ));
+        }
+        if !enc.filters().supports_sync_flush() {
+            return Err(Error::UnsupportedFeature(
+                "branch filters do not support a sync flush".into(),
+            ));
+        }
+        Ok(())
+    }
+
     fn code(&mut self, enc: &mut LzmaEnc, available: usize) -> Result<Chunk> {
         if available == 0 {
             enc.output().push(&[0])?;
@@ -263,6 +342,7 @@ impl ChunkCoder for Lzma2ChunkCoder {
         if !self.is_block_started {
             self.start_block(enc)?;
         }
+        self.prepare_flush(enc, available);
 
         // The SDK leaves room for the header, so the size of the buffer decides when a chunk is too
         // large.
@@ -297,6 +377,9 @@ impl ChunkCoder for Lzma2ChunkCoder {
             self.write_lzma_chunk(enc, size, packed_size)?;
         }
 
+        if self.flush == FlushState::Flushing && size == available {
+            self.flush = FlushState::Flushed;
+        }
         if self.block_size != u64::MAX {
             self.block_left = self
                 .block_left
@@ -320,6 +403,8 @@ impl ChunkCoder for Lzma2ChunkCoder {
 /// dictionary size, but not on the size of the input.
 pub struct Encoder {
     inner: ChunkEncoder<Lzma2ChunkCoder>,
+    /// The first options, to check that an update changes only `lc`, `lp` and `pb`.
+    options: Lzma2Options,
     property: Lzma2Property,
 }
 
@@ -333,8 +418,9 @@ impl Encoder {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Param`] if the SDK does not accept the options, for example if `lc` and `lp`
-    /// together are more than 4, or [`Error::Mem`] if there is not enough memory.
+    /// Returns [`Error::UnsupportedFeature`] if the selected SDK version does not have an option,
+    /// [`Error::Param`] if the SDK does not accept the options, for example if `lc` and `lp` together are
+    /// more than 4, or [`Error::Mem`] if there is not enough memory.
     pub fn new(options: Lzma2Options) -> Result<Self> {
         Self::with_filters(options, &[])
     }
@@ -353,9 +439,10 @@ impl Encoder {
     /// selected SDK version does not have a filter.
     pub fn with_filters(options: Lzma2Options, filters: &[Filter]) -> Result<Self> {
         let filters = FilterChain::encoder(filters)?;
-        let (enc, coder, property) = Lzma2ChunkCoder::create(options.to_raw_props(), filters)?;
+        let (enc, coder, property) = Lzma2ChunkCoder::create(options.to_raw_props()?, filters)?;
         Ok(Self {
             inner: ChunkEncoder::new(enc, coder),
+            options,
             property,
         })
     }
@@ -370,6 +457,10 @@ impl Encoder {
     /// `input`. The output may be of any size: repeat the call with the input that is left until
     /// [`Self::is_finished`] returns `true`. After that a call without input returns `Ok((0, 0))`.
     ///
+    /// The flushing actions end like [`LzmaAction::Finish`](crate::LzmaAction::Finish), but the stream
+    /// goes on: repeat the call with the same action and the input that is left until
+    /// [`Self::is_flushed`] returns `true`. A flush with nothing to write is complete at once.
+    ///
     /// # Returns
     ///
     /// Returns [`Ok((input_consumed, output_written))`] with the number of input bytes consumed and
@@ -377,12 +468,18 @@ impl Encoder {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Param`](crate::Error::Param) if input is supplied after
-    /// [`LzmaAction::Finish`](crate::LzmaAction::Finish) has taken all input, and
-    /// [`Error::OutputEof`](crate::Error::OutputEof) if a call with
-    /// [`LzmaAction::Finish`](crate::LzmaAction::Finish) can neither consume input nor write output,
-    /// because `output` is empty and there is more to write. These two errors do not change the
-    /// encoder.
+    /// Returns [`Error::Param`](crate::Error::Param) if input or a flush follows after
+    /// [`LzmaAction::Finish`](crate::LzmaAction::Finish) has taken all input, or if a flush is not
+    /// complete and a call has another action or not the input that is left. Returns
+    /// [`Error::OutputEof`](crate::Error::OutputEof) if a call with any action but
+    /// [`LzmaAction::Run`](crate::LzmaAction::Run) can neither consume input nor write output,
+    /// because `output` is empty and there is more to write. The flush or the end of the stream has
+    /// started then: repeat the call with the same action and with room in `output`. Returns
+    /// [`Error::UnsupportedFeature`](crate::Error::UnsupportedFeature) for
+    /// [`LzmaAction::FullFlush`](crate::LzmaAction::FullFlush) and
+    /// [`LzmaAction::FullBarrier`](crate::LzmaAction::FullBarrier), and for
+    /// [`LzmaAction::SyncFlush`](crate::LzmaAction::SyncFlush) with a branch filter. `Param` and
+    /// `UnsupportedFeature` do not change the encoder.
     ///
     /// After any other error, such as a failed allocation, every call returns the same error. If a
     /// call uses input or writes output before it finds the error, it returns `Ok` with the counts,
@@ -401,6 +498,35 @@ impl Encoder {
         self.inner.is_finished()
     }
 
+    /// Changes `lc`, `lp` and `pb` for the input that follows.
+    ///
+    /// This is possible before the first input and after a complete
+    /// [`LzmaAction::SyncFlush`](crate::LzmaAction::SyncFlush), before more input is given. The
+    /// property byte and the dictionary stay the same.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Param`] at any other time, or if `lc` and `lp` together are more than 4,
+    /// [`Error::InvalidOption`] if any other option is different, or [`Error::Mem`] if there is not
+    /// enough memory. After an error the encoder goes on with the old options.
+    pub fn update_options(&mut self, options: Lzma2Options) -> Result<()> {
+        self.inner.check_update()?;
+        if self.total_in() != 0 && !self.is_flushed() {
+            return Err(Error::Param);
+        }
+        check_only_lc_lp_pb_differ(&self.options, &options)?;
+
+        let (enc, coder) = self.inner.parts();
+        coder.set_lc_lp_pb(enc, options.lzma())
+    }
+
+    /// Returns `true` once the last flushing action is complete and all of its output is written.
+    ///
+    /// It stays `true` until the next call that takes input or finishes the stream.
+    pub fn is_flushed(&self) -> bool {
+        self.inner.is_flushed()
+    }
+
     /// Returns the total number of source bytes accepted by the encoder.
     pub fn total_in(&self) -> u64 {
         self.inner.total_in()
@@ -415,6 +541,17 @@ impl Encoder {
     pub fn property(&self) -> Lzma2Property {
         self.property
     }
+}
+
+/// Checks that `new` can replace `old` in the middle of an `LZMA2` stream.
+pub(crate) fn check_only_lc_lp_pb_differ(old: &Lzma2Options, new: &Lzma2Options) -> Result<()> {
+    if new.differs_only_in_lc_lp_pb(old) {
+        return Ok(());
+    }
+    Err(invalid_option(
+        "lzma2".into(),
+        "only lc, lp and pb can change in the middle of LZMA2 data".into(),
+    ))
 }
 
 /// Compresses a slice of raw input data with the specified `LZMA2` compression options.
@@ -435,7 +572,7 @@ impl Encoder {
 ///
 /// [`CompressedData`] containing the properties, the encoded output, and uncompressed input length.
 pub fn compress(input: &[u8], options: &Lzma2Options) -> Result<CompressedData> {
-    let encoder = EncoderHandle::new(&options.to_raw_props())?;
+    let encoder = EncoderHandle::new(&options.to_raw_props()?)?;
 
     #[cfg(any(feature = "sdk-19-00", feature = "sdk-23-01", feature = "sdk-26-00"))]
     // SAFETY: The encoder handle is valid and the provided size describes the in-memory input slice.
@@ -502,16 +639,14 @@ mod tests {
     use crate::chain::FilterChain;
     use crate::encode::testing::{better_matches, mixed, noise, run_stream, text};
     use crate::encode::LzmaEnc;
-    use crate::lzma::{
-        Algorithm, CompressionLevel, LiteralContextBits, LiteralPosBits, MatchFinderMode,
-    };
+    use crate::lzma::{Algorithm, LiteralContextBits, LiteralPosBits, MatchFinder};
     use crate::stream::{SliceInStream, VecOutStream};
     use crate::test_alloc::{with_allocations, without_memory};
-    use crate::{Error, Lzma2Decoder, Lzma2Options, LzmaAction, LzmaOptions};
+    use crate::{Error, Lzma2Decoder, Lzma2Options, LzmaAction, LzmaOptions, Preset};
 
     /// Encodes `input` from a stream of unknown size with one call of the SDK.
     fn encode_with_sdk(input: &[u8], options: &Lzma2Options) -> Vec<u8> {
-        let encoder = EncoderHandle::new(&options.to_raw_props()).unwrap();
+        let encoder = EncoderHandle::new(&options.to_raw_props().unwrap()).unwrap();
         let mut output = Vec::new();
         let mut in_stream = SliceInStream::new(input);
         let mut out_stream = VecOutStream::new(&mut output);
@@ -575,9 +710,8 @@ mod tests {
 
     fn fast_options() -> Lzma2Options {
         let lzma = LzmaOptions::builder()
-            .level(CompressionLevel::new(1).unwrap())
             .algorithm(Algorithm::Fast)
-            .match_finder(MatchFinderMode::HashChain)
+            .match_finder(MatchFinder::HashChain4)
             .dict_size(1 << 22)
             .unwrap()
             .build();
@@ -700,7 +834,8 @@ mod tests {
     fn a_chunk_that_resets_the_state_can_follow_a_cut_run() {
         let data = better_matches(70_000, 9_000);
         let filters = FilterChain::encoder(&[]).unwrap();
-        let mut enc = LzmaEnc::new(&fast_options().to_raw_props().lzmaProps, filters).unwrap();
+        let mut enc =
+            LzmaEnc::new(&fast_options().to_raw_props().unwrap().lzmaProps, filters).unwrap();
         let mut coder = Lzma2ChunkCoder::new(&mut enc, u64::MAX).unwrap();
         enc.input().push(&data).unwrap();
         enc.input().end();
@@ -835,6 +970,80 @@ mod tests {
         }
         assert_eq!((encoder.total_in(), encoder.total_out()), (3, 0));
         assert!(!encoder.is_finished());
+    }
+
+    /// Returns the dictionary size of a property byte, as the format defines it.
+    fn dict_size_of(property: u8) -> u32 {
+        match property {
+            40 => u32::MAX,
+            _ => (2 | u32::from(property & 1)) << (property / 2 + 11),
+        }
+    }
+
+    #[test]
+    fn the_property_has_the_dictionary_of_the_preset() {
+        for level in 0..=Preset::MAX_LEVEL {
+            for is_extreme in [false, true] {
+                let preset = Preset::new(level).unwrap().with_extreme(is_extreme);
+                let props = Lzma2Options::from_preset(preset).to_raw_props().unwrap();
+                // Unlike `Encoder` this does not allocate the dictionary.
+                let property = EncoderHandle::new(&props).unwrap().property();
+                assert_eq!(
+                    dict_size_of(property.raw()),
+                    LzmaOptions::from_preset(preset).dict_size(),
+                    "{preset:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_property_has_room_for_every_dictionary() {
+        for size in [4096, 4097, 6145, (1 << 23) + 1, LzmaOptions::MAX_DICT_SIZE] {
+            let props = normal_options(size).to_raw_props().unwrap();
+            let property = EncoderHandle::new(&props).unwrap().property().raw();
+            assert!(dict_size_of(property) >= size, "{size}");
+            assert!(property == 0 || dict_size_of(property - 1) < size, "{size}");
+        }
+    }
+
+    #[test]
+    fn a_failed_update_leaves_the_old_options() {
+        let data = text(2000);
+        let old = normal_options(1 << 12);
+        let new = LzmaOptions::builder()
+            .dict_size(1 << 12)
+            .unwrap()
+            .literal_context_bits(LiteralContextBits::new(0).unwrap())
+            .build();
+        let new = Lzma2Options::default().with_lzma_options(new);
+        let run = |allocations: Option<usize>| {
+            let mut encoder = Encoder::new(old.clone()).unwrap();
+            let mut output = vec![0_u8; 1 << 12];
+            let (_, written) = encoder
+                .process(&data[..1000], &mut output, LzmaAction::SyncFlush)
+                .unwrap();
+            assert!(encoder.is_flushed());
+            let result = allocations
+                .map(|count| with_allocations(count, || encoder.update_options(new.clone())));
+            let (_, rest) = encoder
+                .process(&data[1000..], &mut output[written..], LzmaAction::Finish)
+                .unwrap();
+            assert!(encoder.is_finished());
+            output.truncate(written + rest);
+            assert!(decode(&output, &old) == data);
+            (output, result)
+        };
+
+        let (expected, _) = run(None);
+        for count in 0..2 {
+            let (encoded, result) = run(Some(count));
+            assert_eq!(result, Some(Err(Error::Mem)));
+            assert!(encoded == expected);
+        }
+        let (encoded, result) = run(Some(2));
+        assert_eq!(result, Some(Ok(())));
+        assert!(encoded != expected);
     }
 
     #[test]

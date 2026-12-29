@@ -5,9 +5,9 @@
 
 use crate::chain::FilterChain;
 use crate::encode::{Chunk, ChunkCoder, ChunkEncoder, LzmaEnc, Taken};
-use crate::error::{Error, Result};
-use crate::lzma2::Lzma2ChunkCoder;
-use crate::{LzmaAction, XzOptions};
+use crate::error::{invalid_option, Error, Result};
+use crate::lzma2::{check_only_lc_lp_pb_differ, Lzma2ChunkCoder};
+use crate::{Filter, Lzma2Options, Lzma2Property, LzmaAction, XzOptions};
 
 use super::container::{
     block_header, padding_size, stream_header, BlockCheck, BlockSizes, FilterFlags, Index,
@@ -37,9 +37,21 @@ struct Block {
     is_input_ended: bool,
 }
 
+/// Returns the filters of a block header, with LZMA2 as the last one.
+fn block_filter_flags(filters: &[Filter], property: Lzma2Property) -> FilterFlags {
+    let mut flags = FilterFlags::new();
+    for filter in filters {
+        flags.push(filter.id().into(), &filter.properties());
+    }
+    flags.push(LZMA2_ID, &[property.raw()]);
+    flags
+}
+
 /// Codes a stream like `XzEnc_Encode` in `XzEnc.c`.
 struct XzChunkCoder {
     lzma2: Lzma2ChunkCoder,
+    /// Property byte of the LZMA2 data, which holds the dictionary size.
+    property: Lzma2Property,
     check: Check,
     filter_flags: FilterFlags,
     /// Number of input bytes in a block, or `u64::MAX` if the stream is one block.
@@ -150,6 +162,40 @@ impl ChunkCoder for XzChunkCoder {
         self.end_block_input(enc)
     }
 
+    fn check_flush(&self, enc: &LzmaEnc, action: LzmaAction) -> Result<()> {
+        if action != LzmaAction::SyncFlush {
+            return Ok(());
+        }
+        if self.has_sizes_in_header {
+            return Err(Error::UnsupportedFeature(
+                "a sync flush does not work with sizes in the block headers".into(),
+            ));
+        }
+        self.lzma2.check_flush(enc, action)
+    }
+
+    fn flush_input(&mut self, enc: &mut LzmaEnc, action: LzmaAction) -> Result<usize> {
+        if action != LzmaAction::SyncFlush {
+            return self.end_block_input(enc);
+        }
+        // A full block ends anyway.
+        if self
+            .block
+            .as_ref()
+            .is_some_and(|block| !block.is_input_ended)
+        {
+            enc.flush_input();
+        }
+        Ok(0)
+    }
+
+    fn is_flushed(&self, available: usize) -> bool {
+        match &self.block {
+            Some(block) => !block.is_input_ended && available == 0,
+            None => true,
+        }
+    }
+
     fn code(&mut self, enc: &mut LzmaEnc, available: usize) -> Result<Chunk> {
         let Some(mut block) = self.block.take() else {
             self.index.write(self.check, enc.output())?;
@@ -193,6 +239,8 @@ impl ChunkCoder for XzChunkCoder {
 /// stream without blocks.
 pub struct Encoder {
     inner: ChunkEncoder<XzChunkCoder>,
+    /// The current options. The block size is the resolved one.
+    options: XzOptions,
 }
 
 impl Encoder {
@@ -213,16 +261,11 @@ impl Encoder {
         let props = options.to_encoder_props()?;
         let filters = FilterChain::encoder(&props.filters)?;
         let (enc, lzma2, property) = Lzma2ChunkCoder::create(props.lzma2, filters)?;
-        let mut filter_flags = FilterFlags::new();
-        for filter in &props.filters {
-            filter_flags.push(filter.id().into(), &filter.properties());
-        }
-        filter_flags.push(LZMA2_ID, &[property.raw()]);
-
         let coder = XzChunkCoder {
             lzma2,
+            property,
             check: props.check,
-            filter_flags,
+            filter_flags: block_filter_flags(&props.filters, property),
             block_size: props.block_size,
             has_sizes_in_header: props.has_sizes_in_header,
             block: None,
@@ -230,7 +273,10 @@ impl Encoder {
         };
         let mut inner = ChunkEncoder::new(enc, coder);
         inner.push_header(&stream_header(props.check))?;
-        Ok(Self { inner })
+        Ok(Self {
+            inner,
+            options: options.with_block_size(props.block_size),
+        })
     }
 
     /// Processes the next chunk of input and writes encoded bytes into `output`.
@@ -243,6 +289,13 @@ impl Encoder {
     /// `input`. The output may be of any size: repeat the call with the input that is left until
     /// [`Self::is_finished`] returns `true`. After that a call without input returns `Ok((0, 0))`.
     ///
+    /// The flushing actions end like [`LzmaAction::Finish`](crate::LzmaAction::Finish), but the stream
+    /// goes on: repeat the call with the same action and the input that is left until
+    /// [`Self::is_flushed`] returns `true`. A flush with nothing to write is complete at once.
+    /// [`LzmaAction::FullFlush`](crate::LzmaAction::FullFlush) and
+    /// [`LzmaAction::FullBarrier`](crate::LzmaAction::FullBarrier) end the current block, and the block
+    /// size counts from the start of the next one.
+    ///
     /// # Returns
     ///
     /// Returns [`Ok((input_consumed, output_written))`] with the number of input bytes consumed and
@@ -250,12 +303,17 @@ impl Encoder {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Param`](crate::Error::Param) if input is supplied after
-    /// [`LzmaAction::Finish`](crate::LzmaAction::Finish) has taken all input, and
-    /// [`Error::OutputEof`](crate::Error::OutputEof) if a call with
-    /// [`LzmaAction::Finish`](crate::LzmaAction::Finish) can neither consume input nor write output,
-    /// because `output` is empty and there is more to write. These two errors do not change the
-    /// encoder.
+    /// Returns [`Error::Param`](crate::Error::Param) if input or a flush follows after
+    /// [`LzmaAction::Finish`](crate::LzmaAction::Finish) has taken all input, or if a flush is not
+    /// complete and a call has another action or not the input that is left. Returns
+    /// [`Error::OutputEof`](crate::Error::OutputEof) if a call with any action but
+    /// [`LzmaAction::Run`](crate::LzmaAction::Run) can neither consume input nor write output,
+    /// because `output` is empty and there is more to write. The flush or the end of the stream has
+    /// started then: repeat the call with the same action and with room in `output`. Returns
+    /// [`Error::UnsupportedFeature`](crate::Error::UnsupportedFeature) for
+    /// [`LzmaAction::SyncFlush`](crate::LzmaAction::SyncFlush) with a branch filter, or with sizes in
+    /// the block headers, because such a block is written only when it is complete. `Param` and
+    /// `UnsupportedFeature` do not change the encoder.
     ///
     /// After any other error, such as a failed allocation, every call returns the same error. If a
     /// call uses input or writes output before it finds the error, it returns `Ok` with the counts,
@@ -273,6 +331,74 @@ impl Encoder {
     /// Returns `true` once the encoded stream has been fully drained.
     pub fn is_finished(&self) -> bool {
         self.inner.is_finished()
+    }
+
+    /// Sets the `LZMA2` options and the filters for the input that follows.
+    ///
+    /// Everything may change while no block is open: before the first input and after a complete
+    /// [`LzmaAction::FullFlush`](crate::LzmaAction::FullFlush) or
+    /// [`LzmaAction::FullBarrier`](crate::LzmaAction::FullBarrier). After a complete
+    /// [`LzmaAction::SyncFlush`](crate::LzmaAction::SyncFlush) only `lc`, `lp` and `pb` may change.
+    /// In both cases the call must come before more input. The check and the block size of the stream
+    /// stay the same.
+    ///
+    /// If more than `lc`, `lp` and `pb` changes in `lzma2`, the call needs memory for a second encoder
+    /// until it returns.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Param`] at any other time, [`Error::InvalidOption`] if an option is different
+    /// that cannot change in the middle of a block, or the errors of [`Self::new`]. After an error the
+    /// encoder goes on with the old options and filters.
+    pub fn update_filters(&mut self, lzma2: Lzma2Options, filters: &[Filter]) -> Result<()> {
+        self.inner.check_update()?;
+        let options = self
+            .options
+            .clone()
+            .with_lzma2_options(lzma2)
+            .with_filters(filters);
+        let is_flushed = self.is_flushed();
+        let (enc, coder) = self.inner.parts();
+
+        if coder.block.is_some() {
+            if !is_flushed {
+                return Err(Error::Param);
+            }
+            check_only_lc_lp_pb_differ(self.options.lzma2(), options.lzma2())?;
+            if options.filters() != self.options.filters() {
+                return Err(invalid_option(
+                    "filters".into(),
+                    "the filters cannot change in the middle of a block".into(),
+                ));
+            }
+            coder.lzma2.set_lc_lp_pb(enc, options.lzma2().lzma())?;
+        } else {
+            let props = options.to_encoder_props()?;
+            let chain = FilterChain::encoder(&props.filters)?;
+            if options
+                .lzma2()
+                .differs_only_in_lc_lp_pb(self.options.lzma2())
+            {
+                coder.lzma2.set_lc_lp_pb(enc, options.lzma2().lzma())?;
+                enc.set_filters(chain);
+                coder.filter_flags = block_filter_flags(&props.filters, coder.property);
+            } else {
+                let (enc, lzma2, property) = Lzma2ChunkCoder::create(props.lzma2, chain)?;
+                coder.lzma2 = lzma2;
+                coder.property = property;
+                coder.filter_flags = block_filter_flags(&props.filters, property);
+                self.inner.replace_enc(enc);
+            }
+        }
+        self.options = options;
+        Ok(())
+    }
+
+    /// Returns `true` once the last flushing action is complete and all of its output is written.
+    ///
+    /// It stays `true` until the next call that takes input or finishes the stream.
+    pub fn is_flushed(&self) -> bool {
+        self.inner.is_flushed()
     }
 
     /// Returns the total number of source bytes accepted by the encoder.
@@ -318,6 +444,7 @@ pub fn compress(input: &[u8], options: &XzOptions) -> Result<CompressedData> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::num::NonZeroU32;
     use std::ops::Range;
 
@@ -326,16 +453,14 @@ mod tests {
         branch_heavy_data, mixed, noise, run_stream, supported_filters, text, ALL_BRANCH_FILTERS,
     };
     use crate::encode::ChunkCoder;
-    use crate::lzma::{
-        Algorithm, CompressionLevel, LiteralContextBits, LiteralPosBits, MatchFinderMode,
-    };
+    use crate::lzma::{Algorithm, LiteralContextBits, LiteralPosBits, MatchFinder};
     use crate::lzma2::Lzma2ChunkCoder;
     use crate::stream::{SliceInStream, VecOutStream};
     use crate::test_alloc::{with_allocations, without_memory};
     use crate::xz::Check;
     use crate::{
         crc32, crc64, sha256, BranchFilter, Decoder, Error, Filter, Lzma2Options, LzmaAction,
-        LzmaOptions, XzOptions,
+        LzmaOptions, LzmaOptionsBuilder, XzOptions,
     };
 
     const CHECKS: [Check; 4] = [Check::None, Check::Crc32, Check::Crc64, Check::Sha256];
@@ -592,9 +717,8 @@ mod tests {
 
     fn fast_lzma2(dict_size: u32) -> Lzma2Options {
         let lzma = LzmaOptions::builder()
-            .level(CompressionLevel::new(1).unwrap())
             .algorithm(Algorithm::Fast)
-            .match_finder(MatchFinderMode::HashChain)
+            .match_finder(MatchFinder::HashChain4)
             .dict_size(dict_size)
             .unwrap()
             .build();
@@ -1240,6 +1364,263 @@ mod tests {
             .process(&[], &mut output, LzmaAction::Finish)
             .unwrap();
         assert_eq!(decode(&output[..written]), b"abc");
+    }
+
+    /// Repeats the call until `action` is complete and adds the output to `encoded`.
+    fn write(
+        encoder: &mut Encoder,
+        data: &[u8],
+        action: LzmaAction,
+        output_len: usize,
+        encoded: &mut Vec<u8>,
+    ) {
+        let mut output = vec![0_u8; output_len];
+        let mut rest = data;
+        while !encoder.is_finished() {
+            let (consumed, written) = encoder.process(rest, &mut output, action).unwrap();
+            rest = &rest[consumed..];
+            encoded.extend_from_slice(&output[..written]);
+            let is_run_over = action == LzmaAction::Run && rest.is_empty();
+            if is_run_over || action.is_flush() && encoder.is_flushed() {
+                break;
+            }
+        }
+        assert!(rest.is_empty());
+    }
+
+    #[test]
+    fn a_full_flush_ends_the_block() {
+        let data = branch_heavy_data(5000);
+        let x86 = Filter::from(BranchFilter::X86);
+        for action in [LzmaAction::FullFlush, LzmaAction::FullBarrier] {
+            for filters in [&[][..], &[x86], &[Filter::Delta { distance: 2 }, x86]] {
+                for (block_size, has_sizes) in [(0, false), (1000, false), (1000, true)] {
+                    for output_len in [1, 1 << 12] {
+                        let options = fast_options()
+                            .with_filters(filters)
+                            .with_block_size(block_size)
+                            .with_force_write_sizes_in_header(has_sizes);
+                        let context = format!("{action:?}, {output_len}, {options:?}");
+                        let mut encoder = Encoder::new(options).unwrap();
+                        let mut encoded = Vec::new();
+                        let mut expected_sizes = Vec::new();
+                        let mut rest = data.as_slice();
+                        // Some of the flushes come at the end of a full block.
+                        for size in [300, 1000, 0, 1, 1300, 0, 2000, 399] {
+                            let (piece, next) = rest.split_at(size);
+                            rest = next;
+                            write(&mut encoder, piece, action, output_len, &mut encoded);
+
+                            let max_size = if block_size == 0 { 5000 } else { 1000 };
+                            expected_sizes.extend(piece.chunks(max_size).map(<[u8]>::len));
+                            let mut decoded = vec![0_u8; 5000];
+                            let (_, decoded_len) = Decoder::new()
+                                .unwrap()
+                                .process(&encoded, &mut decoded, LzmaAction::Run)
+                                .unwrap();
+                            let input_len = data.len() - rest.len();
+                            assert!(decoded[..decoded_len] == data[..input_len], "{context}");
+                        }
+                        let finish = LzmaAction::Finish;
+                        write(&mut encoder, &[], finish, output_len, &mut encoded);
+
+                        assert_valid(&encoded, &data, Check::Crc32, &context);
+                        let sizes: Vec<_> = parse(&encoded, Check::Crc32)
+                            .iter()
+                            .map(|block| block.uncompressed_size as usize)
+                            .collect();
+                        assert_eq!(sizes, expected_sizes, "{context}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_block_goes_on_after_a_sync_flush() {
+        let data = mixed(5000);
+        let mut encoder = Encoder::new(fast_options().with_block_size(1000)).unwrap();
+        let mut encoded = Vec::new();
+        for piece in data.chunks(250) {
+            write(
+                &mut encoder,
+                piece,
+                LzmaAction::SyncFlush,
+                100,
+                &mut encoded,
+            );
+        }
+        write(&mut encoder, &[], LzmaAction::Finish, 100, &mut encoded);
+        assert_valid(&encoded, &data, Check::Crc32, "sync flushes");
+        assert_eq!(parse(&encoded, Check::Crc32).len(), 5);
+    }
+
+    #[test]
+    fn a_flush_needs_no_more_sdk_memory() {
+        let data = mixed(3000);
+        let mut encoder = Encoder::new(fast_options()).unwrap();
+        let mut encoded = Vec::new();
+        without_memory(|| {
+            for (piece, action) in data
+                .chunks(500)
+                .zip([LzmaAction::SyncFlush, LzmaAction::FullFlush].repeat(3))
+            {
+                write(&mut encoder, piece, action, 100, &mut encoded);
+            }
+            write(&mut encoder, &[], LzmaAction::Finish, 100, &mut encoded);
+        });
+        assert_valid(&encoded, &data, Check::Crc32, "no memory");
+    }
+
+    fn lzma2_with_lc(lzma: LzmaOptionsBuilder, lc: u32) -> Lzma2Options {
+        let lzma = lzma
+            .dict_size(1 << 16)
+            .unwrap()
+            .literal_context_bits(LiteralContextBits::new(lc).unwrap())
+            .build();
+        Lzma2Options::default().with_lzma_options(lzma)
+    }
+
+    #[test]
+    fn every_block_can_have_its_own_filters() {
+        let delta = Filter::Delta { distance: 4 };
+        let x86 = Filter::from(BranchFilter::X86);
+        let chains: [(Lzma2Options, &[Filter]); 7] = [
+            (fast_lzma2(1 << 16), &[x86]),
+            (normal_lzma2(1 << 12), &[]),
+            (fast_lzma2(1 << 20), &[delta, x86]),
+            // Only the filters change, and then only one option.
+            (fast_lzma2(1 << 20), &[delta]),
+            (lzma2_with_lc(LzmaOptions::builder(), 3), &[delta]),
+            (lzma2_with_lc(LzmaOptions::builder(), 0), &[x86, x86, x86]),
+            // The block size of the stream stays.
+            (fast_lzma2(1 << 14).with_block_size(700), &[]),
+        ];
+        let data = branch_heavy_data(1500);
+        for block_size in [0, 1000] {
+            for output_len in [1, 1 << 12] {
+                let base = XzOptions::default()
+                    .with_block_size(block_size)
+                    .with_check(Check::Sha256);
+                let first = base.clone().with_lzma2_options(normal_lzma2(1 << 14));
+                let mut encoder = Encoder::new(first).unwrap();
+                let mut encoded = Vec::new();
+                let mut expected = Vec::new();
+                for (lzma2, filters) in &chains {
+                    encoder.update_filters(lzma2.clone(), filters).unwrap();
+                    let flush = LzmaAction::FullFlush;
+                    write(&mut encoder, &data, flush, output_len, &mut encoded);
+
+                    let options = base
+                        .clone()
+                        .with_block_size(if block_size == 0 {
+                            u64::MAX
+                        } else {
+                            block_size
+                        })
+                        .with_lzma2_options(lzma2.clone())
+                        .with_filters(filters);
+                    let single = compress(&data, &options).unwrap().compressed;
+                    for block in parse(&single, Check::Sha256) {
+                        expected.extend_from_slice(&single[block.range]);
+                    }
+                }
+                write(
+                    &mut encoder,
+                    &[],
+                    LzmaAction::Finish,
+                    output_len,
+                    &mut encoded,
+                );
+                assert_valid(&encoded, &data.repeat(7), Check::Sha256, "all chains");
+                assert!(encoded[12..12 + expected.len()] == expected);
+            }
+        }
+    }
+
+    #[test]
+    fn filters_can_change_while_no_block_is_open() {
+        let mut encoder = Encoder::new(fast_options().with_block_size(10)).unwrap();
+        let x86 = [BranchFilter::X86.into()];
+        let mut output = [0_u8; 200];
+        encoder
+            .process(b"01234", &mut output, LzmaAction::Run)
+            .unwrap();
+        let result = encoder.update_filters(fast_lzma2(1 << 12), &x86);
+        assert_eq!(result, Err(Error::Param));
+        // The block is full, but there is no room for it.
+        encoder.process(b"56789", &mut [], LzmaAction::Run).unwrap();
+        let result = encoder.update_filters(fast_lzma2(1 << 12), &x86);
+        assert_eq!(result, Err(Error::Param));
+        encoder.process(&[], &mut output, LzmaAction::Run).unwrap();
+        encoder.update_filters(fast_lzma2(1 << 12), &x86).unwrap();
+    }
+
+    #[test]
+    fn a_failed_update_leaves_the_old_filters() {
+        let data = branch_heavy_data(3000);
+        let old = fast_options().with_filter(BranchFilter::X86);
+        let run = |update: &dyn Fn(&mut Encoder)| {
+            let mut encoder = Encoder::new(old.clone()).unwrap();
+            let mut encoded = Vec::new();
+            for piece in data.chunks(1000) {
+                update(&mut encoder);
+                write(
+                    &mut encoder,
+                    piece,
+                    LzmaAction::FullFlush,
+                    100,
+                    &mut encoded,
+                );
+            }
+            write(&mut encoder, &[], LzmaAction::Finish, 100, &mut encoded);
+            encoded
+        };
+        let expected = run(&|_| {});
+
+        let encoded = run(&|encoder| {
+            let delta = Filter::Delta { distance: 0 };
+            let result = encoder.update_filters(fast_lzma2(1 << 16), &[delta]);
+            assert!(matches!(result, Err(Error::InvalidOption { .. })));
+            let result =
+                encoder.update_filters(normal_lzma2(1 << 16), &[BranchFilter::X86.into(); 4]);
+            assert!(matches!(result, Err(Error::InvalidOption { .. })));
+            let lp = LiteralPosBits::new(2).unwrap();
+            let bad = lzma2_with_lc(LzmaOptions::builder().literal_pos_bits(lp), 3);
+            assert_eq!(encoder.update_filters(bad, &[]), Err(Error::Param));
+        });
+        assert!(encoded == expected);
+
+        let same_but_lc = LzmaOptions::builder()
+            .algorithm(Algorithm::Fast)
+            .match_finder(MatchFinder::HashChain4);
+        // The first options need a new SDK encoder. The second ones need three allocations: the filter
+        // buffer and two tables of probabilities.
+        for (lzma2, needs_only_probabilities) in [
+            (normal_lzma2(1 << 14), false),
+            (lzma2_with_lc(same_but_lc, 0), true),
+        ] {
+            let delta = [Filter::Delta { distance: 4 }];
+            let mut count = 0;
+            loop {
+                let has_failed = Cell::new(false);
+                let encoded = run(&|encoder| {
+                    let result =
+                        with_allocations(count, || encoder.update_filters(lzma2.clone(), &delta));
+                    if let Err(error) = result {
+                        assert_eq!(error, Error::Mem);
+                        has_failed.set(true);
+                    }
+                });
+                if !has_failed.get() {
+                    assert!(encoded != expected);
+                    break;
+                }
+                assert!(encoded == expected, "{count} allocations");
+                count += 1;
+            }
+            assert_eq!(count == 3, needs_only_probabilities, "{count} allocations");
+        }
     }
 
     #[test]

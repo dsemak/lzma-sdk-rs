@@ -77,6 +77,8 @@ impl Progress {
     ///
     /// If `decode` fails after it has made progress, this call returns the progress and the next one
     /// returns the error.
+    ///
+    /// The flushing actions are only for encoders and return [`Error::Param`].
     pub(crate) fn process(
         &mut self,
         input: &[u8],
@@ -84,6 +86,10 @@ impl Progress {
         action: LzmaAction,
         mut decode: impl FnMut(&[u8], &mut [u8]) -> Step,
     ) -> Result<(usize, usize)> {
+        if action.is_flush() {
+            return Err(Error::Param);
+        }
+
         let mut consumed = 0;
         let mut written = 0;
         let mut state = StepState::InProgress;

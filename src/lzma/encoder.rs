@@ -3,7 +3,7 @@
 use crate::alloc;
 use crate::chain::FilterChain;
 use crate::encode::{Chunk, ChunkCoder, ChunkEncoder, LzmaEnc, LOOKAHEAD};
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::Filter;
 
 use super::{Action, LzmaOptions, LZMA_PROPS_SIZE};
@@ -39,6 +39,12 @@ impl StepCoder {
 
 impl ChunkCoder for StepCoder {
     const MAX_INPUT: usize = MAX_STEP_INPUT;
+
+    fn check_flush(&self, _enc: &LzmaEnc, _action: Action) -> Result<()> {
+        Err(Error::UnsupportedFeature(
+            "LZMA streams cannot be flushed".into(),
+        ))
+    }
 
     fn code(&mut self, enc: &mut LzmaEnc, _available: usize) -> Result<Chunk> {
         let mut finished = 0;
@@ -77,8 +83,9 @@ impl Encoder {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Param`](crate::Error::Param) if the SDK does not accept the options, or
-    /// [`Error::Mem`](crate::Error::Mem) if there is not enough memory.
+    /// Returns [`Error::UnsupportedFeature`](crate::Error::UnsupportedFeature) if the selected SDK
+    /// version does not have an option, [`Error::Param`](crate::Error::Param) if the SDK does not accept
+    /// the options, or [`Error::Mem`](crate::Error::Mem) if there is not enough memory.
     pub fn new(options: LzmaOptions) -> Result<Self> {
         Self::with_filters(options, &[])
     }
@@ -101,7 +108,7 @@ impl Encoder {
     /// not have a filter.
     pub fn with_filters(options: LzmaOptions, filters: &[Filter]) -> Result<Self> {
         let filters = FilterChain::encoder(filters)?;
-        let enc = LzmaEnc::new(&options.to_raw_encoder_props(), filters)?;
+        let enc = LzmaEnc::new(&options.to_raw_encoder_props()?, filters)?;
         let props = enc.properties()?;
         let coder = StepCoder::new(&enc)?;
         Ok(Self {
@@ -143,8 +150,10 @@ impl Encoder {
     /// [`LzmaAction::Finish`](crate::LzmaAction::Finish) has taken all input, and
     /// [`Error::OutputEof`](crate::Error::OutputEof) if a call with
     /// [`LzmaAction::Finish`](crate::LzmaAction::Finish) can neither consume input nor write output,
-    /// because `output` is empty and there is more to write. These two errors do not change the
-    /// encoder.
+    /// because `output` is empty and there is more to write. The end of the stream has started then:
+    /// repeat the call with room in `output`. The flushing actions return
+    /// [`Error::UnsupportedFeature`](crate::Error::UnsupportedFeature), because the format has no way
+    /// to flush. `Param` and `UnsupportedFeature` do not change the encoder.
     ///
     /// After any other error, such as a failed allocation, every call returns the same error. If a
     /// call uses input or writes output before it finds the error, it returns `Ok` with the counts,
@@ -186,22 +195,21 @@ mod tests {
 
     use super::{Encoder, MAX_STEP_INPUT};
     use crate::encode::testing::{better_matches, mixed, noise, run_stream, text};
-    use crate::lzma::{
-        Algorithm, CompressionLevel, EndMarkerMode, FastBytes, HashBytes, MatchFinderMode,
-    };
+    use crate::lzma::{Algorithm, EndMarkerMode, FastBytes, MatchFinder};
     use crate::stream::{SliceInStream, VecOutStream};
     use crate::test_alloc::with_allocations;
     use crate::{alloc, Error, LzmaAction, LzmaOptions, LzmaProps, RawDecoder};
 
     /// Encodes `input` with one call of `LzmaEnc_Encode`.
     fn encode_with_sdk(input: &[u8], options: &LzmaOptions) -> Vec<u8> {
+        let props = options.to_raw_encoder_props().unwrap();
         let mut output = Vec::new();
         let mut in_stream = SliceInStream::new(input);
         let mut out_stream = VecOutStream::new(&mut output);
         // SAFETY: The streams outlive the calls, and the encoder is destroyed once.
         unsafe {
             let enc = lzma_sdk_c_sys::LzmaEnc_Create(alloc());
-            let code = lzma_sdk_c_sys::LzmaEnc_SetProps(enc, &options.to_raw_encoder_props());
+            let code = lzma_sdk_c_sys::LzmaEnc_SetProps(enc, &props);
             assert_eq!(code, 0);
             let code = lzma_sdk_c_sys::LzmaEnc_Encode(
                 enc,
@@ -249,9 +257,8 @@ mod tests {
 
     fn fast_options() -> LzmaOptions {
         LzmaOptions::builder()
-            .level(CompressionLevel::new(1).unwrap())
             .algorithm(Algorithm::Fast)
-            .match_finder(MatchFinderMode::HashChain)
+            .match_finder(MatchFinder::HashChain4)
             .dict_size(1 << 18)
             .unwrap()
             .end_marker(EndMarkerMode::Enabled)
@@ -314,35 +321,17 @@ mod tests {
     #[test]
     fn output_equals_the_sdk_for_other_match_finders() {
         let data = mixed(2 * MAX_STEP_INPUT);
-        for (algorithm, match_finder, hash_bytes) in [
-            (
-                Algorithm::Normal,
-                MatchFinderMode::HashChain,
-                HashBytes::Four,
-            ),
-            (
-                Algorithm::Normal,
-                MatchFinderMode::BinaryTree,
-                HashBytes::Two,
-            ),
-            (
-                Algorithm::Normal,
-                MatchFinderMode::BinaryTree,
-                HashBytes::Three,
-            ),
-            (
-                Algorithm::Fast,
-                MatchFinderMode::BinaryTree,
-                HashBytes::Four,
-            ),
+        for (algorithm, match_finder) in [
+            (Algorithm::Normal, MatchFinder::HashChain4),
+            (Algorithm::Normal, MatchFinder::BinaryTree2),
+            (Algorithm::Normal, MatchFinder::BinaryTree3),
+            (Algorithm::Fast, MatchFinder::BinaryTree4),
         ] {
             let options = LzmaOptions::builder()
-                .level(CompressionLevel::new(9).unwrap())
                 .algorithm(algorithm)
                 .match_finder(match_finder)
-                .hash_bytes(hash_bytes)
                 .fast_bytes(FastBytes::new(273).unwrap())
-                .match_cycles(NonZeroU32::new(8).unwrap())
+                .match_cycles(NonZeroU32::new(8))
                 .dict_size(1 << 16)
                 .unwrap()
                 .build();
