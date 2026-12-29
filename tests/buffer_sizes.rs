@@ -1,10 +1,10 @@
-//! Decodes streams through input and output buffers of many sizes.
+//! Encodes and decodes streams through input and output buffers of many sizes.
 
 use std::fs;
 use std::path::Path;
 
 use lzma_sdk::alone::LZMA_ALONE_HEADER_SIZE;
-use lzma_sdk::lzma::{EndMarkerMode, LzmaCompressedData};
+use lzma_sdk::lzma::EndMarkerMode;
 use lzma_sdk::xz::Filter;
 use lzma_sdk::{
     AloneDecoder, AloneEncoder, Decoder, Encoder, Error, Lzma2Decoder, Lzma2Encoder, Lzma2Options,
@@ -81,6 +81,15 @@ impl Sample {
             Some(1..=3) => Err(Error::Data),
             _ => Err(Error::InputEof),
         }
+    }
+
+    /// Whether the output before an error is the same for all buffer sizes.
+    ///
+    /// SDK 9.20 does not count the bytes that `LzmaDec_DecodeToDic` has decoded before bad data. SDK
+    /// 9.20 and 16.04 drop decoded data that still waits in the buffer before a filter.
+    fn has_stable_output_on_error(&self) -> bool {
+        let has_filter = self.name.contains("with delta") || self.name.contains("with x86");
+        cfg!(not(feature = "sdk-9-20")) && !(cfg!(feature = "sdk-16-04") && has_filter)
     }
 
     fn decoder(&self) -> AnyDecoder {
@@ -179,42 +188,44 @@ fn lzma_options() -> LzmaOptions {
         .with_end_marker(EndMarkerMode::Enabled)
 }
 
-fn compress_raw(payload: &[u8], end_marker: EndMarkerMode) -> LzmaCompressedData {
-    let mut encoder = RawEncoder::new(lzma_options().with_end_marker(end_marker));
-    encoder
-        .process(payload, &mut [], LzmaAction::Finish)
-        .unwrap();
-    encoder.encoded().unwrap().clone()
-}
-
-fn compress_xz(payload: &[u8], options: XzOptions) -> Vec<u8> {
-    let mut encoder = Encoder::new(options);
-    encoder
-        .process(payload, &mut [], LzmaAction::Finish)
-        .unwrap();
-    encoder.encoded().unwrap().compressed.clone()
-}
-
-fn compress_alone(payload: &[u8]) -> Vec<u8> {
-    let mut encoder = AloneEncoder::new(lzma_options());
+/// Encodes `payload` with one call for all input and returns the output.
+fn encode_all(
+    payload: &[u8],
+    mut process: impl FnMut(&[u8], &mut [u8], LzmaAction) -> Result<(usize, usize), Error>,
+) -> Vec<u8> {
     let mut output = vec![0_u8; payload.len() * 2 + 1024];
-    let (_, written) = encoder
-        .process(payload, &mut output, LzmaAction::Finish)
-        .unwrap();
-    assert!(encoder.is_finished());
+    let (consumed, written) = process(payload, &mut output, LzmaAction::Finish).unwrap();
+    assert_eq!(consumed, payload.len());
+    let end = process(&[], &mut [], LzmaAction::Finish);
+    assert_eq!(end, Ok((0, 0)), "the stream has not ended");
     output.truncate(written);
     output
 }
 
-fn samples_of(name: &str, payload: &[u8]) -> Vec<Sample> {
-    let raw = compress_raw(payload, EndMarkerMode::Enabled);
+fn compress_raw(payload: &[u8], end_marker: EndMarkerMode) -> (LzmaProps, Vec<u8>) {
+    let mut encoder = RawEncoder::new(lzma_options().with_end_marker(end_marker)).unwrap();
+    let props = LzmaProps::decode(&encoder.properties()).unwrap();
+    let encoded = encode_all(payload, |i, o, action| encoder.process(i, o, action));
+    (props, encoded)
+}
 
-    let mut lzma2 = Lzma2Encoder::new(
-        Lzma2Options::default()
-            .with_lzma_options(LzmaOptions::default().with_dict_size(DICT_SIZE).unwrap()),
-    );
-    lzma2.process(payload, &mut [], LzmaAction::Finish).unwrap();
-    let lzma2 = lzma2.encoded().unwrap().clone();
+fn compress_xz(payload: &[u8], options: XzOptions) -> Vec<u8> {
+    let mut encoder = Encoder::new(options).unwrap();
+    encode_all(payload, |i, o, action| encoder.process(i, o, action))
+}
+
+fn compress_alone(payload: &[u8]) -> Vec<u8> {
+    let mut encoder = AloneEncoder::new(lzma_options()).unwrap();
+    encode_all(payload, |i, o, action| encoder.process(i, o, action))
+}
+
+fn samples_of(name: &str, payload: &[u8]) -> Vec<Sample> {
+    let (props, raw) = compress_raw(payload, EndMarkerMode::Enabled);
+
+    let options = Lzma2Options::default()
+        .with_lzma_options(LzmaOptions::default().with_dict_size(DICT_SIZE).unwrap());
+    let mut encoder = Lzma2Encoder::new(options).unwrap();
+    let lzma2 = encode_all(payload, |i, o, action| encoder.process(i, o, action));
 
     let xz = compress_xz(payload, XzOptions::default());
     let two_streams = Sample {
@@ -234,38 +245,25 @@ fn samples_of(name: &str, payload: &[u8]) -> Vec<Sample> {
     };
 
     let mut samples = vec![
-        sample(
-            "raw LZMA",
-            Format::Raw(raw.properties().unwrap()),
-            raw.compressed,
-            payload,
-        ),
-        sample(
-            "LZMA2",
-            Format::Lzma2(lzma2.property),
-            lzma2.compressed,
-            payload,
-        ),
+        sample("raw LZMA", Format::Raw(props), raw, payload),
+        sample("LZMA2", Format::Lzma2(encoder.property()), lzma2, payload),
         sample(".lzma", Format::Alone, compress_alone(payload), payload),
         sample(".xz", Format::Xz, xz, payload),
         two_streams,
     ];
 
-    // The encoder supports filters since SDK 16.04 and sizes in the block header since 19.00.
-    if cfg!(not(feature = "sdk-9-20")) {
-        for (filter_name, filter) in [
-            (".xz with delta", Filter::Delta { distance: 4 }),
-            (".xz with x86", Filter::X86),
-        ] {
-            let compressed = compress_xz(payload, XzOptions::default().with_filter(filter));
-            samples.push(sample(filter_name, Format::Xz, compressed, payload));
-        }
+    for (filter_name, filter) in [
+        (".xz with delta", Filter::Delta { distance: 4 }),
+        (".xz with x86", Filter::X86),
+    ] {
+        let compressed = compress_xz(payload, XzOptions::default().with_filter(filter));
+        samples.push(sample(filter_name, Format::Xz, compressed, payload));
     }
-    if cfg!(not(any(feature = "sdk-9-20", feature = "sdk-16-04"))) {
-        let options = XzOptions::default().with_force_write_sizes_in_header(true);
-        let compressed = compress_xz(payload, options);
-        samples.push(sample(".xz with sizes", Format::Xz, compressed, payload));
-    }
+    let options = XzOptions::default()
+        .with_block_size(50_000)
+        .with_force_write_sizes_in_header(true);
+    let compressed = compress_xz(payload, options);
+    samples.push(sample(".xz with sizes", Format::Xz, compressed, payload));
 
     samples
 }
@@ -503,7 +501,7 @@ fn corrupted_streams_end_the_same_way_with_any_buffer_sizes() {
             let context = format!("{}: byte {position}", sample.name);
             assert_eq!(whole.result, by_bytes.result, "{context}");
             assert_eq!(whole.result, small.result, "{context}");
-            if whole.result.is_ok() {
+            if whole.result.is_ok() || sample.has_stable_output_on_error() {
                 assert!(whole.output == by_bytes.output, "{context}: wrong output");
                 assert!(whole.output == small.output, "{context}: wrong output");
             }
@@ -680,22 +678,133 @@ fn an_error_after_the_last_byte_does_not_lose_the_output() {
 }
 
 #[test]
+fn output_before_a_wrong_check_is_returned_with_any_buffer_sizes() {
+    const TEXT: &[u8] = b"Hello\nWorld!\n";
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/xz/bad-1-check-crc32.xz");
+    let input = fs::read(path).unwrap();
+
+    for input_len in 1..=input.len() {
+        for output_len in (1..=TEXT.len() + 1).chain([4096]) {
+            for finish_time in [FinishTime::Early, FinishTime::Late] {
+                let mut decoder = AnyDecoder::Xz(Box::new(Decoder::new().unwrap()));
+                let decoded = decode(&mut decoder, &input, input_len, output_len, finish_time);
+
+                let context =
+                    format!("input by {input_len}, output by {output_len}, {finish_time:?}");
+                assert_eq!(decoded.result, Err(Error::Crc), "{context}");
+                assert_eq!(decoded.output, TEXT, "{context}");
+                assert_eq!(decoded.totals.1, TEXT.len() as u64, "{context}");
+            }
+        }
+    }
+}
+
+#[cfg(not(any(feature = "sdk-9-20", feature = "sdk-16-04")))]
+#[test]
+fn output_waiting_before_a_filter_is_returned_before_the_error() {
+    let files = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/xz");
+    let read = |name: &str| fs::read(files.join(name)).unwrap();
+    let x86 = XzOptions::default().with_filter(Filter::X86);
+
+    // The buffer of a filter has 16 KiB, and the one before it has 128 KiB.
+    for (name, good) in [
+        ("delta", read("good-1-delta-lzma2.tiff.xz")),
+        ("three delta filters", read("good-1-3delta-lzma2.xz")),
+        ("x86", compress_xz(&noise(200_000), x86)),
+    ] {
+        let mut decoder = AnyDecoder::Xz(Box::new(Decoder::new().unwrap()));
+        let payload = decode(&mut decoder, &good, good.len(), 1 << 18, FinishTime::Early).output;
+
+        for position in [good.len() / 3, good.len() / 2, good.len() * 3 / 4] {
+            let mut bad = good.clone();
+            bad[position] ^= 0x10;
+            let mut decoder = Decoder::new().unwrap();
+            let mut whole = vec![0_u8; payload.len()];
+            let (_, whole_len) = decoder
+                .process(&bad, &mut whole, LzmaAction::Finish)
+                .unwrap();
+            whole.truncate(whole_len);
+
+            for (input_len, output_len) in [(bad.len(), 1), (977, 1), (1, 977), (977, 20_000)] {
+                for finish_time in [FinishTime::Early, FinishTime::Late] {
+                    let context = format!(
+                        "{name}, byte {position}: input by {input_len}, output by {output_len}, \
+                         {finish_time:?}"
+                    );
+                    let mut decoder = AnyDecoder::Xz(Box::new(Decoder::new().unwrap()));
+                    let decoded = decode(&mut decoder, &bad, input_len, output_len, finish_time);
+
+                    assert!(decoded.result.is_err(), "{context}");
+                    assert_eq!(decoded.output.len(), whole.len(), "{context}");
+                    assert!(decoded.output == whole, "{context}: wrong output");
+                    assert_eq!(decoded.totals.1, whole.len() as u64, "{context}");
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(any(feature = "sdk-9-20", feature = "sdk-16-04")))]
+#[test]
+fn output_left_before_an_error_can_be_read_or_dropped_by_reset() {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/xz/good-1-delta-lzma2.tiff.xz");
+    let good = fs::read(path).unwrap();
+    let mut bad = good.clone();
+    bad[1282] ^= 0x10;
+    let decode_all = |decoder: Decoder, input: &[u8]| {
+        let mut decoder = AnyDecoder::Xz(Box::new(decoder));
+        decode(&mut decoder, input, input.len(), 977, FinishTime::Early)
+    };
+    let expected = decode_all(Decoder::new().unwrap(), &bad);
+    let payload = decode_all(Decoder::new().unwrap(), &good).output;
+
+    for reset in [false, true] {
+        let mut decoder = Decoder::new().unwrap();
+        let mut start = [0_u8; 10];
+        let (consumed, written) = decoder
+            .process(&bad, &mut start, LzmaAction::Finish)
+            .unwrap();
+        assert_eq!(written, start.len());
+        let rest = &bad[consumed..];
+
+        // The decoder has seen the error, but the caller must get the output first.
+        for _ in 0..2 {
+            let result = decoder.process(rest, &mut [], LzmaAction::Run);
+            assert_eq!(result, Ok((0, 0)));
+            let result = decoder.process(rest, &mut [], LzmaAction::Finish);
+            assert_eq!(result, Err(Error::OutputEof));
+        }
+        assert_eq!(decoder.total_out(), start.len() as u64);
+
+        if reset {
+            decoder.reset();
+            let decoded = decode_all(decoder, &good);
+            assert_eq!(decoded.result, Ok(()));
+            assert!(decoded.output == payload);
+        } else {
+            let decoded = decode_all(decoder, rest);
+            assert_eq!(decoded.result, Err(Error::Data));
+            assert!([start.as_slice(), &decoded.output].concat() == expected.output);
+            assert_eq!(decoded.totals, expected.totals);
+        }
+    }
+}
+
+#[test]
 fn raw_stream_without_an_end_marker_finishes_when_the_input_and_the_output_end() {
     let payload = text(300);
-    let raw = compress_raw(&payload, EndMarkerMode::Disabled);
-    let props = raw.properties().unwrap();
+    let (props, raw) = compress_raw(&payload, EndMarkerMode::Disabled);
     let mut output = vec![0_u8; payload.len()];
 
     let mut decoder = RawDecoder::new(&props).unwrap();
-    let result = decoder.process(&raw.compressed, &mut output, LzmaAction::Finish);
-    assert_eq!(result, Ok((raw.compressed.len(), payload.len())));
+    let result = decoder.process(&raw, &mut output, LzmaAction::Finish);
+    assert_eq!(result, Ok((raw.len(), payload.len())));
     assert_eq!(output, payload);
     assert!(decoder.is_finished());
 
     let mut decoder = RawDecoder::new(&props).unwrap();
-    decoder
-        .process(&raw.compressed, &mut output, LzmaAction::Run)
-        .unwrap();
+    decoder.process(&raw, &mut output, LzmaAction::Run).unwrap();
     assert!(!decoder.is_finished());
     let result = decoder.process(&[], &mut [], LzmaAction::Finish);
     assert_eq!(result, Ok((0, 0)));
@@ -705,14 +814,14 @@ fn raw_stream_without_an_end_marker_finishes_when_the_input_and_the_output_end()
 #[test]
 fn raw_stream_leaves_data_after_a_full_output_buffer() {
     let payload = text(300);
-    let raw = compress_raw(&payload, EndMarkerMode::Disabled);
-    let input = [raw.compressed.as_slice(), b"other data"].concat();
-    let mut decoder = RawDecoder::new(&raw.properties().unwrap()).unwrap();
+    let (props, raw) = compress_raw(&payload, EndMarkerMode::Disabled);
+    let input = [raw.as_slice(), b"other data"].concat();
+    let mut decoder = RawDecoder::new(&props).unwrap();
     let mut output = vec![0_u8; payload.len()];
 
     let result = decoder.process(&input, &mut output, LzmaAction::Finish);
 
-    assert_eq!(result, Ok((raw.compressed.len(), payload.len())));
+    assert_eq!(result, Ok((raw.len(), payload.len())));
     assert_eq!(output, payload);
     assert!(!decoder.is_finished());
 }
@@ -720,12 +829,11 @@ fn raw_stream_leaves_data_after_a_full_output_buffer() {
 #[test]
 fn raw_stream_without_an_end_marker_fails_if_the_output_has_room_left() {
     let payload = text(300);
-    let raw = compress_raw(&payload, EndMarkerMode::Disabled);
-    let props = raw.properties().unwrap();
+    let (props, raw) = compress_raw(&payload, EndMarkerMode::Disabled);
 
     for output_len in [payload.len() + 1, payload.len() + 50] {
         let mut decoder = AnyDecoder::Raw(RawDecoder::new(&props).unwrap());
-        let input = &raw.compressed;
+        let input = &raw;
         let decoded = decode(
             &mut decoder,
             input,
@@ -740,7 +848,7 @@ fn raw_stream_without_an_end_marker_fails_if_the_output_has_room_left() {
     let mut decoder = RawDecoder::new(&props).unwrap();
     let mut output = vec![0_u8; payload.len()];
     decoder
-        .process(&raw.compressed, &mut output, LzmaAction::Finish)
+        .process(&raw, &mut output, LzmaAction::Finish)
         .unwrap();
     assert!(decoder.is_finished());
     let result = decoder.process(&[], &mut [0; 1], LzmaAction::Finish);
@@ -750,10 +858,10 @@ fn raw_stream_without_an_end_marker_fails_if_the_output_has_room_left() {
 #[test]
 fn raw_stream_is_not_finished_in_the_middle_of_a_symbol() {
     let payload = noise(8);
-    let raw = compress_raw(&payload, EndMarkerMode::Disabled);
+    let (props, raw) = compress_raw(&payload, EndMarkerMode::Disabled);
     // After this payload the next symbol needs two bytes, so the decoder keeps the extra one.
-    let input = [raw.compressed.as_slice(), &[0]].concat();
-    let mut decoder = RawDecoder::new(&raw.properties().unwrap()).unwrap();
+    let input = [raw.as_slice(), &[0]].concat();
+    let mut decoder = RawDecoder::new(&props).unwrap();
     let mut output = [0_u8; 64];
 
     let result = decoder.process(&input, &mut output, LzmaAction::Run);
@@ -770,15 +878,32 @@ fn raw_stream_is_not_finished_in_the_middle_of_a_symbol() {
 fn lzma_files_from_xz_utils_decode_or_fail_with_any_buffer_sizes() {
     const TEXT: &[u8] = b"Hello\nWorld!\n";
 
-    for (name, expected) in [
-        ("good-known_size-with_eopm.lzma", Ok(())),
-        ("good-known_size-without_eopm.lzma", Ok(())),
-        ("good-unknown_size-with_eopm.lzma", Ok(())),
-        ("bad-too_big_size-with_eopm.lzma", Err(Error::Data)),
-        ("bad-too_small_size-without_eopm-1.lzma", Err(Error::Data)),
-        ("bad-too_small_size-without_eopm-2.lzma", Err(Error::Data)),
-        ("bad-too_small_size-without_eopm-3.lzma", Err(Error::Data)),
-        ("bad-unknown_size-without_eopm.lzma", Err(Error::InputEof)),
+    // The output is the same as that of `xz -dc` from XZ Utils 5.8.5.
+    for (name, expected, expected_output) in [
+        ("good-known_size-with_eopm.lzma", Ok(()), TEXT),
+        ("good-known_size-without_eopm.lzma", Ok(()), TEXT),
+        ("good-unknown_size-with_eopm.lzma", Ok(()), TEXT),
+        ("bad-too_big_size-with_eopm.lzma", Err(Error::Data), TEXT),
+        (
+            "bad-too_small_size-without_eopm-1.lzma",
+            Err(Error::Data),
+            b"Hello\nWorld!",
+        ),
+        (
+            "bad-too_small_size-without_eopm-2.lzma",
+            Err(Error::Data),
+            b"Hel",
+        ),
+        (
+            "bad-too_small_size-without_eopm-3.lzma",
+            Err(Error::Data),
+            b"Hello\nYel",
+        ),
+        (
+            "bad-unknown_size-without_eopm.lzma",
+            Err(Error::InputEof),
+            TEXT,
+        ),
     ] {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/data/lzma")
@@ -795,11 +920,155 @@ fn lzma_files_from_xz_utils_decode_or_fail_with_any_buffer_sizes() {
                         "{name}: input by {input_len}, output by {output_len}, {finish_time:?}"
                     );
                     assert_eq!(decoded.result, expected, "{context}");
-                    if expected.is_ok() {
-                        assert_eq!(decoded.output, TEXT, "{context}");
-                    }
+                    assert_eq!(decoded.output, expected_output, "{context}");
                 }
             }
         }
+    }
+}
+
+enum AnyEncoder {
+    Raw(RawEncoder),
+    Lzma2(Lzma2Encoder),
+    Alone(AloneEncoder),
+}
+
+impl AnyEncoder {
+    /// Returns one encoder of every format.
+    fn all() -> [Self; 3] {
+        let lzma2 = Lzma2Options::default().with_lzma_options(lzma_options());
+        [
+            Self::Raw(RawEncoder::new(lzma_options()).unwrap()),
+            Self::Lzma2(Lzma2Encoder::new(lzma2).unwrap()),
+            Self::Alone(AloneEncoder::new(lzma_options()).unwrap()),
+        ]
+    }
+
+    fn process(
+        &mut self,
+        input: &[u8],
+        output: &mut [u8],
+        action: LzmaAction,
+    ) -> Result<(usize, usize), Error> {
+        match self {
+            Self::Raw(encoder) => encoder.process(input, output, action),
+            Self::Lzma2(encoder) => encoder.process(input, output, action),
+            Self::Alone(encoder) => encoder.process(input, output, action),
+        }
+    }
+
+    fn is_finished(&self) -> bool {
+        match self {
+            Self::Raw(encoder) => encoder.is_finished(),
+            Self::Lzma2(encoder) => encoder.is_finished(),
+            Self::Alone(encoder) => encoder.is_finished(),
+        }
+    }
+
+    fn totals(&self) -> (u64, u64) {
+        match self {
+            Self::Raw(encoder) => (encoder.total_in(), encoder.total_out()),
+            Self::Lzma2(encoder) => (encoder.total_in(), encoder.total_out()),
+            Self::Alone(encoder) => (encoder.total_in(), encoder.total_out()),
+        }
+    }
+}
+
+#[test]
+fn encoders_give_the_same_bytes_with_buffer_sizes_that_change_between_calls() {
+    let sizes = [0, 1, 2, 7, 100, 5000, 40_000];
+
+    for payload in [Vec::new(), text(300), noise(300_000)] {
+        let expected = AnyEncoder::all()
+            .map(|mut encoder| encode_all(&payload, |i, o, action| encoder.process(i, o, action)));
+
+        for seed in 1..=5_u32 {
+            for (mut encoder, expected) in AnyEncoder::all().into_iter().zip(&expected) {
+                let mut random = seed.wrapping_mul(0x9e37_79b9);
+                let mut next_size = || {
+                    random ^= random << 13;
+                    random ^= random >> 17;
+                    random ^= random << 5;
+                    sizes[(random >> 16) as usize % sizes.len()]
+                };
+                let mut encoded = Vec::new();
+                let mut offset = 0;
+
+                while !encoder.is_finished() {
+                    let end = payload.len().min(offset + next_size());
+                    let action = if end == payload.len() {
+                        LzmaAction::Finish
+                    } else {
+                        LzmaAction::Run
+                    };
+                    let mut buffer = vec![0_u8; next_size()];
+                    match encoder.process(&payload[offset..end], &mut buffer, action) {
+                        Ok((consumed, written)) => {
+                            offset += consumed;
+                            encoded.extend_from_slice(&buffer[..written]);
+                        }
+                        Err(Error::OutputEof) => {
+                            assert!(buffer.is_empty());
+                            assert!(matches!(action, LzmaAction::Finish));
+                        }
+                        Err(error) => panic!("seed {seed}: {error}"),
+                    }
+                    assert_eq!(encoder.totals(), (offset as u64, encoded.len() as u64));
+                }
+
+                assert_eq!(offset, payload.len());
+                assert!(encoded == *expected, "seed {seed}: wrong output");
+            }
+        }
+    }
+}
+
+#[test]
+fn encoders_stop_at_a_full_output_and_after_the_end() {
+    let payload = noise(300_000);
+    let mut output = vec![0_u8; 1 << 19];
+
+    for mut encoder in AnyEncoder::all() {
+        // With no room for output an encoder takes some of the input and then waits.
+        let mut offset = 0;
+        for _ in 0..1000 {
+            let result = encoder.process(&payload, &mut [], LzmaAction::Run);
+            let (consumed, written) = result.unwrap();
+            assert_eq!(written, 0);
+            offset += consumed as u64;
+            if consumed == 0 {
+                break;
+            }
+        }
+        let result = encoder.process(&payload, &mut [], LzmaAction::Run);
+        assert_eq!(result, Ok((0, 0)));
+        let result = encoder.process(&payload, &mut [], LzmaAction::Finish);
+        assert_eq!(result, Err(Error::OutputEof));
+        assert_eq!(encoder.totals(), (offset, 0));
+
+        // The refused `Finish` did not take its input, so more input may follow.
+        let mut rest = payload.as_slice();
+        while !rest.is_empty() {
+            let result = encoder.process(rest, &mut output, LzmaAction::Finish);
+            let (consumed, written) = result.unwrap();
+            assert!(consumed != 0 || written != 0, "no progress and no error");
+            rest = &rest[consumed..];
+        }
+        while !encoder.is_finished() {
+            let result = encoder.process(b"x", &mut output, LzmaAction::Run);
+            assert_eq!(result, Err(Error::Param));
+            let result = encoder.process(&[], &mut output, LzmaAction::Finish);
+            assert_ne!(result.unwrap(), (0, 0), "no progress and no error");
+        }
+
+        let totals = encoder.totals();
+        for action in [LzmaAction::Run, LzmaAction::Finish] {
+            assert_eq!(encoder.process(&[], &mut output, action), Ok((0, 0)));
+            assert_eq!(encoder.process(&[], &mut [], action), Ok((0, 0)));
+            let result = encoder.process(b"x", &mut output, action);
+            assert_eq!(result, Err(Error::Param));
+        }
+        assert_eq!(encoder.totals(), totals);
+        assert!(encoder.is_finished());
     }
 }

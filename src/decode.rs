@@ -4,7 +4,7 @@ use crate::error::{Error, Result};
 use crate::LzmaAction;
 
 /// Where the decoder stands after one SDK call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum StepState {
     /// The stream has ended.
     Finished,
@@ -12,6 +12,11 @@ pub(crate) enum StepState {
     MaybeFinished,
     /// The stream needs more input or more room for output.
     InProgress,
+    /// The call failed. It may still have consumed input and written output before that.
+    Failed(Error),
+    /// Like [`Self::Failed`], but the decoder may hold more output from before the error. It can be
+    /// called again without input to get it.
+    FailedWithOutput(Error),
 }
 
 /// Result of one SDK call.
@@ -28,8 +33,11 @@ pub(crate) struct Step {
 pub(crate) struct Progress {
     /// Byte decoded while looking for the end of the stream, not yet given to the caller.
     held: Option<u8>,
-    /// First error of the SDK. Its state must not be used again until it is reset.
+    /// First error of the SDK. Its state must not be used again until it is reset, except while
+    /// `has_more_output` is set. The caller gets the error after all output.
     error: Option<Error>,
+    /// The SDK may still hold output from before `error`.
+    has_more_output: bool,
     finished: bool,
     total_in: u64,
     total_out: u64,
@@ -64,18 +72,18 @@ impl Progress {
     ///
     /// The SDK does not look past the last byte that fits in the output, so it does not see the end
     /// of a stream that fills the output exactly. With [`LzmaAction::Finish`] this method then asks
-    /// for one more byte. If there is one, it is held back for the next call.
+    /// for one more byte. If there is one, it is held back for the next call. The same is done after
+    /// [`StepState::FailedWithOutput`], to know if the error comes next.
+    ///
+    /// If `decode` fails after it has made progress, this call returns the progress and the next one
+    /// returns the error.
     pub(crate) fn process(
         &mut self,
         input: &[u8],
         output: &mut [u8],
         action: LzmaAction,
-        mut decode: impl FnMut(&[u8], &mut [u8]) -> Result<Step>,
+        mut decode: impl FnMut(&[u8], &mut [u8]) -> Step,
     ) -> Result<(usize, usize)> {
-        if let Some(error) = &self.error {
-            return Err(error.clone());
-        }
-
         let mut consumed = 0;
         let mut written = 0;
         let mut state = StepState::InProgress;
@@ -87,33 +95,45 @@ impl Progress {
             }
         }
 
-        if self.held.is_none() {
-            let step = match decode(input, &mut output[written..]) {
-                Ok(step) => step,
-                Err(error) => return self.fail(error, consumed, written),
-            };
+        if self.held.is_none() && (self.error.is_none() || self.has_more_output) {
+            let input = if self.has_more_output { &[] } else { input };
+            let step = decode(input, &mut output[written..]);
             consumed += step.consumed;
             written += step.written;
             state = step.state;
 
-            let output_is_full = written == output.len();
-            if action.is_finish() && output_is_full && state == StepState::InProgress {
+            let rest = match &state {
+                StepState::InProgress if action.is_finish() => Some(&input[consumed..]),
+                StepState::FailedWithOutput(_) => Some(&[][..]),
+                _ => None,
+            };
+            if let Some(rest) = rest.filter(|_| written == output.len()) {
                 let mut next = [0_u8];
-                let step = match decode(&input[consumed..], &mut next) {
-                    Ok(step) => step,
-                    Err(error) => return self.fail(error, consumed, written),
-                };
+                let step = decode(rest, &mut next);
                 consumed += step.consumed;
                 state = step.state;
                 self.held = (step.written != 0).then_some(next[0]);
             }
+
+            self.has_more_output =
+                self.held.is_some() && matches!(state, StepState::FailedWithOutput(_));
         }
 
-        self.advance(consumed, written);
+        self.total_in += consumed as u64;
+        self.total_out += written as u64;
         self.finished = state == StepState::Finished && self.held.is_none();
+        if let StepState::Failed(error) | StepState::FailedWithOutput(error) = &state {
+            self.error.get_or_insert_with(|| error.clone());
+        }
 
         if self.finished || consumed != 0 || written != 0 {
             return Ok((consumed, written));
+        }
+
+        if self.held.is_none() {
+            if let Some(error) = &self.error {
+                return Err(error.clone());
+            }
         }
 
         if self.held.is_some() || state == StepState::MaybeFinished {
@@ -128,7 +148,8 @@ impl Progress {
         // says. They stop taking input instead.
         let had_room = action.is_finish() || !output.is_empty();
         if had_room && !input.is_empty() {
-            return self.fail(Error::Data, consumed, written);
+            self.error = Some(Error::Data);
+            return Err(Error::Data);
         }
 
         if action.is_finish() {
@@ -137,20 +158,57 @@ impl Progress {
 
         Ok((consumed, written))
     }
+}
 
-    /// Stores `error`. If the call already has output or used input, the next call reports it.
-    fn fail(&mut self, error: Error, consumed: usize, written: usize) -> Result<(usize, usize)> {
-        self.finished = false;
-        self.error = Some(error.clone());
-        if consumed == 0 && written == 0 {
-            return Err(error);
+#[cfg(test)]
+mod tests {
+    use super::{Progress, Step, StepState};
+    use crate::error::Error;
+    use crate::LzmaAction;
+
+    /// Writes one byte and fails in the same call.
+    fn write_and_fail(_: &[u8], output: &mut [u8]) -> Step {
+        output[0] = 7;
+        Step {
+            consumed: 0,
+            written: 1,
+            state: StepState::Failed(Error::Data),
         }
-        self.advance(consumed, written);
-        Ok((consumed, written))
     }
 
-    fn advance(&mut self, consumed: usize, written: usize) {
-        self.total_in += consumed as u64;
-        self.total_out += written as u64;
+    #[test]
+    fn a_byte_held_back_by_a_failed_call_comes_before_the_error() {
+        let mut progress = Progress::default();
+        let mut has_run = false;
+        let mut decode = |input: &[u8], output: &mut [u8]| {
+            if output.is_empty() {
+                return Step {
+                    consumed: 0,
+                    written: 0,
+                    state: StepState::InProgress,
+                };
+            }
+            assert!(!has_run, "called again after an error");
+            has_run = true;
+            write_and_fail(input, output)
+        };
+        let mut output = [0_u8; 4];
+
+        let result = progress.process(&[], &mut [], LzmaAction::Finish, &mut decode);
+        assert_eq!(result, Err(Error::OutputEof));
+        let result = progress.process(&[], &mut [], LzmaAction::Run, &mut decode);
+        assert_eq!(result, Ok((0, 0)));
+
+        let result = progress.process(&[], &mut output, LzmaAction::Finish, &mut decode);
+        assert_eq!(result, Ok((0, 1)));
+        assert_eq!(output[0], 7);
+        assert_eq!(progress.total_out(), 1);
+        assert!(!progress.is_finished());
+
+        for action in [LzmaAction::Run, LzmaAction::Finish] {
+            let result = progress.process(&[], &mut output, action, &mut decode);
+            assert_eq!(result, Err(Error::Data));
+        }
+        assert_eq!(progress.total_out(), 1);
     }
 }

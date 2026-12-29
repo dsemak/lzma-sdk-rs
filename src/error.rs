@@ -39,7 +39,7 @@ pub enum Error {
     Archive,
     /// The input did not contain a recognized archive.
     NoArchive,
-    /// A requested or computed buffer size overflowed `usize`.
+    /// A buffer size overflowed `usize`, or a stream would be larger than its format allows.
     SizeOverflow,
     /// A Rust [`std::io`] operation failed while reading from or writing to a safe wrapper.
     Io {
@@ -78,7 +78,7 @@ impl fmt::Display for Error {
             Self::Thread => formatter.write_str("LZMA threading error"),
             Self::Archive => formatter.write_str("LZMA archive error"),
             Self::NoArchive => formatter.write_str("LZMA archive not found"),
-            Self::SizeOverflow => formatter.write_str("LZMA buffer size overflow"),
+            Self::SizeOverflow => formatter.write_str("LZMA size overflow"),
             Self::Io { kind, context } => write!(formatter, "{context} I/O error: {kind}"),
             Self::InvalidOption { name, details } => {
                 write!(formatter, "invalid option `{name}`: {details}")

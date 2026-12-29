@@ -37,7 +37,7 @@ fn collect_existing_sources(c_root: &Path, files: &[&str]) -> Vec<PathBuf> {
 }
 
 /// A replacement in an SDK source file: the original text, which must occur once, and the fixed one.
-type Fix = (&'static str, &'static str);
+type Fix<'a> = (&'a str, &'a str);
 
 /// `MixCoder_Free` in SDK 9.20 and 16.04 keeps pointers it has freed. When a later block has a
 /// different filter chain, they are freed again, and 9.20 also decodes into the freed buffer.
@@ -60,8 +60,67 @@ const ARC_IN_FIXES: [Fix; 1] = [(
     "{ if ((size) == 0) to = NULL; else { MY_ALLOC_AND_CPY(",
 )];
 
-/// Writes a copy of an SDK source file with `fixes` applied to `out_dir` and returns its path.
-fn write_fixed_source(c_root: &Path, out_dir: &Path, name: &str, fixes: &[Fix]) -> PathBuf {
+/// `XzEnc_Encode` in SDK 19.00 and newer keeps a block in `outBufs` if its header needs the sizes. In a
+/// build without threads the SDK does not set these pointers before it uses them, and never frees them.
+const XZ_ENC_FIXES: [Fix; 2] = [
+    (
+        "XzEncIndex_Construct(&p->xzIndex);",
+        "XzEncIndex_Construct(&p->xzIndex);
+  memset(p->outBufs, 0, sizeof(p->outBufs));
+  p->outBufSize = 0;",
+    ),
+    (
+        "XzEncIndex_Free(&p->xzIndex, alloc);",
+        "XzEncIndex_Free(&p->xzIndex, alloc);
+  XzEnc_FreeOutBufs(p);",
+    ),
+];
+
+/// `LzmaEnc_CodeOneBlock` checks its limits only when the match finder is not ahead of the encoder. In
+/// the fast mode it can stay one byte ahead for as long as every next match is better than the one
+/// before. An LZMA2 chunk can then grow over 2 MiB, which its header cannot store, and the input that
+/// one call reads has no bound. The fix also checks the limits while the match finder is ahead, and
+/// keeps its position when the next LZMA2 chunk resets the state. Without limits the call only
+/// returns earlier, so the output stays the same.
+///
+/// This check goes after the encoder has moved past a match.
+const LZMA_ENC_LIMIT_CHECK: &str = "
+    if (p->fastMode && p->additionalOffset != 0
+        && p->matchFinder.GetNumAvailableBytes(p->matchFinderObj) != 0)
+    {
+      const UInt32 coded = nowPos32 - startPos32;
+      if (maxUnpackSize != 0)
+      {
+        if (coded + LZMA_MATCH_LEN_MAX > maxUnpackSize)
+          break;
+      }
+      else if (coded >= (1 << 17))
+      {
+        p->nowPos64 += coded;
+        return CheckErrors(p);
+      }
+    }";
+
+/// Keeps the position of the match finder, see [`LZMA_ENC_LIMIT_CHECK`].
+const LZMA_ENC_RESET_FIX: Fix = (
+    "if (reInit)",
+    "if (reInit && p->additionalOffset != 0)
+  {
+    LzmaEnc_Init(p);
+    p->additionalOffset = 1;
+  }
+  else if (reInit)",
+);
+
+/// Writes a copy of an SDK source file with `fixes` applied and `added` at its end to `out_dir` and
+/// returns its path.
+fn write_fixed_source(
+    c_root: &Path,
+    out_dir: &Path,
+    name: &str,
+    fixes: &[Fix],
+    added: &str,
+) -> PathBuf {
     let mut source = fs::read_to_string(c_root.join(name))
         .unwrap_or_else(|error| panic!("failed to read the SDK {name}: {error}"));
     for (original, fixed) in fixes {
@@ -72,6 +131,7 @@ fn write_fixed_source(c_root: &Path, out_dir: &Path, name: &str, fixes: &[Fix]) 
         );
         source = source.replace(original, fixed);
     }
+    source.push_str(added);
 
     let path = out_dir.join(name);
     fs::write(&path, source)
@@ -119,15 +179,32 @@ fn main() {
             "Lzma2Dec.c",
             "Lzma2Enc.c",
             "LzmaDec.c",
-            "LzmaEnc.c",
             "LzmaLib.c",
             "Sha256.c",
             "Xz.c",
             "XzCrc64.c",
-            "XzEnc.c",
             "XzIn.c",
         ],
     );
+
+    let enc_step_path = manifest_dir.join("c").join("LzmaEncStep.c");
+    println!("cargo:rerun-if-changed={}", enc_step_path.display());
+    let enc_step = fs::read_to_string(&enc_step_path)
+        .unwrap_or_else(|error| panic!("failed to read LzmaEncStep.c: {error}"));
+    // The last of the two statements that move the encoder.
+    let move_end = if matches!(version, "9.20" | "16.04") {
+        "nowPos32 += len;"
+    } else {
+        "p->additionalOffset -= len;"
+    };
+    let checked_move = format!("{move_end}{LZMA_ENC_LIMIT_CHECK}");
+    sources.push(write_fixed_source(
+        &c_root,
+        &out_dir,
+        "LzmaEnc.c",
+        &[(move_end, &checked_move), LZMA_ENC_RESET_FIX],
+        &enc_step,
+    ));
 
     if matches!(version, "9.20" | "16.04") {
         sources.push(write_fixed_source(
@@ -135,9 +212,22 @@ fn main() {
             &out_dir,
             "XzDec.c",
             &XZ_DEC_FIXES,
+            "",
         ));
     } else {
         sources.push(c_root.join("XzDec.c"));
+    }
+
+    if matches!(version, "9.20" | "16.04") {
+        sources.push(c_root.join("XzEnc.c"));
+    } else {
+        sources.push(write_fixed_source(
+            &c_root,
+            &out_dir,
+            "XzEnc.c",
+            &XZ_ENC_FIXES,
+            "",
+        ));
     }
 
     if version == "16.04" {
@@ -146,6 +236,7 @@ fn main() {
             &out_dir,
             "7zArcIn.c",
             &ARC_IN_FIXES,
+            "",
         ));
     } else {
         sources.extend(collect_existing_sources(&c_root, &["7zArcIn.c"]));

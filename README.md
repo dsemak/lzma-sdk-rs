@@ -33,7 +33,7 @@ modules still let you get at typed options, raw properties, and per-format state
 use lzma_sdk::{LzmaAction, Stream, XzOptions};
 
 let stream = Stream::new();
-let mut encoder = stream.encoder(XzOptions::default());
+let mut encoder = stream.encoder(XzOptions::default())?;
 
 let input = b"hello from lzma-sdk";
 let mut compressed = Vec::new();
@@ -76,9 +76,8 @@ assert_eq!(restored, input);
 ### Raw `LZMA`
 
 ```rust
-use lzma_sdk::{
-    CompressionLevel, EndMarkerMode, FastBytes, LzmaAction, LzmaOptions, Stream,
-};
+use lzma_sdk::lzma::{CompressionLevel, EndMarkerMode, FastBytes};
+use lzma_sdk::{LzmaAction, LzmaOptions, LzmaProps, Stream};
 
 let options = LzmaOptions::builder()
     .level(CompressionLevel::new(7)?)
@@ -88,39 +87,33 @@ let options = LzmaOptions::builder()
 
 let payload = b"example payload".repeat(128);
 let stream = Stream::new();
-let mut encoder = stream.raw_encoder(options);
-let mut encoded_chunk = vec![0_u8; payload.len() + 1024];
+let mut encoder = stream.raw_encoder(options)?;
+let props = LzmaProps::decode(&encoder.properties())?;
+let mut encoded_chunk = [0_u8; 64];
 let mut compressed = Vec::new();
 
-let (_, written) = encoder.process(&payload, &mut encoded_chunk, LzmaAction::Finish)?;
-compressed.extend_from_slice(&encoded_chunk[..written]);
+let mut offset = 0;
 
 while !encoder.is_finished() {
-    let (_, written) = encoder.process(&[], &mut encoded_chunk, LzmaAction::Finish)?;
+    let (consumed, written) =
+        encoder.process(&payload[offset..], &mut encoded_chunk, LzmaAction::Finish)?;
+    offset += consumed;
     compressed.extend_from_slice(&encoded_chunk[..written]);
 }
 
-let encoded = encoder.encoded().ok_or(lzma_sdk::Error::Param)?.clone();
-let raw_props = encoded.props;
-let typed_props = encoded.properties()?;
-let raw_payload = encoded.compressed;
-
-assert_eq!(raw_props, typed_props.encode());
-assert_eq!(compressed, raw_payload);
-
 let stream = Stream::new();
-let mut decoder = stream.raw_decoder(&typed_props)?;
+let mut decoder = stream.raw_decoder(&props)?;
 let mut restored = Vec::new();
 let mut decoded_chunk = [0_u8; 64];
 let mut offset = 0;
 
 loop {
-    let action = if offset == raw_payload.len() {
+    let action = if offset == compressed.len() {
         LzmaAction::Finish
     } else {
         LzmaAction::Run
     };
-    let (consumed, written) = decoder.process(&raw_payload[offset..], &mut decoded_chunk, action)?;
+    let (consumed, written) = decoder.process(&compressed[offset..], &mut decoded_chunk, action)?;
     offset += consumed;
     restored.extend_from_slice(&decoded_chunk[..written]);
     if decoder.is_finished() {
@@ -139,23 +132,19 @@ use lzma_sdk::{Lzma2Options, LzmaAction, Stream};
 
 let payload = b"lzma2 payload".repeat(256);
 let stream = Stream::new();
-let mut encoder = stream.lzma2_encoder(Lzma2Options::default());
-let mut encoded_chunk = vec![0_u8; payload.len() + 1024];
+let mut encoder = stream.lzma2_encoder(Lzma2Options::default())?;
+let property = encoder.property();
+let mut encoded_chunk = [0_u8; 64];
 let mut compressed = Vec::new();
 
-let (_, written) = encoder.process(&payload, &mut encoded_chunk, LzmaAction::Finish)?;
-compressed.extend_from_slice(&encoded_chunk[..written]);
+let mut offset = 0;
 
 while !encoder.is_finished() {
-    let (_, written) = encoder.process(&[], &mut encoded_chunk, LzmaAction::Finish)?;
+    let (consumed, written) =
+        encoder.process(&payload[offset..], &mut encoded_chunk, LzmaAction::Finish)?;
+    offset += consumed;
     compressed.extend_from_slice(&encoded_chunk[..written]);
 }
-
-let encoded = encoder.encoded().ok_or(lzma_sdk::Error::Param)?.clone();
-let property = encoded.property;
-let raw_payload = encoded.compressed;
-
-assert_eq!(compressed, raw_payload);
 
 let stream = Stream::new();
 let mut decoder = stream.lzma2_decoder(property)?;
@@ -164,12 +153,12 @@ let mut decoded_chunk = [0_u8; 64];
 let mut offset = 0;
 
 loop {
-    let action = if offset == raw_payload.len() {
+    let action = if offset == compressed.len() {
         LzmaAction::Finish
     } else {
         LzmaAction::Run
     };
-    let (consumed, written) = decoder.process(&raw_payload[offset..], &mut decoded_chunk, action)?;
+    let (consumed, written) = decoder.process(&compressed[offset..], &mut decoded_chunk, action)?;
     offset += consumed;
     restored.extend_from_slice(&decoded_chunk[..written]);
     if decoder.is_finished() {
@@ -188,22 +177,18 @@ use lzma_sdk::{LzmaAction, Stream, XzOptions};
 
 let payload = b"xz payload".repeat(256);
 let stream = Stream::new();
-let mut encoder = stream.encoder(XzOptions::default());
-let mut encoded_chunk = vec![0_u8; payload.len() + 1024];
+let mut encoder = stream.encoder(XzOptions::default())?;
+let mut encoded_chunk = [0_u8; 64];
 let mut compressed = Vec::new();
 
-let (_, written) = encoder.process(&payload, &mut encoded_chunk, LzmaAction::Finish)?;
-compressed.extend_from_slice(&encoded_chunk[..written]);
+let mut offset = 0;
 
 while !encoder.is_finished() {
-    let (_, written) = encoder.process(&[], &mut encoded_chunk, LzmaAction::Finish)?;
+    let (consumed, written) =
+        encoder.process(&payload[offset..], &mut encoded_chunk, LzmaAction::Finish)?;
+    offset += consumed;
     compressed.extend_from_slice(&encoded_chunk[..written]);
 }
-
-let encoded = encoder.encoded().ok_or(lzma_sdk::Error::Param)?.clone();
-let raw_payload = encoded.compressed;
-
-assert_eq!(compressed, raw_payload);
 
 let stream = Stream::new();
 let mut decoder = stream.decoder()?;
@@ -212,12 +197,12 @@ let mut decoded_chunk = [0_u8; 64];
 let mut offset = 0;
 
 loop {
-    let action = if offset == raw_payload.len() {
+    let action = if offset == compressed.len() {
         LzmaAction::Finish
     } else {
         LzmaAction::Run
     };
-    let (consumed, written) = decoder.process(&raw_payload[offset..], &mut decoded_chunk, action)?;
+    let (consumed, written) = decoder.process(&compressed[offset..], &mut decoded_chunk, action)?;
     offset += consumed;
     restored.extend_from_slice(&decoded_chunk[..written]);
     if decoder.is_finished() {
@@ -233,24 +218,27 @@ assert_eq!(restored, payload);
 
 - Raw `LZMA` gives you typed props plus the usual tuning knobs like algorithm, match finder mode,
   hash bytes, and end-marker handling.
-- Once an encoder finishes, you can keep the raw pieces and reuse them later:
-  `LzmaCompressedData::props`, `LzmaCompressedData::compressed`,
-  `Lzma2CompressedData::property`, `Lzma2CompressedData::compressed`, and
-  `XzCompressedData::compressed`.
+- `properties()` of the raw `LZMA` encoder and `property()` of the `LZMA2` encoder return what a
+  decoder needs. They are known before the first call of `process`.
+- `lzma2::compress` and `xz::compress` compress a slice with one call.
 - Raw `LZMA` streams without an end marker are awkward to decode when the size is unknown, so the
   reliable path is to use an end marker.
-- Encoders created through the owned API still buffer input until `LzmaAction::Finish`. That is a
-  limitation of the current safe wrapper over the one-shot SDK encode primitives. Decoding is
-  actually incremental.
-- `LzmaAction::Finish` tells a decoder that no more input follows. The output buffer may be of any
-  size: keep calling `process` until `is_finished()` returns `true`. A truncated stream ends with
-  `Error::InputEof`.
+- All encoders write output while input arrives, and their memory use does not depend on the size of
+  the input. The `XZ` encoder also keeps a few bytes for every block. With
+  `XzOptions::with_force_write_sizes_in_header` and a block size it keeps each compressed block in
+  memory until the block is complete. Decoding is always incremental.
+- The `XZ` encoder supports all four checks and block sizes with every SDK version. The ARM64
+  filter needs `sdk-23-01` or newer, and the RISC-V filter needs `sdk-26-00`.
+- `process` may use only a part of the input. Repeat the call with the rest.
+- `LzmaAction::Finish` tells an encoder or a decoder that no more input follows. The output buffer may
+  be of any size: keep calling `process` until `is_finished()` returns `true`. A truncated stream ends
+  with `Error::InputEof`. For a damaged stream `process` first returns what it has decoded and then
+  the error.
 - `Archive` reads `.7z` files with `sdk-16-04` or newer. The header parser of SDK 9.20 is not safe on
   damaged files, so with `sdk-9-20` opening an archive returns `Error::UnsupportedFeature`. Use
   `ArchiveLimits` for files from untrusted sources.
 - The vendored SDK is built in single-thread mode right now. Thread-count options are exposed for
-  compatibility and future work, but they should not be treated as real multi-threaded execution
-  today.
+  compatibility and future work, but they do not start threads and do not change the output today.
 
 ## Building
 

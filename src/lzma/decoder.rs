@@ -177,8 +177,12 @@ impl Decoder {
     /// [`Error::OutputEof`](crate::error::Error::OutputEof) if `output` is empty and there is more
     /// to write. These two errors do not change the decoder.
     ///
-    /// After any other error every call returns the same error until [`Self::reset`] is called. An
-    /// error found after `output` was filled is returned by the next call.
+    /// After any other error every call returns the same error until [`Self::reset`] is called. If
+    /// a call uses input or writes output before it finds the error, it returns `Ok` with the
+    /// counts, and the next call returns the error.
+    ///
+    /// With SDK 9.20 the number of bytes decoded before damaged data depends on the buffer sizes.
+    /// Before SDK 23.01 the input count may leave out the input used just before damaged data.
     pub fn process(
         &mut self,
         input: &[u8],
@@ -234,8 +238,8 @@ struct DecodeStep {
     input_consumed: usize,
     /// Number of bytes of output written.
     output_written: usize,
-    /// Status of the last decode operation.
-    status: DecodeStatus,
+    /// Status of the last decode operation, or its error.
+    status: Result<DecodeStatus>,
 }
 
 /// Decodes up to the end of the stream or of the buffers and checks whether the stream has ended.
@@ -248,7 +252,7 @@ fn decode_step(
     input: &[u8],
     output: &mut [u8],
     action: LzmaAction,
-) -> Result<Step> {
+) -> Step {
     let mut room = output.len();
     let mut finish_mode = FinishMode::Any;
 
@@ -261,20 +265,21 @@ fn decode_step(
         }
     }
 
-    let step = decode(state, input, &mut output[..room], finish_mode)?;
+    let step = decode(state, input, &mut output[..room], finish_mode);
     *decoded += step.output_written as u64;
 
     let step_state = match (step.status, end) {
-        (DecodeStatus::FinishedWithMark, StreamEnd::Size(size)) if *decoded != size => {
-            return Err(Error::Data);
+        (Err(error), _) => StepState::Failed(error),
+        (Ok(DecodeStatus::FinishedWithMark), StreamEnd::Size(size)) if *decoded != size => {
+            StepState::Failed(Error::Data)
         }
-        (DecodeStatus::FinishedWithMark, _) => StepState::Finished,
+        (Ok(DecodeStatus::FinishedWithMark), _) => StepState::Finished,
         // The SDK reports this status when the bytes it looks at are all zero. This also happens in
         // the middle of a stream, so it is the end only if nothing else can follow.
-        (DecodeStatus::MaybeFinishedWithoutMark, StreamEnd::Size(size)) if *decoded == size => {
+        (Ok(DecodeStatus::MaybeFinishedWithoutMark), StreamEnd::Size(size)) if *decoded == size => {
             StepState::Finished
         }
-        (DecodeStatus::MaybeFinishedWithoutMark, StreamEnd::MarkerOrInputEnd) => {
+        (Ok(DecodeStatus::MaybeFinishedWithoutMark), StreamEnd::MarkerOrInputEnd) => {
             // The SDK may keep input it reported as consumed in `tempBuf`.
             let input_is_used = step.input_consumed == input.len() && state.tempBufSize == 0;
             if action.is_finish() && input_is_used {
@@ -286,11 +291,11 @@ fn decode_step(
         _ => StepState::InProgress,
     };
 
-    Ok(Step {
+    Step {
         consumed: step.input_consumed,
         written: step.output_written,
         state: step_state,
-    })
+    }
 }
 
 /// Performs a single raw LZMA decode operation into the provided output buffer.
@@ -307,20 +312,15 @@ fn decode_step(
 ///
 /// # Returns
 ///
-/// Returns a [`Result`] containing a [`DecodeStep`] with details on how many bytes
-/// were consumed from the input and written to the output, as well as the operation status.
-/// Returns an [`Error`](crate::error::Error) if the decode operation fails.
-///
-/// # Errors
-///
-/// Returns an error if the underlying SDK returns a non-success status code, or if any other
-/// issue occurs during the decode operation.
+/// Returns a [`DecodeStep`] with details on how many bytes were consumed from the input and written
+/// to the output, as well as the operation status. The SDK sets both numbers even if it fails,
+/// but before 23.01 the first one leaves out the input of the step that failed.
 fn decode(
     state: &mut lzma_sdk_c_sys::CLzmaDec,
     input: &[u8],
     output: &mut [u8],
     finish_mode: FinishMode,
-) -> Result<DecodeStep> {
+) -> DecodeStep {
     let mut input_consumed = input.len();
     let mut output_written = output.len();
     let mut status = lzma_sdk_c_sys::ELzmaStatus_LZMA_STATUS_NOT_SPECIFIED;
@@ -339,13 +339,15 @@ fn decode(
         )
     };
 
-    if code != lzma_sdk_c_sys::SZ_OK as i32 {
-        return Err(map_status(code));
-    }
+    let status = if code == lzma_sdk_c_sys::SZ_OK as i32 {
+        Ok(DecodeStatus::from_raw(status))
+    } else {
+        Err(map_status(code))
+    };
 
-    Ok(DecodeStep {
+    DecodeStep {
         input_consumed,
         output_written,
-        status: DecodeStatus::from_raw(status),
-    })
+        status,
+    }
 }

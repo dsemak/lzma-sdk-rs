@@ -88,6 +88,7 @@ fn sys_crate_has_only_the_files_of_the_build() {
     let mut expected: BTreeSet<String> = COMMON_FILES.map(String::from).into();
     expected.extend(["build.rs", "build_common.rs"].map(String::from));
     add_files(&mut expected, &root, "src", &["rs"], true);
+    add_files(&mut expected, &root, "c", &["c"], false);
     for version in SDK_VERSIONS {
         let dir = format!("lzma-sdk/{version}/C");
         add_files(&mut expected, &root, &dir, &["c", "h"], false);

@@ -29,32 +29,39 @@ pub enum Check {
 }
 
 impl Check {
-    #[cfg(any(
-        feature = "sdk-16-04",
-        feature = "sdk-19-00",
-        feature = "sdk-23-01",
-        feature = "sdk-26-00"
-    ))]
-    fn as_raw(self) -> u32 {
+    /// Returns the number of the check in the stream flags.
+    pub(crate) fn id(self) -> u8 {
         match self {
-            Self::None => lzma_sdk_c_sys::XZ_CHECK_NO,
-            Self::Crc32 => lzma_sdk_c_sys::XZ_CHECK_CRC32,
-            Self::Crc64 => lzma_sdk_c_sys::XZ_CHECK_CRC64,
-            Self::Sha256 => lzma_sdk_c_sys::XZ_CHECK_SHA256,
+            Self::None => 0,
+            Self::Crc32 => 1,
+            Self::Crc64 => 4,
+            Self::Sha256 => 10,
         }
     }
 }
 
+/// Encoder options with all automatic values filled in.
+pub(crate) struct EncoderProps {
+    pub(crate) lzma2: lzma_sdk_c_sys::CLzma2EncProps,
+    pub(crate) check: Check,
+    pub(crate) filter: Filter,
+    /// Number of input bytes in a block, or `u64::MAX` if the stream is one block.
+    pub(crate) block_size: u64,
+    pub(crate) has_sizes_in_header: bool,
+}
+
 #[cfg(feature = "sdk-16-04")]
 #[derive(Debug)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub struct RawProps {
     lzma2_props: lzma_sdk_c_sys::CLzma2EncProps,
     filter_props: Option<lzma_sdk_c_sys::CXzFilterProps>,
     check_id: u32,
 }
 
-#[cfg(feature = "sdk-16-04")]
+#[cfg(all(test, feature = "sdk-16-04"))]
 impl RawProps {
+    /// Calls `f` with the SDK structure, which is valid only during the call.
     pub(crate) fn with_raw<R>(&self, f: impl FnOnce(*const lzma_sdk_c_sys::CXzProps) -> R) -> R {
         let mut props = std::mem::MaybeUninit::<lzma_sdk_c_sys::CXzProps>::zeroed();
 
@@ -81,7 +88,7 @@ impl RawProps {
 pub enum Filter {
     /// Use only the default `LZMA2` filter.
     None,
-    /// Apply the delta filter before `LZMA2`.
+    /// Apply the delta filter before `LZMA2`. The distance must be in 1..=256.
     Delta { distance: u32 },
     /// Apply the x86 BCJ filter.
     X86,
@@ -159,7 +166,14 @@ impl Options {
         self
     }
 
-    /// Sets the block size in bytes.
+    /// Starts a new block after this many input bytes.
+    ///
+    /// With 0, the default, the size is the block size of the `LZMA2` options, or the stream is one
+    /// block if they have none. `u64::MAX` always gives one block. SDK 9.20 and 16.04 ignore the block
+    /// size of the `LZMA2` options.
+    ///
+    /// The dictionary is not made larger than a block needs, except with SDK 9.20. Small blocks are
+    /// slow there unless the dictionary size is set to a small value too.
     pub fn with_block_size(mut self, block_size: u64) -> Self {
         self.block_size = Some(block_size);
         self
@@ -189,7 +203,11 @@ impl Options {
         self
     }
 
-    /// Controls whether block sizes are forced into the `XZ` header.
+    /// Controls whether every block header has the compressed and the uncompressed size of the block.
+    ///
+    /// The encoder then keeps each compressed block in memory until it is complete, so its memory use
+    /// also depends on the block size. Without a block size this option has no effect. A block size from
+    /// the `LZMA2` options counts too, except with SDK 9.20 and 16.04.
     pub fn with_force_write_sizes_in_header(mut self, enabled: bool) -> Self {
         self.force_write_sizes_in_header = enabled;
         self
@@ -201,7 +219,65 @@ impl Options {
         self
     }
 
+    /// Checks the options and fills in the automatic values.
+    #[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04"))]
+    pub(crate) fn to_encoder_props(&self) -> Result<EncoderProps> {
+        if self.num_thread_groups.is_some()
+            || self.num_total_threads.is_some()
+            || self.num_block_threads_reduced.is_some()
+            || self.num_block_threads_max.is_some()
+            || self.reduce_size.is_some()
+        {
+            return Err(Error::UnsupportedFeature(
+                "XZ thread options and the size hint require sdk-19-00 or newer".into(),
+            ));
+        }
+
+        let block_size = match self.block_size {
+            None | Some(0) => u64::MAX,
+            Some(block_size) => block_size,
+        };
+        #[cfg_attr(feature = "sdk-9-20", allow(unused_mut))]
+        let mut lzma2 = self.lzma2.to_raw_props();
+        #[cfg(feature = "sdk-16-04")]
+        {
+            lzma2.lzmaProps.reduceSize = lzma2.lzmaProps.reduceSize.min(block_size);
+        }
+        Ok(EncoderProps {
+            lzma2,
+            check: self.check,
+            filter: self.filter,
+            block_size,
+            has_sizes_in_header: self.force_write_sizes_in_header && block_size != u64::MAX,
+        })
+    }
+
+    /// Checks the options and fills in the automatic values like `XzProps_Normalize` in `XzEnc.c`.
+    #[cfg(any(feature = "sdk-19-00", feature = "sdk-23-01", feature = "sdk-26-00"))]
+    pub(crate) fn to_encoder_props(&self) -> Result<EncoderProps> {
+        // Both block sizes use 0 for automatic and `u64::MAX` for one block.
+        let props = self.to_raw_props()?;
+        let mut lzma2 = props.lzma2Props;
+        let block_size = match (props.blockSize, lzma2.blockSize) {
+            (0, 0) => u64::MAX,
+            (0, lzma2_block_size) => lzma2_block_size,
+            (block_size, _) => block_size,
+        };
+        lzma2.lzmaProps.reduceSize = props.reduceSize.min(block_size);
+
+        Ok(EncoderProps {
+            lzma2,
+            check: self.check,
+            filter: self.filter,
+            block_size,
+            has_sizes_in_header: self.force_write_sizes_in_header && block_size != u64::MAX,
+        })
+    }
+
     /// Converts these options into the raw SDK encoder properties structure.
+    ///
+    /// Fails if `Xz_Encode` of this SDK version does not have an option, even if
+    /// [`Encoder`](crate::Encoder) supports it.
     #[cfg(feature = "sdk-9-20")]
     pub fn to_raw_props(&self) -> Result<lzma_sdk_c_sys::CLzma2EncProps> {
         if self.check != Check::Crc32 {
@@ -233,6 +309,9 @@ impl Options {
     }
 
     /// Converts these options into the raw SDK encoder properties structure.
+    ///
+    /// Fails if `Xz_Encode` of this SDK version does not have an option, even if
+    /// [`Encoder`](crate::Encoder) supports it.
     #[cfg(feature = "sdk-16-04")]
     pub fn to_raw_props(&self) -> Result<RawProps> {
         if self.block_size.is_some()
@@ -304,7 +383,7 @@ impl Options {
         Ok(RawProps {
             lzma2_props: self.lzma2.to_raw_props(),
             filter_props: has_filter.then_some(filter_props),
-            check_id: self.check.as_raw(),
+            check_id: self.check.id().into(),
         })
     }
 
@@ -322,7 +401,7 @@ impl Options {
         let mut props = unsafe { props.assume_init() };
 
         props.lzma2Props = self.lzma2.to_raw_props();
-        props.checkId = self.check.as_raw();
+        props.checkId = self.check.id().into();
 
         if let Some(block_size) = self.block_size {
             props.blockSize = block_size;
@@ -423,7 +502,14 @@ impl OptionsBuilder {
         self
     }
 
-    /// Sets the block size in bytes.
+    /// Starts a new block after this many input bytes.
+    ///
+    /// With 0, the default, the size is the block size of the `LZMA2` options, or the stream is one
+    /// block if they have none. `u64::MAX` always gives one block. SDK 9.20 and 16.04 ignore the block
+    /// size of the `LZMA2` options.
+    ///
+    /// The dictionary is not made larger than a block needs, except with SDK 9.20. Small blocks are
+    /// slow there unless the dictionary size is set to a small value too.
     pub fn block_size(mut self, block_size: u64) -> Self {
         self.options.block_size = Some(block_size);
         self
@@ -453,7 +539,11 @@ impl OptionsBuilder {
         self
     }
 
-    /// Controls whether block sizes are forced into the `XZ` header.
+    /// Controls whether every block header has the compressed and the uncompressed size of the block.
+    ///
+    /// The encoder then keeps each compressed block in memory until it is complete, so its memory use
+    /// also depends on the block size. Without a block size this option has no effect. A block size from
+    /// the `LZMA2` options counts too, except with SDK 9.20 and 16.04.
     pub fn force_write_sizes_in_header(mut self, enabled: bool) -> Self {
         self.options.force_write_sizes_in_header = enabled;
         self

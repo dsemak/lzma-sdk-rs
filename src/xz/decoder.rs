@@ -125,8 +125,14 @@ impl Decoder {
     /// stream and the padding is not a multiple of four bytes, the error is
     /// [`Error::Data`](crate::error::Error::Data).
     ///
-    /// After any other error every call returns the same error until [`Self::reset`] is called. An
-    /// error found after `output` was filled is returned by the next call.
+    /// After any other error every call returns the same error until [`Self::reset`] is called. If
+    /// a call uses input or writes output before it finds the error, it returns `Ok` with the
+    /// counts, and the next call returns the error.
+    ///
+    /// If a block with a delta or branch filter is damaged, SDK 9.20 and 16.04 may drop data that has
+    /// not passed the filter yet. How much of the block is decoded then depends on the buffer sizes.
+    /// With SDK 9.20 this is so for any damaged block. Before SDK 23.01 the input count may leave out
+    /// the input used just before damaged data.
     pub fn process(
         &mut self,
         input: &[u8],
@@ -188,20 +194,15 @@ impl Drop for Decoder {
 ///
 /// # Returns
 ///
-/// Returns a [`Result`] containing a [`Step`] with details on how many bytes
-/// were consumed from the input and written to the output, as well as the operation status.
-/// Returns an [`Error`](crate::error::Error) if the decode operation fails.
-///
-/// # Errors
-///
-/// Returns an error if the underlying SDK returns a non-success status code, or if any other
-/// issue occurs during the decode operation.
+/// Returns a [`Step`] with details on how many bytes were consumed from the input and written to the
+/// output, as well as the operation status. The SDK sets both numbers even if it fails, but
+/// before 23.01 the first one leaves out the input of the step that failed.
 fn decode(
     state: &mut lzma_sdk_c_sys::CXzUnpacker,
     input: &[u8],
     output: &mut [u8],
     src_finished: bool,
-) -> Result<Step> {
+) -> Step {
     let mut input_consumed = input.len();
     let mut output_written = output.len();
     let mut status = lzma_sdk_c_sys::ECoderStatus_CODER_STATUS_NOT_SPECIFIED;
@@ -247,29 +248,31 @@ fn decode(
         )
     };
 
-    if code != lzma_sdk_c_sys::SZ_OK as i32 {
-        return Err(map_status(code));
-    }
-
-    if src_finished && input.is_empty() && has_partial_padding(state) {
-        return Err(Error::Data);
-    }
-
     let is_finished = stream_finished(state)
         || matches!(
             DecodeStatus::from_raw(status),
             DecodeStatus::FinishedWithMark
         );
 
-    Ok(Step {
+    let state = if code != lzma_sdk_c_sys::SZ_OK as i32 {
+        if can_continue_after_error(state) {
+            StepState::FailedWithOutput(map_status(code))
+        } else {
+            StepState::Failed(map_status(code))
+        }
+    } else if src_finished && input.is_empty() && has_partial_padding(state) {
+        StepState::Failed(Error::Data)
+    } else if is_finished {
+        StepState::Finished
+    } else {
+        StepState::InProgress
+    };
+
+    Step {
         consumed: input_consumed,
         written: output_written,
-        state: if is_finished {
-            StepState::Finished
-        } else {
-            StepState::InProgress
-        },
-    })
+        state,
+    }
 }
 
 /// Initializes the `XZ` unpacker state.
@@ -331,6 +334,14 @@ fn recreate_unpacker(state: &mut lzma_sdk_c_sys::CXzUnpacker) -> Result<()> {
     unsafe {
         lzma_sdk_c_sys::XzUnpacker_Free(state);
     }
+
+    // The SDK clears the old results only after it has set up the filter chain of a block.
+    // `can_continue_after_error` must not see them if that setup fails.
+    #[cfg(any(feature = "sdk-19-00", feature = "sdk-23-01", feature = "sdk-26-00"))]
+    {
+        state.decoder.results = Default::default();
+    }
+
     init_unpacker(state)
 }
 
@@ -350,6 +361,23 @@ fn stream_finished(state: &lzma_sdk_c_sys::CXzUnpacker) -> bool {
             state as *const lzma_sdk_c_sys::CXzUnpacker as *mut lzma_sdk_c_sys::CXzUnpacker,
         ) != 0
     }
+}
+
+/// Returns `true` if the filters may still hold output after a failed call.
+///
+/// The SDK stores the error of the LZMA2 decoder in `results`. In later calls it skips that decoder
+/// and only runs the filters.
+#[cfg(any(feature = "sdk-19-00", feature = "sdk-23-01", feature = "sdk-26-00"))]
+fn can_continue_after_error(state: &lzma_sdk_c_sys::CXzUnpacker) -> bool {
+    state.state == lzma_sdk_c_sys::EXzState_XZ_STATE_BLOCK
+        && state.decoder.numCoders > 1
+        && state.decoder.results[0] != lzma_sdk_c_sys::SZ_OK as i32
+}
+
+/// SDK 9.20 and 16.04 do not store the error and would run the failed decoder again.
+#[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04"))]
+fn can_continue_after_error(_: &lzma_sdk_c_sys::CXzUnpacker) -> bool {
+    false
 }
 
 /// Returns `true` after stream padding whose size is not a multiple of four bytes.
@@ -507,5 +535,44 @@ mod tests {
 
         assert_eq!(restored, input);
         assert!(decoder.is_finished());
+    }
+
+    /// The setup of the second stream fails before the SDK clears the result of the first one.
+    #[cfg(not(any(feature = "sdk-9-20", feature = "sdk-16-04")))]
+    #[test]
+    fn old_error_does_not_allow_calls_after_a_failed_filter_setup() {
+        let options = XzOptions::default().with_filter(crate::xz::Filter::X86);
+        let good = compress(&sample_payload(), &options).unwrap().compressed;
+        let mut decoder = Decoder::new().unwrap();
+        let mut output = [0_u8; 1];
+
+        let mut bad_data = good.clone();
+        // First byte of LZMA data: 12 bytes of stream header, 12 of block header, 6 of chunk header.
+        bad_data[30] = 1;
+        let error = loop {
+            match decoder.process(
+                &bad_data[decoder.total_in() as usize..],
+                &mut output,
+                LzmaAction::Run,
+            ) {
+                Ok(_) => {}
+                Err(error) => break error,
+            }
+        };
+        assert_eq!(error, Error::Data);
+        assert_ne!(decoder.state.decoder.results[0], 0);
+
+        // A block header with a PowerPC filter. Its start offset must be a multiple of four, but is 1.
+        let mut header = vec![3, 1, 0x05, 4, 1, 0, 0, 0, 0x21, 1, 0, 0];
+        header.extend_from_slice(&crate::crc32(&header).to_le_bytes());
+        let bad_props = [&good[..12], &header, &[0]].concat();
+
+        decoder.reset();
+        let result = decoder.process(&bad_props, &mut output, LzmaAction::Run);
+        assert_eq!(result, Ok((28, 0)));
+        assert_eq!(decoder.state.decoder.numCoders, 2);
+        assert!(!super::can_continue_after_error(&decoder.state));
+        let result = decoder.process(&bad_props[28..], &mut output, LzmaAction::Run);
+        assert_eq!(result, Err(Error::Unsupported));
     }
 }

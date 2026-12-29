@@ -2,95 +2,64 @@
 
 use crate::error::{invalid_option, Error, Result};
 use crate::lzma::StreamEnd;
-use crate::{drain_pending, LzmaAction, LzmaOptions, LzmaProps, RawDecoder, RawEncoder};
+use crate::{LzmaAction, LzmaOptions, LzmaProps, RawDecoder, RawEncoder};
 
 /// Size of the legacy `.lzma` header in bytes.
 pub const LZMA_ALONE_HEADER_SIZE: usize = 1 + 4 + 8;
 
 const UNKNOWN_UNCOMPRESSED_SIZE: u64 = u64::MAX;
 
-/// Buffered `.lzma` encoder built on top of the raw-LZMA encoder.
+/// Streaming `.lzma` encoder built on top of the raw-LZMA encoder.
+///
+/// The header does not store the size of the data, so the stream always ends with an end marker.
+///
+/// The dictionary size in the header is rounded up to 2^n or 2^n + 2^(n-1), because `xz` refuses
+/// files with other sizes.
 pub struct Encoder {
     inner: RawEncoder,
-    pending: Option<Vec<u8>>,
-    output_offset: usize,
-    total_in: u64,
-    total_out: u64,
 }
 
 impl Encoder {
-    /// Creates a new `.lzma` encoder.
-    pub fn new(options: LzmaOptions) -> Self {
-        let options = options.with_end_marker(crate::lzma::EndMarkerMode::Enabled);
-        Self {
-            inner: RawEncoder::new(options),
-            pending: None,
-            output_offset: 0,
-            total_in: 0,
-            total_out: 0,
-        }
-    }
-
-    /// Encodes the next chunk of input.
+    /// Creates a new `.lzma` encoder and allocates its memory.
+    ///
+    /// The end marker option is ignored.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Param`] if input is supplied after encoding is finalized,
-    /// or a lower-level error if encoding failed.
+    /// Returns [`Error::Param`] if the SDK does not accept the options, or [`Error::Mem`] if there is
+    /// not enough memory.
+    pub fn new(options: LzmaOptions) -> Result<Self> {
+        let options = options.with_end_marker(crate::lzma::EndMarkerMode::Enabled);
+        Ok(Self {
+            inner: RawEncoder::with_header(options, encode_header)?,
+        })
+    }
+
+    /// Encodes the next chunk of input. The first bytes written are the header.
     ///
-    /// After a failed encode every call returns the same error, and [`Self::total_in`] does not count
-    /// the input of the failed call.
+    /// The input, the output and the errors work as in [`RawEncoder::process`].
     pub fn process(
         &mut self,
         input: &[u8],
         output: &mut [u8],
         action: LzmaAction,
     ) -> Result<(usize, usize)> {
-        if self.pending.is_none() {
-            let (consumed, _) = self.inner.process(input, &mut [], action)?;
-            self.total_in += consumed as u64;
-
-            if action.is_finish() {
-                let props = self.inner.properties().ok_or(Error::Fail)?;
-                let payload = self.inner.encoded().ok_or(Error::Fail)?;
-                let pending = encode_header(
-                    props,
-                    UNKNOWN_UNCOMPRESSED_SIZE,
-                    payload.compressed.as_slice(),
-                );
-                self.pending = Some(pending);
-            }
-        } else if !input.is_empty() {
-            return Err(Error::Param);
-        }
-
-        let written = match &self.pending {
-            Some(pending) => {
-                let written = drain_pending(pending, &mut self.output_offset, output);
-                self.total_out += written as u64;
-                written
-            }
-            None => 0,
-        };
-
-        Ok((input.len(), written))
+        self.inner.process(input, output, action)
     }
 
-    /// Returns `true` once all buffered output has been drained.
+    /// Returns `true` once all output has been drained.
     pub fn is_finished(&self) -> bool {
-        self.pending
-            .as_ref()
-            .is_some_and(|pending| self.output_offset == pending.len())
+        self.inner.is_finished()
     }
 
     /// Returns the total number of source bytes accepted by the encoder.
     pub fn total_in(&self) -> u64 {
-        self.total_in
+        self.inner.total_in()
     }
 
-    /// Returns the total number of encoded bytes written through [`Self::process`].
+    /// Returns the total number of encoded bytes written through [`Self::process`], with the header.
     pub fn total_out(&self) -> u64 {
-        self.total_out
+        self.inner.total_out()
     }
 }
 
@@ -129,8 +98,12 @@ impl Decoder {
     /// change the decoder.
     ///
     /// After any other error, including a failed allocation of the dictionary, every call returns
-    /// the same error. Create a new decoder to try again. An error found after `output` was filled
-    /// is returned by the next call.
+    /// the same error. Create a new decoder to try again. If a call uses input after the header or
+    /// writes output before it finds the error, it returns `Ok` with the counts, and the next call
+    /// returns the error.
+    ///
+    /// With SDK 9.20 the number of bytes decoded before damaged data depends on the buffer sizes.
+    /// Before SDK 23.01 the input count may leave out the input used just before damaged data.
     pub fn process(
         &mut self,
         input: &[u8],
@@ -217,16 +190,32 @@ fn start_decoding(
     Ok((decoder, consumed, written))
 }
 
-fn encode_header(
-    props: [u8; crate::LZMA_PROPS_SIZE],
-    uncompressed_size: u64,
-    payload: &[u8],
-) -> Vec<u8> {
-    let mut output = Vec::with_capacity(LZMA_ALONE_HEADER_SIZE + payload.len());
-    output.extend_from_slice(&props);
-    output.extend_from_slice(&uncompressed_size.to_le_bytes());
-    output.extend_from_slice(payload);
-    output
+/// Returns the header of a stream of unknown size.
+fn encode_header(props: [u8; crate::LZMA_PROPS_SIZE]) -> [u8; LZMA_ALONE_HEADER_SIZE] {
+    let mut header = [0_u8; LZMA_ALONE_HEADER_SIZE];
+    let (props_part, size_part) = header.split_at_mut(crate::LZMA_PROPS_SIZE);
+    let [lc_lp_pb, dict_size @ ..] = props;
+    props_part[0] = lc_lp_pb;
+    props_part[1..].copy_from_slice(&round_dict_size(u32::from_le_bytes(dict_size)).to_le_bytes());
+    size_part.copy_from_slice(&UNKNOWN_UNCOMPRESSED_SIZE.to_le_bytes());
+    header
+}
+
+/// Rounds `size` up to 2^n or 2^n + 2^(n-1), or to `u32::MAX` if there is no such number.
+fn round_dict_size(size: u32) -> u32 {
+    if size.is_power_of_two() {
+        return size;
+    }
+    let Some(power) = size.checked_next_power_of_two() else {
+        // The largest sum is 2^31 + 2^30.
+        return if size <= 3 << 30 { 3 << 30 } else { u32::MAX };
+    };
+    let sum = power / 4 * 3;
+    if size <= sum {
+        sum
+    } else {
+        power
+    }
 }
 
 struct AloneHeader {
@@ -262,17 +251,18 @@ fn decode_header(header: &[u8; LZMA_ALONE_HEADER_SIZE]) -> Result<AloneHeader> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Decoder, Encoder, LZMA_ALONE_HEADER_SIZE};
-    use crate::lzma::CompressionLevel;
+    use super::{round_dict_size, Decoder, Encoder, LZMA_ALONE_HEADER_SIZE};
+    use crate::encode::testing::{mixed, run_stream};
+    use crate::lzma::{CompressionLevel, EndMarkerMode};
     use crate::test_alloc::without_memory;
-    use crate::{LzmaAction, LzmaOptions};
+    use crate::{LzmaAction, LzmaOptions, RawEncoder};
 
     #[test]
     fn round_trip_lzma_alone_stream() {
         let options = LzmaOptions::default()
             .with_end_marker(crate::lzma::EndMarkerMode::Enabled)
             .with_reduce_size(32);
-        let mut encoder = Encoder::new(options);
+        let mut encoder = Encoder::new(options).unwrap();
         let input = b"legacy container payload";
         let mut encoded = vec![0u8; 512];
 
@@ -308,7 +298,7 @@ mod tests {
         let options = LzmaOptions::builder()
             .level(CompressionLevel::DEFAULT)
             .build();
-        let mut encoder = Encoder::new(options);
+        let mut encoder = Encoder::new(options).unwrap();
         let input = b"drain me slowly";
         let _ = encoder.process(input, &mut [], LzmaAction::Finish).unwrap();
         let mut first = [0u8; 8];
@@ -341,23 +331,104 @@ mod tests {
         ];
         let mut decoder = Decoder::new().unwrap();
         let mut output = vec![0u8; 64];
-        let err = decoder
+        let (consumed, written) = decoder
             .process(&encoded, &mut output, LzmaAction::Finish)
-            .unwrap_err();
-        assert_eq!(err, crate::Error::Data);
+            .unwrap();
+        assert_eq!(&output[..written], b"Hello\nWorld!\n");
+        assert!(!decoder.is_finished());
+
+        let result = decoder.process(&encoded[consumed..], &mut output, LzmaAction::Finish);
+        assert_eq!(result, Err(crate::Error::Data));
     }
 
     #[test]
-    fn failed_encode_is_reported_by_every_later_call() {
-        let mut encoder = Encoder::new(LzmaOptions::default());
-        let mut output = [0u8; 64];
+    fn encoder_writes_the_header_first() {
+        let mut encoder = Encoder::new(LzmaOptions::default()).unwrap();
+        let mut output = [0_u8; 64];
+        let (consumed, written) = encoder
+            .process(b"abc", &mut output, LzmaAction::Run)
+            .unwrap();
+        assert_eq!((consumed, written), (3, LZMA_ALONE_HEADER_SIZE));
+        assert_eq!(output[0], 0x5d);
+        assert_eq!(output[5..13], [0xff; 8]);
 
-        let result = without_memory(|| encoder.process(b"abc", &mut output, LzmaAction::Finish));
-        assert_eq!(result, Err(crate::Error::Mem));
+        let result = encoder.process(&[], &mut [], LzmaAction::Finish);
+        assert_eq!(result, Err(crate::Error::OutputEof));
+        let (_, written) = encoder
+            .process(&[], &mut output, LzmaAction::Finish)
+            .unwrap();
+        assert!(encoder.is_finished());
+        assert_eq!(
+            encoder.total_out(),
+            (LZMA_ALONE_HEADER_SIZE + written) as u64
+        );
+    }
 
-        let result = encoder.process(b"abc", &mut output, LzmaAction::Finish);
-        assert_eq!(result, Err(crate::Error::Mem));
-        assert_eq!(encoder.total_in(), 0);
+    #[test]
+    fn data_after_the_header_always_has_an_end_marker() {
+        let options = LzmaOptions::default().with_dict_size(1 << 16).unwrap();
+        let with_marker = options.clone().with_end_marker(EndMarkerMode::Enabled);
+        for data in [Vec::new(), mixed(200_000)] {
+            let mut raw_encoder = RawEncoder::new(with_marker.clone()).unwrap();
+            let expected = run_stream(&data, 5000, 5000, |input, output, action| {
+                let result = raw_encoder.process(input, output, action);
+                (result, raw_encoder.is_finished())
+            });
+
+            for end_marker in [EndMarkerMode::Disabled, EndMarkerMode::Enabled] {
+                let options = options.clone().with_end_marker(end_marker);
+                let mut encoder = Encoder::new(options).unwrap();
+                let encoded = run_stream(&data, 5000, 5000, |input, output, action| {
+                    let result = encoder.process(input, output, action);
+                    (result, encoder.is_finished())
+                });
+                assert!(
+                    encoded[LZMA_ALONE_HEADER_SIZE..] == expected,
+                    "{} bytes, {end_marker:?}",
+                    data.len()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn dictionary_size_is_rounded_as_xz_expects() {
+        const MIB: u32 = 1 << 20;
+        for (size, expected) in [
+            (1 << 12, 1 << 12),
+            ((1 << 12) + 1, 3 << 11),
+            (3 << 11, 3 << 11),
+            ((3 << 11) + 1, 1 << 13),
+            (5 * MIB, 6 * MIB),
+            (7 * MIB, 8 * MIB),
+            ((1 << 31) + 1, 3 << 30),
+            (3 << 30, 3 << 30),
+            ((3 << 30) + 1, u32::MAX),
+        ] {
+            assert_eq!(round_dict_size(size), expected, "{size}");
+        }
+
+        let options = LzmaOptions::default().with_dict_size(5 * MIB).unwrap();
+        let mut encoder = Encoder::new(options).unwrap();
+        let mut encoded = [0_u8; 64];
+        let (_, written) = encoder
+            .process(b"abc", &mut encoded, LzmaAction::Finish)
+            .unwrap();
+        assert!(encoder.is_finished());
+        assert_eq!(encoded[..5], [0x5d, 0, 0, 0x60, 0]);
+
+        let mut decoder = Decoder::new().unwrap();
+        let mut output = [0_u8; 8];
+        let (_, restored) = decoder
+            .process(&encoded[..written], &mut output, LzmaAction::Finish)
+            .unwrap();
+        assert_eq!(&output[..restored], b"abc");
+    }
+
+    #[test]
+    fn failed_allocation_is_reported_by_the_encoder_constructor() {
+        let result = without_memory(|| Encoder::new(LzmaOptions::default()));
+        assert_eq!(result.err(), Some(crate::Error::Mem));
     }
 
     #[test]

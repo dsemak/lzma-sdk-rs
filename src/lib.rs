@@ -19,7 +19,7 @@
 //! use lzma_sdk::{LzmaAction, Stream, XzOptions};
 //!
 //! let stream = Stream::new();
-//! let mut encoder = stream.encoder(XzOptions::default());
+//! let mut encoder = stream.encoder(XzOptions::default())?;
 //! let input = b"hello from lzma-sdk";
 //! let mut compressed = Vec::new();
 //! let mut encoded_chunk = [0_u8; 64];
@@ -60,19 +60,23 @@
 //! # Notes
 //!
 //! - Raw `LZMA` unknown-size decoding is reliable only for streams with an end marker.
-//! - The high-level encoders currently buffer input until [`LzmaAction::Finish`],
-//!   because the safe wrapper still builds on one-shot SDK encode primitives.
-//! - [`LzmaAction::Finish`] tells a decoder that no more input follows. The output buffer may be of
-//!   any size: keep calling `process()` until `is_finished()` returns `true`. A truncated stream
-//!   ends with [`Error::InputEof`].
+//! - All encoders write output while input arrives, and their memory use does not depend on the size
+//!   of the input. See [`Encoder`] for the two exceptions of the `XZ` encoder.
+//! - `process()` may use only a part of the input. Repeat the call with the rest.
+//! - [`LzmaAction::Finish`] tells an encoder or a decoder that no more input follows. The output
+//!   buffer may be of any size: keep calling `process()` until `is_finished()` returns `true`. A
+//!   truncated stream ends with [`Error::InputEof`]. For a damaged stream `process()` first returns
+//!   what it has decoded and then the error.
 //! - [`Archive`] needs `sdk-16-04` or newer.
-//! - The vendored SDK is currently built in single-thread mode.
+//! - The vendored SDK is currently built in single-thread mode. Thread options do not change the
+//!   output.
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod alone;
 pub mod archive;
 pub mod checksum;
 mod decode;
+mod encode;
 pub mod error;
 pub mod filter;
 pub mod lzma;
@@ -150,24 +154,6 @@ pub fn crc32(data: &[u8]) -> u32 {
     initialize_xz_crc_tables();
     // SAFETY: The CRC tables are initialized above, and `data` is valid for `data.len()` bytes.
     unsafe { lzma_sdk_c_sys::CrcCalc(data.as_ptr().cast(), data.len()) }
-}
-
-/// Suggests an initial output buffer size for a given input length.
-///
-/// Follows LZMA/XZ output growth heuristics: 33% extra plus a safety pad.
-pub(crate) fn initial_output_capacity(input_len: usize) -> usize {
-    input_len
-        .saturating_add(input_len / 3)
-        .saturating_add(1024)
-        .max(1024)
-}
-
-/// Doubles the provided capacity as a safe way to grow a buffer,
-/// returning an error if the operation would overflow.
-///
-/// Returns [`Error::SizeOverflow`] on overflow.
-pub(crate) fn grow_capacity(capacity: usize) -> Result<usize> {
-    capacity.checked_mul(2).ok_or(Error::SizeOverflow)
 }
 
 /// Returns the version string for the upstream SDK snapshot

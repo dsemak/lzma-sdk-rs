@@ -32,19 +32,19 @@ fn encode(
 #[test]
 fn refused_input_does_not_change_the_encoded_stream() {
     let [raw, raw_refused] = [false, true].map(|refused_input| {
-        let mut encoder = RawEncoder::new(LzmaOptions::default());
+        let mut encoder = RawEncoder::new(LzmaOptions::default()).unwrap();
         encode(|i, o, action| encoder.process(i, o, action), refused_input)
     });
     let [lzma2, lzma2_refused] = [false, true].map(|refused_input| {
-        let mut encoder = Lzma2Encoder::new(Lzma2Options::default());
+        let mut encoder = Lzma2Encoder::new(Lzma2Options::default()).unwrap();
         encode(|i, o, action| encoder.process(i, o, action), refused_input)
     });
     let [xz, xz_refused] = [false, true].map(|refused_input| {
-        let mut encoder = Encoder::new(XzOptions::default());
+        let mut encoder = Encoder::new(XzOptions::default()).unwrap();
         encode(|i, o, action| encoder.process(i, o, action), refused_input)
     });
     let [alone, alone_refused] = [false, true].map(|refused_input| {
-        let mut encoder = AloneEncoder::new(LzmaOptions::default());
+        let mut encoder = AloneEncoder::new(LzmaOptions::default()).unwrap();
         encode(|i, o, action| encoder.process(i, o, action), refused_input)
     });
 
@@ -61,7 +61,7 @@ fn refused_input_does_not_change_the_encoded_stream() {
 
 #[test]
 fn alone_decoder_keeps_the_error_of_a_bad_stream() {
-    let mut encoder = AloneEncoder::new(LzmaOptions::default());
+    let mut encoder = AloneEncoder::new(LzmaOptions::default()).unwrap();
     let good = encode(|i, o, action| encoder.process(i, o, action), false);
 
     // The largest valid properties byte is (4 * 5 + 4) * 9 + 8 = 224, and the first byte after the
@@ -76,19 +76,18 @@ fn alone_decoder_keeps_the_error_of_a_bad_stream() {
             let mut output = [0_u8; 64];
             let mut total_in = 0;
 
-            let error = bad
-                .chunks(chunk_len)
-                .find_map(
-                    |chunk| match decoder.process(chunk, &mut output, LzmaAction::Run) {
-                        Ok((consumed, written)) => {
-                            assert_eq!((consumed, written), (chunk.len(), 0), "{context}");
-                            total_in += consumed as u64;
-                            None
-                        }
-                        Err(error) => Some(error),
-                    },
-                )
-                .unwrap_or_else(|| panic!("{context}: no error"));
+            let error = loop {
+                let end = bad.len().min(total_in + chunk_len);
+                match decoder.process(&bad[total_in..end], &mut output, LzmaAction::Run) {
+                    Ok((consumed, written)) => {
+                        assert_ne!(consumed, 0, "{context}: no progress and no error");
+                        assert_eq!(written, 0, "{context}");
+                        total_in += consumed;
+                    }
+                    Err(error) => break error,
+                }
+            };
+            let total_in = total_in as u64;
             assert_eq!(decoder.total_in(), total_in, "{context}");
 
             for action in [LzmaAction::Run, LzmaAction::Finish] {

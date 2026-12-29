@@ -27,19 +27,19 @@ type OutStreamApiPtr = lzma_sdk_c_sys::ISeqOutStreamPtr;
 
 /// Callback pointer types for different SDK versions (input).
 #[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04"))]
-type InStreamCallbackPtr = *mut c_void;
+pub(super) type InStreamCallbackPtr = *mut c_void;
 #[cfg(feature = "sdk-19-00")]
-type InStreamCallbackPtr = *const ISeqInStream;
+pub(super) type InStreamCallbackPtr = *const ISeqInStream;
 #[cfg(any(feature = "sdk-23-01", feature = "sdk-26-00"))]
-type InStreamCallbackPtr = lzma_sdk_c_sys::ISeqInStreamPtr;
+pub(super) type InStreamCallbackPtr = lzma_sdk_c_sys::ISeqInStreamPtr;
 
 /// Callback pointer types for different SDK versions (output).
 #[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04"))]
-type OutStreamCallbackPtr = *mut c_void;
+pub(super) type OutStreamCallbackPtr = *mut c_void;
 #[cfg(feature = "sdk-19-00")]
-type OutStreamCallbackPtr = *const ISeqOutStream;
+pub(super) type OutStreamCallbackPtr = *const ISeqOutStream;
 #[cfg(any(feature = "sdk-23-01", feature = "sdk-26-00"))]
-type OutStreamCallbackPtr = lzma_sdk_c_sys::ISeqOutStreamPtr;
+pub(super) type OutStreamCallbackPtr = lzma_sdk_c_sys::ISeqOutStreamPtr;
 
 /// FFI-safe struct adapter to present an immutable `[u8]` slice as a C-style LZMA
 /// ISeqInStream input source.
@@ -55,6 +55,11 @@ pub(crate) struct SliceInStream {
     pos: usize,
 }
 
+// Newer SDK versions need it only in tests.
+#[cfg_attr(
+    not(any(test, feature = "sdk-9-20", feature = "sdk-16-04")),
+    allow(dead_code)
+)]
 impl SliceInStream {
     /// Construct a new FFI stream adapter for a byte slice.
     ///

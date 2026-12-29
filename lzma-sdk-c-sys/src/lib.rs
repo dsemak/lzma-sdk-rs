@@ -14,6 +14,110 @@ type AllocCallbackPtr = *mut c_void;
 #[cfg(any(feature = "sdk-19-00", feature = "sdk-23-01", feature = "sdk-26-00"))]
 type AllocCallbackPtr = *const ISzAlloc;
 
+// The SDK defines these functions in `LzmaEnc.c`, but has no header for them. `Lzma2Enc.c` declares
+// them itself.
+unsafe extern "C" {
+    /// Starts an LZMA2 block that reads its input from `inStream`.
+    ///
+    /// The encoder keeps at least `keepWindowSize` bytes before the current position, so that a chunk
+    /// up to this size can be stored without compression.
+    ///
+    /// # Safety
+    ///
+    /// `p` must be a live encoder with its properties set. `inStream` must stay valid until the next
+    /// call that starts a stream, or until the encoder is destroyed. Both allocators must be the ones
+    /// used for every other call on `p`.
+    pub fn LzmaEnc_PrepareForLzma2(
+        p: CLzmaEncHandle,
+        inStream: *mut ISeqInStream,
+        keepWindowSize: u32,
+        alloc: *mut ISzAlloc,
+        allocBig: *mut ISzAlloc,
+    ) -> SRes;
+
+    /// Codes one LZMA2 chunk without its header to `dest`.
+    ///
+    /// `destLen` is the size of `dest`, and the call sets it to the number of bytes written. If `dest`
+    /// is too small, the call returns `SZ_ERROR_OUTPUT_EOF` and the input counts as coded.
+    ///
+    /// The call codes at most `*unpackSize` bytes and sets it to the number of bytes coded. The limit
+    /// holds only if it is at least `kNumOpts + 300`: 4396 is enough for all SDK versions.
+    /// `desiredPackSize` is the output size at which the chunk should end. It must not be 0, which
+    /// turns both limits off in some versions.
+    ///
+    /// If `reInit` is not 0, the call first resets the coding state and the probabilities, as the
+    /// first compressed chunk of a block needs. The dictionary stays.
+    ///
+    /// # Safety
+    ///
+    /// `LzmaEnc_PrepareForLzma2` must have succeeded on `p`. `dest` must be valid for `*destLen`
+    /// bytes, and `destLen` and `unpackSize` must be valid for reads and writes.
+    pub fn LzmaEnc_CodeOneMemBlock(
+        p: CLzmaEncHandle,
+        reInit: ::core::ffi::c_int,
+        dest: *mut u8,
+        destLen: *mut usize,
+        desiredPackSize: u32,
+        unpackSize: *mut u32,
+    ) -> SRes;
+
+    /// Returns a pointer to the first byte that is not coded yet. The bytes coded before are in front
+    /// of it, up to the window size. The pointer is valid until the next call that codes data.
+    ///
+    /// # Safety
+    ///
+    /// `LzmaEnc_CodeOneMemBlock` must have been called on `p`.
+    pub fn LzmaEnc_GetCurBuf(p: CLzmaEncHandle) -> *const u8;
+
+    /// Saves the coding state, so that a chunk can be dropped with [`LzmaEnc_RestoreState`].
+    ///
+    /// # Safety
+    ///
+    /// `LzmaEnc_PrepareForLzma2` must have succeeded on `p`.
+    pub fn LzmaEnc_SaveState(p: CLzmaEncHandle);
+
+    /// Restores the coding state saved by [`LzmaEnc_SaveState`]. The input position does not change.
+    ///
+    /// # Safety
+    ///
+    /// `LzmaEnc_SaveState` must have been called on `p` after `LzmaEnc_PrepareForLzma2`.
+    pub fn LzmaEnc_RestoreState(p: CLzmaEncHandle);
+}
+
+// `build.rs` adds these functions to the SDK.
+unsafe extern "C" {
+    /// Starts an LZMA stream that is coded with [`LzmaEncStep_Code`].
+    ///
+    /// # Safety
+    ///
+    /// `p` must be a live encoder with its properties set. `outStream` and `inStream` must stay valid
+    /// until the next call that starts a stream, or until the encoder is destroyed. Both allocators
+    /// must be the ones used for every other call on `p`.
+    pub fn LzmaEncStep_Prepare(
+        p: CLzmaEncHandle,
+        outStream: *mut ISeqOutStream,
+        inStream: *mut ISeqInStream,
+        alloc: *mut ISzAlloc,
+        allocBig: *mut ISzAlloc,
+    ) -> SRes;
+
+    /// Codes the next part of an LZMA stream: about 128 KiB of input, or 32 KiB with SDK 9.20.
+    ///
+    /// Sets `finished` to 1 when the stream has ended, and `processed` to the number of input bytes
+    /// coded since the start of the stream. Calling it until the end gives the same bytes as
+    /// `LzmaEnc_Encode`.
+    ///
+    /// # Safety
+    ///
+    /// `LzmaEncStep_Prepare` must have succeeded on `p`. `finished` and `processed` must be valid for
+    /// writes.
+    pub fn LzmaEncStep_Code(
+        p: CLzmaEncHandle,
+        finished: *mut ::core::ffi::c_int,
+        processed: *mut u64,
+    ) -> SRes;
+}
+
 unsafe extern "C" {
     fn malloc(size: usize) -> *mut c_void;
     fn free(ptr: *mut c_void);

@@ -244,6 +244,68 @@ fn bad_files_fail() {
     }
 }
 
+/// SDK 9.20 returns less of a damaged block, and so does 16.04 if the block has a filter.
+#[test]
+#[cfg(not(feature = "sdk-9-20"))]
+fn damaged_files_give_the_same_output_as_xz_utils() {
+    // The damaged byte, the error, and the size and SHA-256 of the output of `xz -dc` from XZ Utils 5.8.5.
+    let mut cases = vec![(
+        "good-1-lzma2-1.xz",
+        212,
+        Error::Data,
+        227,
+        "87c425c7e6cea375425c05079f262f9d678d4428b5c2786d7b9295c58a8f28d6",
+    )];
+    if cfg!(not(feature = "sdk-16-04")) {
+        cases.extend([
+            (
+                "good-1-delta-lzma2.tiff.xz",
+                25_658,
+                Error::Data,
+                357_160,
+                "80055cd3d6e8db267c8bf6d2e643a5b2a257cd64ddbca2a8daaf0cc8b5ca8cb3",
+            ),
+            (
+                "good-1-3delta-lzma2.xz",
+                264,
+                // The data is stored without compression, so only the check is wrong.
+                Error::Crc,
+                457,
+                "3df98f567370157b4520e26dc3d6d8723263298350f826a8dfe5a4bf9e322bda",
+            ),
+        ]);
+    }
+
+    for (name, position, expected, expected_len, expected_sha256) in cases {
+        let mut input = read_file(name);
+        input[position] ^= 0x10;
+
+        for (input_len, output_len) in [(input.len(), OUTPUT_LEN), (input.len(), 100), (1, 1)] {
+            let context = format!("{name}: input by {input_len}, output by {output_len}");
+            let mut decoder = Decoder::new().unwrap();
+            let mut buffer = vec![0_u8; output_len];
+            let mut output = Vec::new();
+            let mut offset = 0;
+
+            let error = loop {
+                let end = input.len().min(offset + input_len);
+                match decoder.process(&input[offset..end], &mut buffer, LzmaAction::Run) {
+                    Ok((consumed, written)) => {
+                        assert!(consumed != 0 || written != 0, "{context}: no error");
+                        offset += consumed;
+                        output.extend_from_slice(&buffer[..written]);
+                    }
+                    Err(error) => break error,
+                }
+            };
+
+            assert_eq!(error, expected, "{context}");
+            assert_eq!(output.len(), expected_len, "{context}");
+            assert_eq!(sha256_hex(&output), expected_sha256, "{context}");
+        }
+    }
+}
+
 #[test]
 fn output_size_does_not_change_the_error() {
     let mut names = file_names("bad-");

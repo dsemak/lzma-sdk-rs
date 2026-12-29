@@ -10,8 +10,10 @@ mod options;
 pub use options::Options as Lzma2Options;
 pub use options::OptionsBuilder as Lzma2OptionsBuilder;
 
+pub use encoder::compress;
 pub use encoder::CompressedData as Lzma2CompressedData;
 pub use encoder::Encoder as Lzma2Encoder;
+pub(crate) use encoder::Lzma2ChunkCoder;
 
 pub use decoder::Decoder as Lzma2Decoder;
 

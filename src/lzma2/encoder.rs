@@ -1,15 +1,14 @@
-//! Incremental, buffered wrapper for raw `LZMA2` encoding.
-//!
-//! This module exposes a safe, ergonomic interface to the low-level LZMA2 encoding routines.
+//! Streaming `LZMA2` encoder and one-shot compression.
 
 use std::ptr;
+use std::slice;
 
+use crate::encode::{Chunk, ChunkCoder, ChunkEncoder, LzmaEnc, LOOKAHEAD};
 use crate::error::{map_status, Error, Result};
-use crate::lzma;
 #[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04"))]
 use crate::stream::SliceInStream;
 use crate::stream::VecOutStream;
-use crate::{alloc, drain_pending, Lzma2Options, Lzma2Property};
+use crate::{alloc, Lzma2Options, Lzma2Property, LzmaAction};
 
 /// Slack added to the input length to allocate the output buffer.
 const ENCODE_OUTPUT_CAPACITY_SLACK: usize = 1024;
@@ -31,17 +30,12 @@ struct EncoderHandle {
 }
 
 impl EncoderHandle {
-    /// Creates a new `LZMA2` encoder handle.
-    ///
-    /// # Returns
-    ///
-    /// A [`Result`] containing the [`EncoderHandle`] or an [`Error`](crate::error::Error)
-    /// if the encoder handle failed to create.
+    /// Creates a new `LZMA2` encoder handle with the given options.
     ///
     /// # Errors
     ///
-    /// Returns an error if the encoder handle failed to create.
-    fn new() -> Result<Self> {
+    /// Returns an error if there is not enough memory or the SDK does not accept the options.
+    fn new(props: &lzma_sdk_c_sys::CLzma2EncProps) -> Result<Self> {
         // SAFETY: The allocator pointers come from the SDK and remain valid for the process lifetime.
         let handle = unsafe { lzma_sdk_c_sys::Lzma2Enc_Create(alloc(), alloc()) };
 
@@ -49,7 +43,20 @@ impl EncoderHandle {
             return Err(Error::Mem);
         }
 
-        Ok(Self { handle })
+        let encoder = Self { handle };
+        // SAFETY: `handle` is a live SDK encoder and `props` points to a valid props struct.
+        let code = unsafe { lzma_sdk_c_sys::Lzma2Enc_SetProps(handle, props) };
+        if code != lzma_sdk_c_sys::SZ_OK as i32 {
+            return Err(map_status(code));
+        }
+
+        Ok(encoder)
+    }
+
+    /// Returns the property byte for the options of the encoder.
+    fn property(&self) -> Lzma2Property {
+        // SAFETY: `self.handle` is a live SDK encoder that has its properties.
+        Lzma2Property::new(unsafe { lzma_sdk_c_sys::Lzma2Enc_WriteProperties(self.handle) })
     }
 }
 
@@ -62,137 +69,332 @@ impl Drop for EncoderHandle {
     }
 }
 
-/// Streaming-style `LZMA2` encoder backed by the existing one-shot safe wrapper.
-#[derive(Debug, Clone)]
+/// Largest number of input bytes in a chunk.
+const MAX_CHUNK_SIZE: usize = 1 << 21;
+
+/// Largest number of bytes in a chunk without compression.
+const MAX_COPY_SIZE: usize = 1 << 16;
+
+/// Largest number of encoded bytes in a chunk.
+const MAX_PACKED_SIZE: usize = 1 << 16;
+
+/// Size of the buffer that `Lzma2Enc.c` uses for a chunk with its header.
+const CHUNK_BUFFER_SIZE: usize = MAX_PACKED_SIZE + 16;
+
+/// Largest number of input bytes that one chunk may read.
+///
+/// `LzmaEnc_CodeOneBlock` ends a chunk `kNumOpts + 300` bytes before the limit. That is more than the
+/// `kNumOpts + 273` bytes that the optimizer may go on after this check, so the match finder never
+/// moves past the limit. In the fast mode the match finder can stay ahead of the encoder, and then
+/// the check that `build.rs` adds ends the chunk before a match could cross the limit.
+const MAX_CHUNK_INPUT: usize = MAX_CHUNK_SIZE + LOOKAHEAD;
+
+/// Codes `LZMA2` chunks like `Lzma2EncInt_EncodeSubblock` and `Lzma2Enc_EncodeMt1` in `Lzma2Enc.c`.
+pub(crate) struct Lzma2ChunkCoder {
+    /// First byte of the LZMA properties, which holds `lc`, `lp` and `pb`.
+    lzma_props: u8,
+    /// Size of a block, or `u64::MAX` if the stream is one block.
+    block_size: u64,
+    /// Number of bytes left in the current block.
+    block_left: u64,
+    /// Whether the SDK has started the current block.
+    is_block_started: bool,
+    /// Whether the current block has no chunk yet.
+    is_first_chunk: bool,
+    /// Whether the next compressed chunk must reset the state and set the properties.
+    needs_reset: bool,
+    /// Output of the SDK for one chunk.
+    packed: Vec<u8>,
+}
+
+impl Lzma2ChunkCoder {
+    /// Creates a coder with its SDK encoder, and returns the property byte that a decoder needs.
+    pub(crate) fn create(
+        mut props: lzma_sdk_c_sys::CLzma2EncProps,
+    ) -> Result<(LzmaEnc, Self, Lzma2Property)> {
+        let property = EncoderHandle::new(&props)?.property();
+
+        // SAFETY: `props` is a valid props struct.
+        unsafe { lzma_sdk_c_sys::Lzma2EncProps_Normalize(&mut props) };
+        // SDK 9.20 and 16.04 split the stream into blocks only with several threads.
+        #[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04"))]
+        let block_size = u64::MAX;
+        // Without threads the SDK turns the automatic size into one block, which is `u64::MAX`.
+        #[cfg(not(any(feature = "sdk-9-20", feature = "sdk-16-04")))]
+        let block_size = props.blockSize;
+
+        let mut enc = LzmaEnc::new(&props.lzmaProps)?;
+        let coder = Self::new(&mut enc, block_size)?;
+        Ok((enc, coder, property))
+    }
+
+    /// Makes the next chunk start a new stream. The input queue must be empty.
+    pub(crate) fn restart(&mut self) {
+        self.block_left = self.block_size;
+        self.is_block_started = false;
+    }
+
+    fn new(enc: &mut LzmaEnc, block_size: u64) -> Result<Self> {
+        let mut packed = Vec::new();
+        packed
+            .try_reserve_exact(CHUNK_BUFFER_SIZE)
+            .map_err(|_| Error::Mem)?;
+        packed.resize(CHUNK_BUFFER_SIZE, 0);
+
+        let mut coder = Self {
+            lzma_props: enc.properties()?[0],
+            block_size,
+            block_left: block_size,
+            is_block_started: false,
+            is_first_chunk: true,
+            needs_reset: true,
+            packed,
+        };
+        coder.start_block(enc)?;
+        Ok(coder)
+    }
+
+    fn start_block(&mut self, enc: &mut LzmaEnc) -> Result<()> {
+        enc.input().set_limit(self.block_size);
+
+        // The size changes the hash size of the match finder. `Lzma2Enc.c` sets it for blocks even if
+        // the size of the stream is not known, and casts it to `size_t`.
+        #[cfg(not(any(feature = "sdk-9-20", feature = "sdk-16-04")))]
+        if self.block_size != u64::MAX {
+            // SAFETY: The encoder is live.
+            unsafe {
+                lzma_sdk_c_sys::LzmaEnc_SetDataSize(enc.handle(), self.block_size as usize as u64);
+            }
+        }
+
+        // SAFETY: The encoder has its properties, and its input stream lives as long as it does.
+        enc.check(unsafe {
+            lzma_sdk_c_sys::LzmaEnc_PrepareForLzma2(
+                enc.handle(),
+                enc.in_stream(),
+                MAX_CHUNK_SIZE as u32,
+                alloc(),
+                alloc(),
+            )
+        })?;
+
+        self.block_left = self.block_size;
+        self.is_block_started = true;
+        self.is_first_chunk = true;
+        self.needs_reset = true;
+        Ok(())
+    }
+
+    /// Writes the last `size` bytes of input that the SDK has coded as chunks without compression.
+    fn write_copy_chunks(&mut self, enc: &mut LzmaEnc, size: usize) -> Result<()> {
+        // SAFETY: The SDK has just coded `size` bytes. It keeps at least `MAX_CHUNK_SIZE` bytes before
+        // the current position, and `size` is not larger. No SDK call that moves them runs while
+        // `data` is used.
+        let data = unsafe {
+            let end = lzma_sdk_c_sys::LzmaEnc_GetCurBuf(enc.handle());
+            slice::from_raw_parts(end.sub(size), size)
+        };
+
+        for part in data.chunks(MAX_COPY_SIZE) {
+            let control = if self.is_first_chunk { 1 } else { 2 };
+            let [high, low] = ((part.len() - 1) as u16).to_be_bytes();
+            enc.output().push(&[control, high, low])?;
+            enc.output().push(part)?;
+            self.is_first_chunk = false;
+        }
+
+        // SAFETY: The state was saved before the chunk was coded.
+        unsafe { lzma_sdk_c_sys::LzmaEnc_RestoreState(enc.handle()) };
+        Ok(())
+    }
+
+    /// Writes a compressed chunk with `size` bytes of input and `packed_size` bytes in `packed`.
+    fn write_lzma_chunk(
+        &mut self,
+        enc: &mut LzmaEnc,
+        size: usize,
+        packed_size: usize,
+    ) -> Result<()> {
+        let mode = match (self.is_first_chunk, self.needs_reset) {
+            (true, _) => 3,
+            (false, true) => 2,
+            (false, false) => 0,
+        };
+        let [_, size_high, size_middle, size_low] = ((size - 1) as u32).to_be_bytes();
+        let [packed_high, packed_low] = ((packed_size - 1) as u16).to_be_bytes();
+        enc.output().push(&[
+            0x80 | (mode << 5) | size_high,
+            size_middle,
+            size_low,
+            packed_high,
+            packed_low,
+        ])?;
+        if self.needs_reset {
+            enc.output().push(&[self.lzma_props])?;
+        }
+        enc.output().push(&self.packed[..packed_size])?;
+
+        self.is_first_chunk = false;
+        self.needs_reset = false;
+        Ok(())
+    }
+}
+
+impl ChunkCoder for Lzma2ChunkCoder {
+    const MAX_INPUT: usize = MAX_CHUNK_INPUT;
+
+    fn needed_input(&self) -> usize {
+        usize::try_from(self.block_left)
+            .unwrap_or(usize::MAX)
+            .min(Self::MAX_INPUT)
+    }
+
+    fn code(&mut self, enc: &mut LzmaEnc, available: usize) -> Result<Chunk> {
+        if available == 0 {
+            enc.output().push(&[0])?;
+            return Ok(Chunk {
+                coded: 0,
+                is_last: true,
+            });
+        }
+
+        if !self.is_block_started {
+            self.start_block(enc)?;
+        }
+
+        // The SDK leaves room for the header, so the size of the buffer decides when a chunk is too
+        // large.
+        let header_size = if self.needs_reset { 6 } else { 5 };
+        let mut packed_size = CHUNK_BUFFER_SIZE - header_size;
+        let mut size = MAX_CHUNK_SIZE as u32;
+        // SAFETY: The block was started. `packed` has room for `packed_size` bytes, and both sizes are
+        // live.
+        let code = unsafe {
+            lzma_sdk_c_sys::LzmaEnc_SaveState(enc.handle());
+            lzma_sdk_c_sys::LzmaEnc_CodeOneMemBlock(
+                enc.handle(),
+                self.needs_reset.into(),
+                self.packed.as_mut_ptr(),
+                &mut packed_size,
+                MAX_PACKED_SIZE as u32,
+                &mut size,
+            )
+        };
+        let is_overflow = code == lzma_sdk_c_sys::SZ_ERROR_OUTPUT_EOF as i32;
+        if !is_overflow {
+            enc.check(code)?;
+        }
+
+        let size = size as usize;
+        if size == 0 || size > MAX_CHUNK_SIZE {
+            return Err(Error::Fail);
+        }
+        if is_overflow || packed_size + 2 >= size || packed_size > MAX_PACKED_SIZE {
+            self.write_copy_chunks(enc, size)?;
+        } else {
+            self.write_lzma_chunk(enc, size, packed_size)?;
+        }
+
+        if self.block_size != u64::MAX {
+            self.block_left = self
+                .block_left
+                .checked_sub(size as u64)
+                .ok_or(Error::Fail)?;
+            if self.block_left == 0 {
+                self.block_left = self.block_size;
+                self.is_block_started = false;
+            }
+        }
+        Ok(Chunk {
+            coded: size,
+            is_last: false,
+        })
+    }
+}
+
+/// Streaming `LZMA2` encoder.
+///
+/// It writes output while input arrives. Its memory use depends on the options, mostly on the
+/// dictionary size, but not on the size of the input.
 pub struct Encoder {
-    options: Lzma2Options,
-    buffered_input: Vec<u8>,
-    encoded: Option<CompressedData>,
-    /// Error of the failed encode.
-    error: Option<Error>,
-    output_offset: usize,
-    total_in: u64,
-    total_out: u64,
+    inner: ChunkEncoder<Lzma2ChunkCoder>,
+    property: Lzma2Property,
 }
 
 impl Encoder {
-    /// Creates a buffered `LZMA2` encoder.
+    /// Creates an `LZMA2` encoder and allocates its memory.
     ///
     /// # Arguments
     ///
-    /// * `options` - The options to use for the encoder.
+    /// * `options` - The options to use for the encoder. Thread options do not change the output,
+    ///   because the SDK is built in single-thread mode.
     ///
-    /// # Returns
+    /// # Errors
     ///
-    /// A new [`Encoder`] instance.
-    pub fn new(options: Lzma2Options) -> Self {
-        Self {
-            options,
-            buffered_input: Vec::new(),
-            encoded: None,
-            error: None,
-            output_offset: 0,
-            total_in: 0,
-            total_out: 0,
-        }
+    /// Returns [`Error::Param`] if the SDK does not accept the options, for example if `lc` and `lp`
+    /// together are more than 4, or [`Error::Mem`] if there is not enough memory.
+    pub fn new(options: Lzma2Options) -> Result<Self> {
+        let (enc, coder, property) = Lzma2ChunkCoder::create(options.to_raw_props())?;
+        Ok(Self {
+            inner: ChunkEncoder::new(enc, coder),
+            property,
+        })
     }
 
     /// Processes the next chunk of input and writes encoded bytes into `output`.
     ///
-    /// The stream is only encoded when [`LzmaAction::Finish`](crate::LzmaAction::Finish) is passed. On that call,
-    /// the buffered input is compressed, and all further calls drain the resulting
-    /// encoded data into `output`. Any attempt to add more input after encoding
-    /// has begun will result in an error.
+    /// The encoder collects input until it has enough for the next chunk, so a call may write nothing.
+    /// A call may also use only a part of the input, or none of it if `output` is full: repeat the
+    /// call with the rest. The encoded bytes do not depend on how the input is split.
     ///
-    /// This function is designed for chunked input and output: call repeatedly with
-    /// input parts and [`LzmaAction::Run`](crate::LzmaAction::Run),
-    /// then with [`LzmaAction::Finish`](crate::LzmaAction::Finish) when done.
-    /// Continue calling until all output bytes have been emitted.
-    ///
-    /// # Arguments
-    ///
-    /// * `input` - The next input buffer chunk.
-    /// * `output` - Output buffer to receive encoded bytes.
-    /// * `action` - Whether to continue or finalize encoding.
+    /// [`LzmaAction::Finish`](crate::LzmaAction::Finish) only says that no input follows after
+    /// `input`. The output may be of any size: repeat the call with the input that is left until
+    /// [`Self::is_finished`] returns `true`. After that a call without input returns `Ok((0, 0))`.
     ///
     /// # Returns
     ///
-    /// Returns a [`Result`] of the number of input bytes consumed and output bytes written, or
-    /// an [`Error`](crate::error::Error) if encoding fails.
+    /// Returns [`Ok((input_consumed, output_written))`] with the number of input bytes consumed and
+    /// output bytes written in this step.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Param`](crate::Error::Param) if input is supplied after encoding is finalized,
-    /// or a lower-level error if encoding failed.
+    /// Returns [`Error::Param`](crate::Error::Param) if input is supplied after
+    /// [`LzmaAction::Finish`](crate::LzmaAction::Finish) has taken all input, and
+    /// [`Error::OutputEof`](crate::Error::OutputEof) if a call with
+    /// [`LzmaAction::Finish`](crate::LzmaAction::Finish) can neither consume input nor write output,
+    /// because `output` is empty and there is more to write. These two errors do not change the
+    /// encoder.
     ///
-    /// After a failed encode every call returns the same error, and [`Self::total_in`] does not count
-    /// the input of the failed call.
+    /// After any other error, such as a failed allocation, every call returns the same error. If a
+    /// call uses input or writes output before it finds the error, it returns `Ok` with the counts,
+    /// and the next call returns the error.
     pub fn process(
         &mut self,
         input: &[u8],
         output: &mut [u8],
-        action: lzma::Action,
+        action: LzmaAction,
     ) -> Result<(usize, usize)> {
-        if let Some(error) = &self.error {
-            return Err(error.clone());
-        }
-
-        if self.encoded.is_some() && !input.is_empty() {
-            return Err(Error::Param);
-        }
-
-        self.buffered_input.extend_from_slice(input);
-
-        if action.is_finish() && self.encoded.is_none() {
-            match compress(&self.buffered_input, &self.options) {
-                Ok(encoded) => self.encoded = Some(encoded),
-                Err(error) => {
-                    self.buffered_input = Vec::new();
-                    self.error = Some(error.clone());
-                    return Err(error);
-                }
-            }
-        }
-
-        self.total_in += input.len() as u64;
-
-        let bytes_written = match &self.encoded {
-            Some(encoded) => {
-                let written = drain_pending(&encoded.compressed, &mut self.output_offset, output);
-                self.total_out += written as u64;
-                written
-            }
-            None => 0,
-        };
-
-        Ok((input.len(), bytes_written))
+        self.inner.process(input, output, action)
     }
 
     /// Returns `true` once the encoded stream has been fully drained.
     pub fn is_finished(&self) -> bool {
-        self.encoded
-            .as_ref()
-            .is_some_and(|encoded| self.output_offset == encoded.compressed.len())
+        self.inner.is_finished()
     }
 
     /// Returns the total number of source bytes accepted by the encoder.
     pub fn total_in(&self) -> u64 {
-        self.total_in
+        self.inner.total_in()
     }
 
     /// Returns the total number of encoded bytes written through [`Self::process`].
     pub fn total_out(&self) -> u64 {
-        self.total_out
+        self.inner.total_out()
     }
 
-    /// Returns the encoded property byte after the stream has been finished.
-    pub fn property(&self) -> Option<super::Property> {
-        self.encoded.as_ref().map(|encoded| encoded.property)
-    }
-
-    /// Returns the encoded payload metadata once [`LzmaAction::Finish`](crate::LzmaAction::Finish) has been processed.
-    pub fn encoded(&self) -> Option<&CompressedData> {
-        self.encoded.as_ref()
+    /// Returns the property byte, which a decoder needs.
+    pub fn property(&self) -> Lzma2Property {
+        self.property
     }
 }
 
@@ -214,15 +416,7 @@ impl Encoder {
 ///
 /// [`CompressedData`] containing the properties, the encoded output, and uncompressed input length.
 pub fn compress(input: &[u8], options: &Lzma2Options) -> Result<CompressedData> {
-    let raw_props = options.to_raw_props();
-    let encoder = EncoderHandle::new()?;
-
-    // SAFETY: `encoder.handle` is a live SDK encoder and `raw_props` points to a valid props struct.
-    let code = unsafe { lzma_sdk_c_sys::Lzma2Enc_SetProps(encoder.handle, &raw_props) };
-
-    if code != lzma_sdk_c_sys::SZ_OK as i32 {
-        return Err(map_status(code));
-    }
+    let encoder = EncoderHandle::new(&options.to_raw_props())?;
 
     #[cfg(any(feature = "sdk-19-00", feature = "sdk-23-01", feature = "sdk-26-00"))]
     // SAFETY: The encoder handle is valid and the provided size describes the in-memory input slice.
@@ -230,10 +424,7 @@ pub fn compress(input: &[u8], options: &Lzma2Options) -> Result<CompressedData> 
         lzma_sdk_c_sys::Lzma2Enc_SetDataSize(encoder.handle, input.len() as u64);
     }
 
-    // SAFETY: The encoder handle has already accepted its properties, so querying the encoded
-    // property byte is valid for the lifetime of the handle.
-    let property =
-        Lzma2Property::new(unsafe { lzma_sdk_c_sys::Lzma2Enc_WriteProperties(encoder.handle) });
+    let property = encoder.property();
 
     let mut compressed =
         Vec::with_capacity(input.len().saturating_add(ENCODE_OUTPUT_CAPACITY_SLACK));
@@ -284,92 +475,358 @@ pub fn compress(input: &[u8], options: &Lzma2Options) -> Result<CompressedData> 
 
 #[cfg(test)]
 mod tests {
-    use super::{compress, Encoder};
-    use crate::test_alloc::without_memory;
-    use crate::{Error, Lzma2Options, LzmaAction};
+    use std::ptr;
 
-    fn sample_payload() -> Vec<u8> {
-        b"lzma2 payload".repeat(64)
+    use super::{
+        compress, Encoder, EncoderHandle, Lzma2ChunkCoder, MAX_CHUNK_INPUT, MAX_CHUNK_SIZE,
+    };
+    use crate::encode::testing::{better_matches, mixed, noise, run_stream, text};
+    use crate::encode::LzmaEnc;
+    use crate::lzma::{
+        Algorithm, CompressionLevel, LiteralContextBits, LiteralPosBits, MatchFinderMode,
+    };
+    use crate::stream::{SliceInStream, VecOutStream};
+    use crate::test_alloc::{with_allocations, without_memory};
+    use crate::{Error, Lzma2Decoder, Lzma2Options, LzmaAction, LzmaOptions};
+
+    /// Encodes `input` from a stream of unknown size with one call of the SDK.
+    fn encode_with_sdk(input: &[u8], options: &Lzma2Options) -> Vec<u8> {
+        let encoder = EncoderHandle::new(&options.to_raw_props()).unwrap();
+        let mut output = Vec::new();
+        let mut in_stream = SliceInStream::new(input);
+        let mut out_stream = VecOutStream::new(&mut output);
+        #[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04"))]
+        // SAFETY: The encoder and the streams are live during the call.
+        let code = unsafe {
+            lzma_sdk_c_sys::Lzma2Enc_Encode(
+                encoder.handle,
+                out_stream.as_ptr(),
+                in_stream.as_ptr(),
+                ptr::null_mut(),
+            )
+        };
+        #[cfg(not(any(feature = "sdk-9-20", feature = "sdk-16-04")))]
+        // SAFETY: The encoder and the streams are live during the call.
+        let code = unsafe {
+            lzma_sdk_c_sys::Lzma2Enc_Encode2(
+                encoder.handle,
+                out_stream.as_ptr(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                in_stream.as_ptr(),
+                ptr::null(),
+                0,
+                ptr::null_mut(),
+            )
+        };
+        assert_eq!(code, 0);
+        output
+    }
+
+    fn encode_in_pieces(
+        input: &[u8],
+        options: &Lzma2Options,
+        input_len: usize,
+        output_len: usize,
+    ) -> Vec<u8> {
+        let mut encoder = Encoder::new(options.clone()).unwrap();
+        let mut totals = (0, 0);
+        let encoded = run_stream(input, input_len, output_len, |input, output, action| {
+            let result = encoder.process(input, output, action);
+            if let Ok((consumed, written)) = &result {
+                totals.0 += *consumed as u64;
+                totals.1 += *written as u64;
+            }
+            assert_eq!((encoder.total_in(), encoder.total_out()), totals);
+            (result, encoder.is_finished())
+        });
+        assert_eq!(totals, (input.len() as u64, encoded.len() as u64));
+        encoded
+    }
+
+    fn decode(encoded: &[u8], options: &Lzma2Options) -> Vec<u8> {
+        let property = Encoder::new(options.clone()).unwrap().property();
+        let mut decoder = Lzma2Decoder::new(property).unwrap();
+        run_stream(encoded, usize::MAX, 1 << 16, |input, output, action| {
+            let result = decoder.process(input, output, action);
+            (result, decoder.is_finished())
+        })
+    }
+
+    fn fast_options() -> Lzma2Options {
+        let lzma = LzmaOptions::builder()
+            .level(CompressionLevel::new(1).unwrap())
+            .algorithm(Algorithm::Fast)
+            .match_finder(MatchFinderMode::HashChain)
+            .dict_size(1 << 22)
+            .unwrap()
+            .build();
+        Lzma2Options::default().with_lzma_options(lzma)
+    }
+
+    fn normal_options(dict_size: u32) -> Lzma2Options {
+        let lzma = LzmaOptions::default().with_dict_size(dict_size).unwrap();
+        Lzma2Options::default().with_lzma_options(lzma)
+    }
+
+    fn assert_equals_sdk(data: &[u8], options: &Lzma2Options, sizes: &[(usize, usize)]) {
+        let expected = encode_with_sdk(data, options);
+        for &(input_len, output_len) in sizes {
+            let encoded = encode_in_pieces(data, options, input_len, output_len);
+            assert!(
+                encoded == expected,
+                "{options:?}, {} bytes, input by {input_len}",
+                data.len()
+            );
+        }
+        assert!(decode(&expected, options) == data);
+    }
+
+    #[test]
+    fn output_equals_the_sdk_for_any_split() {
+        let sizes = [(usize::MAX, 1 << 16), (4099, 777)];
+        for options in [fast_options(), normal_options(1 << 12)] {
+            for data in [
+                Vec::new(),
+                b"x".to_vec(),
+                text(300_000),
+                noise(200_000),
+                mixed(400_000),
+                [noise(70_000), text(200_000), noise(70_000)].concat(),
+                // Chunks without compression between compressed ones.
+                [text(300_000), noise(300_000), text(300_000)].concat(),
+            ] {
+                assert_equals_sdk(&data, &options, &sizes);
+            }
+        }
+    }
+
+    #[test]
+    fn output_equals_the_sdk_around_the_largest_chunk() {
+        for options in [fast_options(), normal_options(1 << 16)] {
+            for len in [MAX_CHUNK_SIZE, MAX_CHUNK_INPUT, MAX_CHUNK_INPUT + 1] {
+                assert_equals_sdk(&vec![0; len], &options, &[(1 << 20, 1 << 16)]);
+            }
+        }
+    }
+
+    #[test]
+    fn output_equals_the_sdk_with_blocks() {
+        for lzma2 in [fast_options(), normal_options(1 << 16)] {
+            for (block_size, len) in [
+                (1, 5),
+                (1000, 999),
+                (1000, 3000),
+                (1000, 3001),
+                (100_000, 350_000),
+            ] {
+                let options = lzma2.clone().with_block_size(block_size);
+                assert_equals_sdk(&mixed(len), &options, &[(usize::MAX, 1 << 16), (333, 50)]);
+            }
+        }
+    }
+
+    #[cfg(not(any(feature = "sdk-9-20", feature = "sdk-16-04")))]
+    #[test]
+    fn every_block_resets_the_dictionary() {
+        let data = text(1000).repeat(3);
+        let options = normal_options(1 << 16).with_block_size(1000);
+        let encoded = encode_in_pieces(&data, &options, 100, 100);
+        // The last byte is the end of the stream. The blocks have the same input.
+        let block = &encoded[..(encoded.len() - 1) / 3];
+        assert_eq!(block[0] >> 5, 7);
+        assert_eq!(encoded, [block.repeat(3), vec![0]].concat());
+    }
+
+    #[test]
+    fn single_byte_buffers_give_the_same_output() {
+        let data = mixed(100_000);
+        assert_equals_sdk(&data, &fast_options(), &[(1, 1)]);
+    }
+
+    #[test]
+    fn thread_options_do_not_change_the_output() {
+        let options = fast_options();
+        let threads = options
+            .clone()
+            .with_num_block_threads_max(4)
+            .with_num_total_threads(8)
+            .unwrap();
+        let data = text(100_000);
+        assert!(
+            encode_in_pieces(&data, &options, 5000, 5000)
+                == encode_in_pieces(&data, &threads, 5000, 5000)
+        );
+    }
+
+    #[test]
+    fn chunks_are_stored_without_compression_in_the_same_cases_as_in_the_sdk() {
+        // The zeros at the end save a few bytes, so that some of the sizes are close to the limit.
+        for zeros in 0..60 {
+            let data = [noise(300), vec![0; zeros]].concat();
+            for options in [fast_options(), normal_options(1 << 16)] {
+                assert_equals_sdk(&data, &options, &[(1 << 16, 1 << 16)]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_run_of_better_matches_does_not_make_a_chunk_too_large() {
+        let data = better_matches(MAX_CHUNK_SIZE - 5000, 9_000);
+        assert_equals_sdk(&data, &fast_options(), &[(1 << 16, 1 << 16)]);
+    }
+
+    #[test]
+    fn a_chunk_that_resets_the_state_can_follow_a_cut_run() {
+        let data = better_matches(70_000, 9_000);
+        let mut enc = LzmaEnc::new(&fast_options().to_raw_props().lzmaProps).unwrap();
+        let mut coder = Lzma2ChunkCoder::new(&mut enc, u64::MAX).unwrap();
+        enc.input().push(&data).unwrap();
+        enc.input().end();
+
+        let mut coded = 0;
+        while coded < data.len() {
+            // The smallest limit for all versions is `kNumOpts + 300`, which is 4396.
+            let mut size = 5000;
+            let mut packed_size = coder.packed.len();
+            // SAFETY: `Lzma2ChunkCoder::new` has started the block, and `packed` has room for
+            // `packed_size` bytes.
+            let code = unsafe {
+                lzma_sdk_c_sys::LzmaEnc_CodeOneMemBlock(
+                    enc.handle(),
+                    1,
+                    coder.packed.as_mut_ptr(),
+                    &mut packed_size,
+                    1 << 16,
+                    &mut size,
+                )
+            };
+            assert_eq!(code, 0);
+            assert!((1..=5000).contains(&size));
+            coder.needs_reset = true;
+            coder
+                .write_lzma_chunk(&mut enc, size as usize, packed_size)
+                .unwrap();
+            coded += size as usize;
+        }
+
+        enc.output().push(&[0]).unwrap();
+        let mut encoded = vec![0_u8; 1 << 20];
+        let written = enc.output().drain(&mut encoded);
+        assert!(decode(&encoded[..written], &fast_options()) == data);
+    }
+
+    #[test]
+    fn output_appears_before_the_input_ends() {
+        let mut encoder = Encoder::new(normal_options(1 << 16)).unwrap();
+        let data = noise(MAX_CHUNK_INPUT);
+        let mut output = vec![0_u8; 1 << 17];
+        let (consumed, written) = encoder
+            .process(&data, &mut output, LzmaAction::Run)
+            .unwrap();
+        assert_eq!(consumed, data.len());
+        assert!(written > 1 << 15);
+        assert!(!encoder.is_finished());
+    }
+
+    #[test]
+    fn queues_stay_small() {
+        let data = noise(1 << 20);
+        let mut output = vec![0_u8; 1 << 16];
+        let mut encoder = Encoder::new(fast_options()).unwrap();
+        for _ in 0..6 {
+            let mut rest = data.as_slice();
+            while !rest.is_empty() {
+                let (consumed, written) =
+                    encoder.process(rest, &mut output, LzmaAction::Run).unwrap();
+                assert!(consumed != 0 || written != 0, "no progress and no error");
+                rest = &rest[consumed..];
+                assert!(encoder.inner.queued_memory() <= 3 * MAX_CHUNK_INPUT);
+            }
+        }
+    }
+
+    #[test]
+    fn the_constructor_checks_the_options() {
+        let lzma = LzmaOptions::builder()
+            .literal_context_bits(LiteralContextBits::new(3).unwrap())
+            .literal_pos_bits(LiteralPosBits::new(2).unwrap())
+            .build();
+        let options = Lzma2Options::default().with_lzma_options(lzma);
+        assert_eq!(Encoder::new(options).err(), Some(Error::Param));
+    }
+
+    #[test]
+    fn failed_allocations_are_reported_by_the_constructor() {
+        let options = normal_options(1 << 16);
+        let mut count = 0;
+        while let Err(error) = with_allocations(count, || Encoder::new(options.clone())) {
+            assert_eq!(error, Error::Mem);
+            count += 1;
+        }
+        assert!(count > 3);
+    }
+
+    #[test]
+    fn a_new_block_needs_no_more_sdk_memory() {
+        let data = mixed(3500);
+        let options = normal_options(1 << 16).with_block_size(1000);
+        let mut encoder = Encoder::new(options.clone()).unwrap();
+        let encoded = without_memory(|| {
+            run_stream(&data, 700, 500, |input, output, action| {
+                let result = encoder.process(input, output, action);
+                (result, encoder.is_finished())
+            })
+        });
+        assert!(encoded == encode_with_sdk(&data, &options));
+    }
+
+    #[test]
+    fn an_sdk_error_is_reported_by_every_later_call() {
+        // With small blocks a later call has enough input to code again, if the error is not kept.
+        let options = normal_options(1 << 16).with_block_size(1000);
+        let mut encoder = Encoder::new(options).unwrap();
+        let mut output = [0_u8; 64];
+        encoder.inner.code_too_early_after(3);
+
+        let result = encoder.process(b"abc", &mut output, LzmaAction::Run);
+        assert_eq!(result, Ok((3, 0)));
+        for action in [LzmaAction::Run, LzmaAction::Finish, LzmaAction::Run] {
+            let result = encoder.process(b"def", &mut output, action);
+            assert_eq!(result, Err(Error::Read));
+        }
+        assert_eq!((encoder.total_in(), encoder.total_out()), (3, 0));
+        assert!(!encoder.is_finished());
+    }
+
+    #[test]
+    fn a_failed_write_to_the_queue_is_out_of_memory_in_every_later_call() {
+        let mut encoder = Encoder::new(normal_options(1 << 16)).unwrap();
+        let mut output = [0_u8; 64];
+        encoder.inner.set_output_fails(true);
+        let result = encoder.process(b"abc", &mut output, LzmaAction::Finish);
+        assert_eq!(result, Ok((3, 0)));
+
+        encoder.inner.set_output_fails(false);
+        for action in [LzmaAction::Run, LzmaAction::Finish] {
+            let result = encoder.process(&[], &mut output, action);
+            assert_eq!(result, Err(Error::Mem));
+        }
+        assert_eq!((encoder.total_in(), encoder.total_out()), (3, 0));
+        assert!(!encoder.is_finished());
     }
 
     #[test]
     fn compress_returns_property_and_payload_metadata() {
-        let input = sample_payload();
-        let compressed = compress(&input, &Lzma2Options::default()).unwrap();
+        let input = text(1000);
+        let options = Lzma2Options::default();
+        let compressed = compress(&input, &options).unwrap();
 
         assert_eq!(compressed.uncompressed_len, input.len());
-        assert!(!compressed.compressed.is_empty());
-        assert_eq!(compressed.property.raw(), compressed.property.raw());
-    }
-
-    #[test]
-    fn process_buffers_until_finish_and_drains_output() {
-        let input = sample_payload();
-        let mut encoder = Encoder::new(Lzma2Options::default());
-        let mut output = [0_u8; 32];
-
-        let (consumed, written) = encoder
-            .process(&input[..64], &mut output, LzmaAction::Run)
-            .unwrap();
-        assert_eq!(consumed, 64);
-        assert_eq!(written, 0);
-        assert_eq!(encoder.total_in(), 64);
-        assert_eq!(encoder.total_out(), 0);
-        assert!(!encoder.is_finished());
-        assert!(encoder.encoded().is_none());
-
-        let (consumed, mut written_total) = encoder
-            .process(&input[64..], &mut output, LzmaAction::Finish)
-            .unwrap();
-        assert_eq!(consumed, input.len() - 64);
-        assert!(encoder.property().is_some());
-        assert!(encoder.encoded().is_some());
-
-        while !encoder.is_finished() {
-            let (_, written) = encoder
-                .process(&[], &mut output, LzmaAction::Finish)
-                .unwrap();
-            assert!(written != 0);
-            written_total += written;
-        }
-
-        let encoded = encoder.encoded().unwrap();
-        assert_eq!(written_total, encoded.compressed.len());
-        assert_eq!(encoder.total_in(), input.len() as u64);
-        assert_eq!(encoder.total_out(), encoded.compressed.len() as u64);
-    }
-
-    #[test]
-    fn rejects_new_input_after_finishing() {
-        let input = sample_payload();
-        let mut encoder = Encoder::new(Lzma2Options::default());
-        let mut output = [0_u8; 64];
-
-        encoder
-            .process(&input, &mut output, LzmaAction::Finish)
-            .unwrap();
-
-        let error = encoder
-            .process(b"extra", &mut output, LzmaAction::Finish)
-            .unwrap_err();
-
-        assert_eq!(error, Error::Param);
-    }
-
-    #[test]
-    fn failed_encode_is_reported_by_every_later_call() {
-        let mut encoder = Encoder::new(Lzma2Options::default());
-        let mut output = [0_u8; 64];
-
-        let result = without_memory(|| encoder.process(b"abc", &mut output, LzmaAction::Finish));
-        assert_eq!(result, Err(Error::Mem));
-
-        for action in [LzmaAction::Finish, LzmaAction::Run] {
-            let result = encoder.process(b"abc", &mut output, action);
-            assert_eq!(result, Err(Error::Mem));
-            assert_eq!(encoder.total_in(), 0);
-        }
-        assert!(encoder.encoded().is_none());
-        assert_eq!(encoder.buffered_input.capacity(), 0);
+        assert_eq!(
+            compressed.property,
+            Encoder::new(options.clone()).unwrap().property()
+        );
+        assert!(decode(&compressed.compressed, &options) == input);
     }
 }

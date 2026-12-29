@@ -10,7 +10,8 @@ type AllocCallbackPtr = *mut c_void;
 type AllocCallbackPtr = *const lzma_sdk_c_sys::ISzAlloc;
 
 thread_local! {
-    static OUT_OF_MEMORY: Cell<bool> = const { Cell::new(false) };
+    /// Number of allocations that still succeed.
+    static ALLOCATIONS_LEFT: Cell<usize> = const { Cell::new(usize::MAX) };
 }
 
 static ALLOC: lzma_sdk_c_sys::ISzAlloc = lzma_sdk_c_sys::ISzAlloc {
@@ -24,19 +25,23 @@ pub(crate) fn alloc() -> *mut lzma_sdk_c_sys::ISzAlloc {
 }
 
 /// Runs `action` while every SDK allocation on this thread fails.
-///
-/// The XZ encoder does not use this allocator.
 pub(crate) fn without_memory<T>(action: impl FnOnce() -> T) -> T {
-    OUT_OF_MEMORY.set(true);
+    with_allocations(0, action)
+}
+
+/// Runs `action` while SDK allocations on this thread fail after the first `count` ones.
+pub(crate) fn with_allocations<T>(count: usize, action: impl FnOnce() -> T) -> T {
+    ALLOCATIONS_LEFT.set(count);
     let result = action();
-    OUT_OF_MEMORY.set(false);
+    ALLOCATIONS_LEFT.set(usize::MAX);
     result
 }
 
 unsafe extern "C" fn sz_alloc(p: AllocCallbackPtr, size: usize) -> *mut c_void {
-    if OUT_OF_MEMORY.get() {
+    let Some(left) = ALLOCATIONS_LEFT.get().checked_sub(1) else {
         return ptr::null_mut();
-    }
+    };
+    ALLOCATIONS_LEFT.set(left);
 
     // SAFETY: `default_alloc` points to a static, and its callback ignores `p`.
     unsafe {

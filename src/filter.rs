@@ -488,6 +488,7 @@ fn ptr_diff(start: *mut u8, end: *mut u8) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use crate::encode::testing::branch_heavy_data;
     use crate::Error;
 
     use super::{BranchConverter, BranchFilter, BranchMode, DeltaFilter};
@@ -531,28 +532,6 @@ mod tests {
         BranchFilter::Ia64,
         BranchFilter::RiscV,
     ];
-
-    /// Returns bytes in which every filter finds instructions to convert.
-    fn branch_heavy_data(len: usize) -> Vec<u8> {
-        const INSTRUCTIONS: [[u8; 4]; 6] = [
-            [0x10, 0x20, 0x00, 0xEB], // ARM BL
-            [0x01, 0xF0, 0x02, 0xF8], // ARM Thumb BL
-            [0x10, 0x20, 0x00, 0x94], // ARM64 BL
-            [0x48, 0x00, 0x20, 0x01], // PowerPC BL
-            [0x40, 0x00, 0x10, 0x20], // SPARC CALL
-            [0xEF, 0x00, 0x20, 0x01], // RISC-V JAL
-        ];
-        let mut state = 1_u32;
-        let mut data = Vec::new();
-        while data.len() < len {
-            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            data.extend_from_slice(&INSTRUCTIONS[(state >> 16) as usize % INSTRUCTIONS.len()]);
-            // Bundles with template 0x10 have a branch in the last slot.
-            data.extend_from_slice(&[0x10, (state >> 24) as u8, 0, (state >> 8) as u8]);
-        }
-        data.truncate(len);
-        data
-    }
 
     #[test]
     fn conversion_does_not_depend_on_alignment() {

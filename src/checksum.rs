@@ -44,6 +44,28 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     hasher.finish()
 }
 
+/// Incremental CRC32 hasher backed by the LZMA SDK.
+pub(crate) struct Crc32 {
+    value: u32,
+}
+
+impl Crc32 {
+    pub(crate) fn new() -> Self {
+        crate::initialize_xz_crc_tables();
+        Self { value: u32::MAX }
+    }
+
+    pub(crate) fn update(&mut self, data: &[u8]) {
+        // SAFETY: `new` has set up the CRC tables, and `data` is valid for `data.len()` bytes.
+        self.value =
+            unsafe { lzma_sdk_c_sys::CrcUpdate(self.value, data.as_ptr().cast(), data.len()) };
+    }
+
+    pub(crate) fn finish(self) -> u32 {
+        self.value ^ u32::MAX
+    }
+}
+
 /// Stateful/incremental CRC64 hasher backed by the LZMA SDK logic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Crc64 {
@@ -100,6 +122,11 @@ pub struct Sha256 {
     /// SDK-internal hasher state.
     state: lzma_sdk_c_sys::CSha256,
 }
+
+// SAFETY: The state holds no pointers to data. In SDK 26.00 a union member that only sets the
+// alignment has a pointer type, and the function pointer refers to a static function.
+#[cfg(feature = "sdk-26-00")]
+unsafe impl Send for Sha256 {}
 
 impl Sha256 {
     /// Creates a new SHA-256 hasher and initializes its internal state.
@@ -159,7 +186,15 @@ impl Default for Sha256 {
 
 #[cfg(test)]
 mod tests {
-    use super::{crc64, sha256, Crc64, Sha256};
+    use super::{crc64, sha256, Crc32, Crc64, Sha256};
+
+    #[test]
+    fn crc32_matches_known_vector() {
+        let mut hasher = Crc32::new();
+        hasher.update(b"1234");
+        hasher.update(b"56789");
+        assert_eq!(hasher.finish(), 0xcbf4_3926);
+    }
 
     #[test]
     fn crc64_matches_incremental_digest() {

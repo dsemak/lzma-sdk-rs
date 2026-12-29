@@ -1,20 +1,20 @@
-//! Moves decoders to another thread in the middle of a stream.
+//! Moves encoders and decoders to another thread in the middle of a stream.
 
 use std::thread;
 
 use lzma_sdk::lzma::EndMarkerMode;
 use lzma_sdk::{
     AloneDecoder, AloneEncoder, Decoder, Encoder, Error, Lzma2Decoder, Lzma2Encoder, Lzma2Options,
-    LzmaAction, LzmaOptions, RawDecoder, RawEncoder, XzOptions,
+    LzmaAction, LzmaOptions, LzmaProps, RawDecoder, RawEncoder, XzOptions,
 };
 
-/// The `process` method of a decoder.
-type Process<D> = fn(&mut D, &[u8], &mut [u8], LzmaAction) -> Result<(usize, usize), Error>;
+/// The `process` method of an encoder or a decoder.
+type Process<C> = fn(&mut C, &[u8], &mut [u8], LzmaAction) -> Result<(usize, usize), Error>;
 
-/// Returns bytes that do not compress well, so that both threads get data to decode.
-fn payload() -> Vec<u8> {
+/// Returns `len` bytes that do not compress well, so that both threads get data to decode.
+fn payload(len: usize) -> Vec<u8> {
     let mut value = 1_u32;
-    (0..20_000)
+    (0..len)
         .map(|_| {
             value = value.wrapping_mul(1_103_515_245).wrapping_add(12_345);
             (value >> 16) as u8 & 0x3f
@@ -22,21 +22,21 @@ fn payload() -> Vec<u8> {
         .collect()
 }
 
-/// Decodes all of `input` in small chunks and returns the output.
-fn decode<D>(decoder: &mut D, process: Process<D>, input: &[u8], action: LzmaAction) -> Vec<u8> {
-    let mut restored = Vec::new();
+/// Passes all of `input` through `coder` in small chunks and returns the output.
+fn process_all<C>(coder: &mut C, process: Process<C>, input: &[u8], action: LzmaAction) -> Vec<u8> {
+    let mut result = Vec::new();
     let mut output = [0_u8; 512];
 
     for mut chunk in input.chunks(7) {
         while !chunk.is_empty() {
-            let (consumed, written) = process(decoder, chunk, &mut output, action).unwrap();
-            assert!(consumed != 0 || written != 0, "decoder made no progress");
+            let (consumed, written) = process(coder, chunk, &mut output, action).unwrap();
+            assert!(consumed != 0 || written != 0, "no progress");
             chunk = &chunk[consumed..];
-            restored.extend_from_slice(&output[..written]);
+            result.extend_from_slice(&output[..written]);
         }
     }
 
-    restored
+    result
 }
 
 /// Decodes the first half of `encoded` on this thread, then moves the decoder to another thread and
@@ -48,69 +48,96 @@ where
     let (first, second) = encoded.split_at(encoded.len() / 2);
     let second = second.to_vec();
 
-    let mut restored = decode(&mut decoder, process, first, LzmaAction::Run);
-    let rest = thread::spawn(move || decode(&mut decoder, process, &second, LzmaAction::Finish))
-        .join()
-        .unwrap();
+    let mut restored = process_all(&mut decoder, process, first, LzmaAction::Run);
+    let rest =
+        thread::spawn(move || process_all(&mut decoder, process, &second, LzmaAction::Finish))
+            .join()
+            .unwrap();
     restored.extend(rest);
 
     restored
 }
 
+/// Encodes most of `input` on this thread, then moves the encoder to another thread and encodes the
+/// rest there. `input` must be long enough for the encoder to write output on this thread.
+fn encode_on_two_threads<E>(mut encoder: E, process: Process<E>, input: &[u8]) -> Vec<u8>
+where
+    E: Send + 'static,
+{
+    let (first, second) = input.split_at(input.len() - 20_000);
+    let second = second.to_vec();
+
+    let mut encoded = process_all(&mut encoder, process, first, LzmaAction::Run);
+    assert!(encoded.len() > 100);
+    let rest = thread::spawn(move || {
+        let mut encoded = process_all(&mut encoder, process, &second, LzmaAction::Run);
+        let mut output = [0_u8; 512];
+        loop {
+            let (_, written) = process(&mut encoder, &[], &mut output, LzmaAction::Finish).unwrap();
+            if written == 0 {
+                return encoded;
+            }
+            encoded.extend_from_slice(&output[..written]);
+        }
+    })
+    .join()
+    .unwrap();
+    encoded.extend(rest);
+
+    encoded
+}
+
 #[test]
-fn raw_decoder_can_change_threads() {
-    let payload = payload();
+fn raw_encoder_and_decoder_can_change_threads() {
     let options = LzmaOptions::default().with_end_marker(EndMarkerMode::Enabled);
-    let mut encoder = RawEncoder::new(options);
-    encoder
-        .process(&payload, &mut [], LzmaAction::Finish)
-        .unwrap();
-    let encoded = encoder.encoded().unwrap();
+    let encoder = RawEncoder::new(options).unwrap();
+    let props = LzmaProps::decode(&encoder.properties()).unwrap();
+    let input = payload(300_000);
+    let encoded = encode_on_two_threads(encoder, RawEncoder::process, &input);
 
-    let decoder = RawDecoder::new(&encoded.properties().unwrap()).unwrap();
-    let restored = decode_on_two_threads(decoder, RawDecoder::process, &encoded.compressed);
-    assert_eq!(restored, payload);
+    let decoder = RawDecoder::new(&props).unwrap();
+    let restored = decode_on_two_threads(decoder, RawDecoder::process, &encoded);
+    assert!(restored == input);
 }
 
 #[test]
-fn lzma2_decoder_can_change_threads() {
-    let payload = payload();
-    let mut encoder = Lzma2Encoder::new(Lzma2Options::default());
-    encoder
-        .process(&payload, &mut [], LzmaAction::Finish)
-        .unwrap();
-    let encoded = encoder.encoded().unwrap();
+fn lzma2_encoder_and_decoder_can_change_threads() {
+    // Blocks make the encoder write output without 2 MiB of input.
+    let options = Lzma2Options::default().with_block_size(100_000);
+    let encoder = Lzma2Encoder::new(options).unwrap();
+    let property = encoder.property();
+    // SDK 9.20 and 16.04 ignore the block size.
+    let input = payload(if cfg!(any(feature = "sdk-9-20", feature = "sdk-16-04")) {
+        2_300_000
+    } else {
+        300_000
+    });
+    let encoded = encode_on_two_threads(encoder, Lzma2Encoder::process, &input);
 
-    let decoder = Lzma2Decoder::new(encoded.property).unwrap();
-    let restored = decode_on_two_threads(decoder, Lzma2Decoder::process, &encoded.compressed);
-    assert_eq!(restored, payload);
+    let decoder = Lzma2Decoder::new(property).unwrap();
+    let restored = decode_on_two_threads(decoder, Lzma2Decoder::process, &encoded);
+    assert!(restored == input);
 }
 
 #[test]
-fn xz_decoder_can_change_threads() {
-    let payload = payload();
-    let mut encoder = Encoder::new(XzOptions::default());
-    encoder
-        .process(&payload, &mut [], LzmaAction::Finish)
-        .unwrap();
-    let encoded = encoder.encoded().unwrap();
+fn xz_encoder_and_decoder_can_change_threads() {
+    let options = XzOptions::default().with_block_size(100_000);
+    let encoder = Encoder::new(options).unwrap();
+    let input = payload(300_000);
+    let encoded = encode_on_two_threads(encoder, Encoder::process, &input);
 
     let decoder = Decoder::new().unwrap();
-    let restored = decode_on_two_threads(decoder, Decoder::process, &encoded.compressed);
-    assert_eq!(restored, payload);
+    let restored = decode_on_two_threads(decoder, Decoder::process, &encoded);
+    assert!(restored == input);
 }
 
 #[test]
-fn alone_decoder_can_change_threads() {
-    let payload = payload();
-    let mut encoder = AloneEncoder::new(LzmaOptions::default());
-    let mut encoded = vec![0_u8; payload.len() * 2];
-    let (_, written) = encoder
-        .process(&payload, &mut encoded, LzmaAction::Finish)
-        .unwrap();
-    assert!(encoder.is_finished());
+fn alone_encoder_and_decoder_can_change_threads() {
+    let encoder = AloneEncoder::new(LzmaOptions::default()).unwrap();
+    let input = payload(300_000);
+    let encoded = encode_on_two_threads(encoder, AloneEncoder::process, &input);
 
     let decoder = AloneDecoder::new().unwrap();
-    let restored = decode_on_two_threads(decoder, AloneDecoder::process, &encoded[..written]);
-    assert_eq!(restored, payload);
+    let restored = decode_on_two_threads(decoder, AloneDecoder::process, &encoded);
+    assert!(restored == input);
 }

@@ -1,0 +1,439 @@
+//! State shared by the streaming encoders.
+//!
+//! The SDK encoder pulls its input through a callback and cannot stop in the middle of a chunk. So it
+//! is called for one chunk at a time, and only when all input that the chunk may read is there.
+
+use std::ptr::NonNull;
+
+use lzma_sdk_c_sys::{CLzmaEncHandle, CLzmaEncProps, ISeqInStream, ISeqOutStream, SRes};
+
+use crate::alloc;
+use crate::error::{map_status, Error, Result};
+use crate::lzma::LZMA_PROPS_SIZE;
+use crate::stream::{InputQueue, OutputQueue};
+use crate::LzmaAction;
+
+/// Number of bytes that the match finder reads past its position.
+///
+/// `MatchFinder_Create` sets `keepSizeAfter` to the number of fast bytes, which is at most 273, plus
+/// 273 (up to SDK 19.00) or 274. `MatchFinder_ReadBlock` reads until it has one byte more than that.
+pub(crate) const LOOKAHEAD: usize = 273 + 274 + 1;
+
+/// An SDK encoder with the queues that it reads from and writes to.
+pub(crate) struct LzmaEnc {
+    handle: CLzmaEncHandle,
+    /// Comes from a `Box`. It is a raw pointer because the SDK keeps a copy of it between calls.
+    input: NonNull<InputQueue>,
+    /// Like `input`.
+    output: NonNull<OutputQueue>,
+}
+
+impl LzmaEnc {
+    pub(crate) fn new(props: &CLzmaEncProps) -> Result<Self> {
+        // SAFETY: The allocator is a static.
+        let handle = unsafe { lzma_sdk_c_sys::LzmaEnc_Create(alloc()) };
+        if handle.is_null() {
+            return Err(Error::Mem);
+        }
+        let enc = Self {
+            handle,
+            input: NonNull::from(Box::leak(Box::new(InputQueue::new()))),
+            output: NonNull::from(Box::leak(Box::new(OutputQueue::new()))),
+        };
+
+        // SAFETY: `handle` is a live encoder, and `props` is a valid struct.
+        enc.check(unsafe { lzma_sdk_c_sys::LzmaEnc_SetProps(handle, props) })?;
+        Ok(enc)
+    }
+
+    pub(crate) fn handle(&self) -> CLzmaEncHandle {
+        self.handle
+    }
+
+    /// Returns the stream to pass to the SDK. It is valid as long as `self`.
+    pub(crate) fn in_stream(&self) -> *mut ISeqInStream {
+        self.input.as_ptr().cast()
+    }
+
+    /// Returns the stream to pass to the SDK. It is valid as long as `self`.
+    pub(crate) fn out_stream(&self) -> *mut ISeqOutStream {
+        self.output.as_ptr().cast()
+    }
+
+    pub(crate) fn input(&mut self) -> &mut InputQueue {
+        // SAFETY: The pointer comes from a `Box` that is freed on drop. The SDK uses its copy only
+        // during calls, and no call runs while `self` is borrowed.
+        unsafe { self.input.as_mut() }
+    }
+
+    pub(crate) fn output(&mut self) -> &mut OutputQueue {
+        // SAFETY: The same as for `input`.
+        unsafe { self.output.as_mut() }
+    }
+
+    /// Whether the output queue has bytes for the caller.
+    pub(crate) fn has_output(&self) -> bool {
+        // SAFETY: The same as for `input`.
+        !unsafe { self.output.as_ref() }.is_empty()
+    }
+
+    /// Returns the five-byte properties header.
+    pub(crate) fn properties(&self) -> Result<[u8; LZMA_PROPS_SIZE]> {
+        let mut props = [0_u8; LZMA_PROPS_SIZE];
+        let mut size = props.len();
+        // SAFETY: `handle` is a live encoder, and `props` has room for `size` bytes.
+        self.check(unsafe {
+            lzma_sdk_c_sys::LzmaEnc_WriteProperties(self.handle, props.as_mut_ptr(), &mut size)
+        })?;
+        Ok(props)
+    }
+
+    /// Turns the status of an SDK call into a result.
+    pub(crate) fn check(&self, code: SRes) -> Result<()> {
+        if code == lzma_sdk_c_sys::SZ_OK as SRes {
+            return Ok(());
+        }
+        // SAFETY: The same as for `input`.
+        if unsafe { self.output.as_ref() }.is_out_of_memory() {
+            return Err(Error::Mem);
+        }
+        Err(map_status(code))
+    }
+}
+
+// SAFETY: The encoder owns its memory. It comes from `malloc`, which lets any thread free it. The
+// queues are used only by this encoder. The SDK is built without threads and has no thread-local
+// data.
+unsafe impl Send for LzmaEnc {}
+
+impl Drop for LzmaEnc {
+    fn drop(&mut self) {
+        // SAFETY: `handle` was created with the same allocator. The queues come from `Box`, and
+        // nothing uses them after the encoder is gone.
+        unsafe {
+            lzma_sdk_c_sys::LzmaEnc_Destroy(self.handle, alloc(), alloc());
+            drop(Box::from_raw(self.input.as_ptr()));
+            drop(Box::from_raw(self.output.as_ptr()));
+        }
+    }
+}
+
+/// Result of coding one chunk.
+pub(crate) struct Chunk {
+    /// Number of input bytes coded.
+    pub(crate) coded: usize,
+    /// Whether the whole stream is now in the output queue.
+    pub(crate) is_last: bool,
+}
+
+/// Input that a [`ChunkCoder`] has accepted.
+pub(crate) struct Taken {
+    /// Number of bytes taken from the caller.
+    pub(crate) consumed: usize,
+    /// Number of bytes added to the input queue. A filter may keep some bytes for later.
+    pub(crate) queued: usize,
+}
+
+/// Codes a stream chunk by chunk.
+pub(crate) trait ChunkCoder {
+    /// Largest number of queued bytes, counted from the last coded one, that a chunk may read.
+    const MAX_INPUT: usize;
+
+    /// Number of queued bytes that must be there to code the next chunk before the end of the input.
+    /// It is not larger than [`Self::MAX_INPUT`], and 0 if the next chunk needs no more input.
+    fn needed_input(&self) -> usize {
+        Self::MAX_INPUT
+    }
+
+    /// Moves input to the input queue of `enc`, but not more than `max_size` bytes.
+    fn take_input(&mut self, enc: &mut LzmaEnc, input: &[u8], max_size: usize) -> Result<Taken> {
+        let count = input.len().min(max_size);
+        enc.input().push(&input[..count])?;
+        Ok(Taken {
+            consumed: count,
+            queued: count,
+        })
+    }
+
+    /// Ends the input and returns the number of bytes that this adds to the input queue. May be called
+    /// again.
+    fn end_input(&mut self, enc: &mut LzmaEnc) -> Result<usize> {
+        enc.input().end();
+        Ok(0)
+    }
+
+    /// Codes the next chunk to the output queue of `enc`, which has no bytes for the caller.
+    ///
+    /// `available` is the number of queued bytes not coded yet. It is less than
+    /// [`Self::needed_input`] only at the end of the input.
+    fn code(&mut self, enc: &mut LzmaEnc, available: usize) -> Result<Chunk>;
+}
+
+/// Streaming encoder on top of a [`ChunkCoder`].
+pub(crate) struct ChunkEncoder<C> {
+    enc: LzmaEnc,
+    coder: C,
+    /// Number of queued bytes not coded yet. The SDK may have read some of them.
+    available: usize,
+    is_input_ended: bool,
+    /// Whether the whole stream is in the output queue.
+    is_coded: bool,
+    error: Option<Error>,
+    total_in: u64,
+    total_out: u64,
+}
+
+impl<C: ChunkCoder> ChunkEncoder<C> {
+    pub(crate) fn new(enc: LzmaEnc, coder: C) -> Self {
+        Self {
+            enc,
+            coder,
+            available: 0,
+            is_input_ended: false,
+            is_coded: false,
+            error: None,
+            total_in: 0,
+            total_out: 0,
+        }
+    }
+
+    /// Puts bytes before the encoded data.
+    pub(crate) fn push_header(&mut self, header: &[u8]) -> Result<()> {
+        self.enc.output().push(header)
+    }
+
+    pub(crate) fn process(
+        &mut self,
+        input: &[u8],
+        output: &mut [u8],
+        action: LzmaAction,
+    ) -> Result<(usize, usize)> {
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+        if self.is_input_ended && !input.is_empty() {
+            return Err(Error::Param);
+        }
+
+        let mut consumed = 0;
+        let mut written = 0;
+        let result = loop {
+            match self.take_input(&input[consumed..]) {
+                Ok(taken) => consumed += taken,
+                Err(error) => break Err(error),
+            }
+            if action.is_finish() && consumed == input.len() {
+                self.is_input_ended = true;
+                match self.coder.end_input(&mut self.enc) {
+                    Ok(queued) => self.available += queued,
+                    Err(error) => break Err(error),
+                }
+            }
+
+            written += self.enc.output().drain(&mut output[written..]);
+
+            let is_ready = self.is_input_ended || self.available >= self.coder.needed_input();
+            if self.enc.has_output() || self.is_coded || !is_ready {
+                break Ok(());
+            }
+            if let Err(error) = self.code_chunk() {
+                break Err(error);
+            }
+        };
+
+        self.total_in += consumed as u64;
+        self.total_out += written as u64;
+        if let Err(error) = &result {
+            self.error = Some(error.clone());
+            self.enc.input().clear();
+            self.enc.output().clear();
+        }
+
+        if consumed != 0 || written != 0 {
+            return Ok((consumed, written));
+        }
+        result?;
+        if action.is_finish() && !self.is_finished() {
+            return Err(Error::OutputEof);
+        }
+        Ok((0, 0))
+    }
+
+    /// Accepts as much of `input` as the next chunk may need and returns the number of bytes.
+    fn take_input(&mut self, input: &[u8]) -> Result<usize> {
+        // The last bytes from a filter can exceed the limit.
+        let max_size = C::MAX_INPUT.saturating_sub(self.available);
+        let taken = self.coder.take_input(&mut self.enc, input, max_size)?;
+        self.available += taken.queued;
+        Ok(taken.consumed)
+    }
+
+    fn code_chunk(&mut self) -> Result<()> {
+        let chunk = self.coder.code(&mut self.enc, self.available)?;
+        self.available = self.available.checked_sub(chunk.coded).ok_or(Error::Fail)?;
+        self.is_coded = chunk.is_last;
+        if self.is_coded {
+            self.enc.input().clear();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn is_finished(&self) -> bool {
+        self.error.is_none() && self.is_coded && !self.enc.has_output()
+    }
+
+    pub(crate) fn total_in(&self) -> u64 {
+        self.total_in
+    }
+
+    pub(crate) fn total_out(&self) -> u64 {
+        self.total_out
+    }
+}
+
+/// Tools for the tests of the encoders.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::{ChunkCoder, ChunkEncoder};
+    use crate::{LzmaAction, Result};
+
+    impl<C: ChunkCoder> ChunkEncoder<C> {
+        /// Makes the encoder code a chunk after `count` more bytes, before all of its input is there.
+        pub(crate) fn code_too_early_after(&mut self, count: usize) {
+            self.available = self.coder.needed_input() - count;
+        }
+
+        /// Makes every write to the output queue fail, or work again.
+        pub(crate) fn set_output_fails(&mut self, fails: bool) {
+            self.enc.output().fails = fails;
+        }
+
+        pub(crate) fn coder(&mut self) -> &mut C {
+            &mut self.coder
+        }
+
+        /// Returns the memory used by the queues.
+        pub(crate) fn queued_memory(&mut self) -> usize {
+            self.enc.input().capacity() + self.enc.output().capacity()
+        }
+    }
+
+    /// Passes `input` through an encoder or a decoder with buffers of the given sizes.
+    ///
+    /// `process` returns the result of the call and whether the stream is finished.
+    pub(crate) fn run_stream(
+        input: &[u8],
+        input_len: usize,
+        output_len: usize,
+        mut process: impl FnMut(&[u8], &mut [u8], LzmaAction) -> (Result<(usize, usize)>, bool),
+    ) -> Vec<u8> {
+        let mut result = Vec::new();
+        let mut output = vec![0_u8; output_len];
+        let mut offset = 0_usize;
+
+        loop {
+            let end = input.len().min(offset.saturating_add(input_len));
+            let action = if end == input.len() {
+                LzmaAction::Finish
+            } else {
+                LzmaAction::Run
+            };
+            let (counts, is_finished) = process(&input[offset..end], &mut output, action);
+            let (consumed, written) = counts.unwrap();
+            offset += consumed;
+            result.extend_from_slice(&output[..written]);
+            if is_finished {
+                assert_eq!(offset, input.len());
+                return result;
+            }
+            assert!(consumed != 0 || written != 0, "no progress and no error");
+        }
+    }
+
+    /// Returns bytes that do not compress.
+    pub(crate) fn noise(len: usize) -> Vec<u8> {
+        noise_from(0x2545_f491, len)
+    }
+
+    fn noise_from(mut state: u32, len: usize) -> Vec<u8> {
+        (0..len)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state.to_le_bytes()[1]
+            })
+            .collect()
+    }
+
+    /// Returns lines that compress well, but are not all the same.
+    pub(crate) fn text(len: usize) -> Vec<u8> {
+        (0_u32..)
+            .flat_map(|line| {
+                let value = line.wrapping_mul(2_654_435_761) >> 12;
+                format!("line {line} has the value {value}\n").into_bytes()
+            })
+            .take(len)
+            .collect()
+    }
+
+    /// Returns `len` bytes of text, zeros and noise in turn.
+    pub(crate) fn mixed(len: usize) -> Vec<u8> {
+        let mut data = Vec::with_capacity(len + 170_000);
+        while data.len() < len {
+            data.extend(text(90_000));
+            data.resize(data.len() + 50_000, 0);
+            data.extend(noise(30_000));
+        }
+        data.truncate(len);
+        data
+    }
+
+    /// Returns bytes in which every filter finds instructions to convert.
+    pub(crate) fn branch_heavy_data(len: usize) -> Vec<u8> {
+        const INSTRUCTIONS: [[u8; 4]; 6] = [
+            [0x10, 0x20, 0x00, 0xEB], // ARM BL
+            [0x01, 0xF0, 0x02, 0xF8], // ARM Thumb BL
+            [0x10, 0x20, 0x00, 0x94], // ARM64 BL
+            [0x48, 0x00, 0x20, 0x01], // PowerPC BL
+            [0x40, 0x00, 0x10, 0x20], // SPARC CALL
+            [0xEF, 0x00, 0x20, 0x01], // RISC-V JAL
+        ];
+        let mut state = 1_u32;
+        let mut data = Vec::new();
+        while data.len() < len {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            data.extend_from_slice(&INSTRUCTIONS[(state >> 16) as usize % INSTRUCTIONS.len()]);
+            // Bundles with template 0x10 have a branch in the last slot.
+            data.extend_from_slice(&[0x10, (state >> 24) as u8, 0, (state >> 8) as u8]);
+        }
+        data.truncate(len);
+        data
+    }
+
+    /// Returns data that keeps the match finder of the fast mode one byte ahead of the encoder for
+    /// `len` bytes from about `start`.
+    ///
+    /// Every position there has a match of the same length that is nearer than the one before, so the
+    /// encoder always writes a literal and tries the next position.
+    pub(crate) fn better_matches(start: usize, len: usize) -> Vec<u8> {
+        // A repeated match that is up to 3 bytes shorter also ends the run. With this length it needs 3
+        // bytes, which random data hardly ever has at the few distances that count.
+        const MATCH_LEN: usize = 6;
+
+        let run = noise_from(1, len + MATCH_LEN + 1);
+        let mut data = Vec::new();
+        for position in 0..len {
+            data.extend_from_slice(&run[position..position + MATCH_LEN]);
+            // A longer match here would end the run.
+            let separator = (0..=u8::MAX)
+                .find(|byte| *byte != run[position] && *byte != run[position + MATCH_LEN]);
+            data.extend(separator);
+        }
+        assert!(data.len() < start);
+        data.resize(start, 0);
+        data.extend_from_slice(&run);
+        data.resize(data.len() + 300_000, 0);
+        data
+    }
+}

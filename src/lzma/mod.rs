@@ -17,7 +17,6 @@ pub(crate) use decoder::StreamEnd;
 
 pub use decoder::Decoder as RawDecoder;
 
-pub use encoder::CompressedData as LzmaCompressedData;
 pub use encoder::Encoder as RawEncoder;
 
 pub use props::Props as LzmaProps;
@@ -28,7 +27,7 @@ pub use Action as LzmaAction;
 /// High-level action used by the owned encoder and decoder wrappers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
-    /// Continue buffering or decoding input without finalizing the stream.
+    /// Continue encoding or decoding input without finalizing the stream.
     Run,
     /// No more input follows after this call's input. Finalize the current stream and flush all
     /// remaining output.

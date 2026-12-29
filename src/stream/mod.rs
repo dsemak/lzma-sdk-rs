@@ -6,6 +6,7 @@
 mod ffi;
 #[cfg(not(feature = "sdk-9-20"))]
 mod look;
+mod queue;
 
 use crate::error::Result;
 use crate::{
@@ -13,9 +14,12 @@ use crate::{
     Lzma2Property, LzmaOptions, LzmaProps, RawDecoder, RawEncoder, XzOptions,
 };
 
-pub(crate) use ffi::{SliceInStream, VecOutStream};
+#[cfg(any(test, feature = "sdk-9-20", feature = "sdk-16-04"))]
+pub(crate) use ffi::SliceInStream;
+pub(crate) use ffi::VecOutStream;
 #[cfg(not(feature = "sdk-9-20"))]
 pub(crate) use look::{LookStream, ReadSeek};
+pub(crate) use queue::{InputQueue, OutputQueue};
 
 /// Owned entrypoint used to construct encoders and decoders.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -27,20 +31,22 @@ impl Stream {
         Self
     }
 
-    /// Creates a new raw `LZMA` encoder.
-    pub fn raw_encoder(self, options: LzmaOptions) -> RawEncoder {
+    /// Creates a new raw `LZMA` encoder. Fails if the options are not valid or there is not enough
+    /// memory.
+    pub fn raw_encoder(self, options: LzmaOptions) -> Result<RawEncoder> {
         let _ = self;
         RawEncoder::new(options)
     }
 
-    /// Creates a new `LZMA2` encoder.
-    pub fn lzma2_encoder(self, options: Lzma2Options) -> Lzma2Encoder {
+    /// Creates a new `LZMA2` encoder. Fails if the options are not valid or there is not enough
+    /// memory.
+    pub fn lzma2_encoder(self, options: Lzma2Options) -> Result<Lzma2Encoder> {
         let _ = self;
         Lzma2Encoder::new(options)
     }
 
-    /// Creates a new `XZ` encoder.
-    pub fn encoder(self, options: XzOptions) -> Encoder {
+    /// Creates a new `XZ` encoder. Fails if the options are not valid or there is not enough memory.
+    pub fn encoder(self, options: XzOptions) -> Result<Encoder> {
         let _ = self;
         Encoder::new(options)
     }
@@ -63,8 +69,9 @@ impl Stream {
         Decoder::new()
     }
 
-    /// Creates a new `.lzma` encoder.
-    pub fn alone_encoder(self, options: LzmaOptions) -> AloneEncoder {
+    /// Creates a new `.lzma` encoder. Fails if the options are not valid or there is not enough
+    /// memory.
+    pub fn alone_encoder(self, options: LzmaOptions) -> Result<AloneEncoder> {
         let _ = self;
         AloneEncoder::new(options)
     }
@@ -93,9 +100,9 @@ mod tests {
         )
         .unwrap();
 
-        let raw_encoder = stream.raw_encoder(LzmaOptions::default());
-        let lzma2_encoder = stream.lzma2_encoder(Lzma2Options::default());
-        let xz_encoder = stream.encoder(XzOptions::default());
+        let raw_encoder = stream.raw_encoder(LzmaOptions::default()).unwrap();
+        let lzma2_encoder = stream.lzma2_encoder(Lzma2Options::default()).unwrap();
+        let xz_encoder = stream.encoder(XzOptions::default()).unwrap();
         let raw_decoder = stream.raw_decoder(&props).unwrap();
         let lzma2_decoder = stream.lzma2_decoder(Lzma2Property::new(0)).unwrap();
         let xz_decoder = stream.decoder().unwrap();

@@ -97,8 +97,12 @@ impl Decoder {
     /// [`Error::OutputEof`](crate::error::Error::OutputEof) if `output` is empty and there is more
     /// to write. These two errors do not change the decoder.
     ///
-    /// After any other error every call returns the same error until [`Self::reset`] is called. An
-    /// error found after `output` was filled is returned by the next call.
+    /// After any other error every call returns the same error until [`Self::reset`] is called. If
+    /// a call uses input or writes output before it finds the error, it returns `Ok` with the
+    /// counts, and the next call returns the error.
+    ///
+    /// With SDK 9.20 the number of bytes decoded before damaged data depends on the buffer sizes.
+    /// Before SDK 23.01 the input count may leave out the input used just before damaged data.
     pub fn process(
         &mut self,
         input: &[u8],
@@ -157,15 +161,10 @@ impl Drop for Decoder {
 ///
 /// # Returns
 ///
-/// Returns a [`Result`] containing a [`Step`] with details on how many bytes
-/// were consumed from the input and written to the output, as well as the operation status.
-/// Returns an [`Error`](crate::error::Error) if the decode operation fails.
-///
-/// # Errors
-///
-/// Returns an error if the underlying SDK returns a non-success status code, or if any other
-/// issue occurs during the decode operation.
-fn decode(state: &mut lzma_sdk_c_sys::CLzma2Dec, input: &[u8], output: &mut [u8]) -> Result<Step> {
+/// Returns a [`Step`] with details on how many bytes were consumed from the input and written to the
+/// output, as well as the operation status. The SDK sets both numbers even if it fails, but
+/// before 23.01 the first one leaves out the input of the step that failed.
+fn decode(state: &mut lzma_sdk_c_sys::CLzma2Dec, input: &[u8], output: &mut [u8]) -> Step {
     let mut input_consumed = input.len();
     let mut output_written = output.len();
     let mut status = lzma_sdk_c_sys::ELzmaStatus_LZMA_STATUS_NOT_SPECIFIED;
@@ -185,21 +184,19 @@ fn decode(state: &mut lzma_sdk_c_sys::CLzma2Dec, input: &[u8], output: &mut [u8]
         )
     };
 
-    if code != lzma_sdk_c_sys::SZ_OK as i32 {
-        return Err(map_status(code));
-    }
-
-    let state = if status == lzma_sdk_c_sys::ELzmaStatus_LZMA_STATUS_FINISHED_WITH_MARK {
+    let state = if code != lzma_sdk_c_sys::SZ_OK as i32 {
+        StepState::Failed(map_status(code))
+    } else if status == lzma_sdk_c_sys::ELzmaStatus_LZMA_STATUS_FINISHED_WITH_MARK {
         StepState::Finished
     } else {
         StepState::InProgress
     };
 
-    Ok(Step {
+    Step {
         consumed: input_consumed,
         written: output_written,
         state,
-    })
+    }
 }
 
 #[cfg(test)]

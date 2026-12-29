@@ -8,13 +8,14 @@ Low-level FFI crate and mirror workspace for the official `LZMA SDK`.
 - `src/bindings/<version>/`: generated Rust bindings
 - `bindgen/`: tool that generates the bindings
 - `build.rs`: compiles the vendored C sources and picks the bindings for the target
+- `c/`: C functions that `build.rs` adds to the SDK
 - `lzma-sdk/<version>/`: normalized upstream SDK snapshots
 - `manifest.toml`: recorded archive hashes and normalized tree hashes
 - `releases.toml`: curated list of official archive URLs and dates
 - `scripts/`: deterministic import and verification helpers, including `.7z` extraction via `py7zr`
 
 The package on crates.io has only the files that a build needs: `src/`, `build.rs`,
-`build_common.rs`, and the `.c` and `.h` files from `lzma-sdk/<version>/C/`. The rest is in the
+`build_common.rs`, `c/`, and the `.c` and `.h` files from `lzma-sdk/<version>/C/`. The rest is in the
 repository.
 
 ## Imported versions
@@ -28,6 +29,15 @@ repository.
 For `9.20` and `16.04`, `build.rs` compiles a copy of `XzDec.c` with a fix for a double free in
 `MixCoder_Free`. For `16.04` it also compiles a copy of `7zArcIn.c` with a fix for a null pointer
 access when an archive has an empty name property. The snapshots themselves are not changed.
+
+For `19.00` and newer it compiles a copy of `XzEnc.c` with a fix for `Xz_Encode`, which used pointers
+that were not set when block headers had to store the sizes.
+
+For every version `build.rs` compiles a copy of `LzmaEnc.c` with two changes:
+
+- In the fast mode the encoder could write an LZMA2 chunk of more than 2 MiB, which cannot be decoded.
+  The fix limits how far it goes on before it checks the chunk size.
+- `c/LzmaEncStep.c` is added at the end. Its functions code an LZMA stream step by step.
 
 `SzArEx_Open` in `9.20` reads and writes out of bounds on damaged archives. Do not call it on
 untrusted data.

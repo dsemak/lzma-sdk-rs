@@ -1,7 +1,8 @@
 //! Typed `LZMA2` encoder options and builder helpers.
 //!
 //! The wrapper embeds raw `LZMA` options and extends them with `LZMA2`-specific thread and block
-//! controls exposed by the SDK.
+//! controls exposed by the SDK. The SDK is built in single-thread mode, so the thread options do not
+//! change the output.
 
 use std::mem::MaybeUninit;
 
@@ -57,6 +58,10 @@ impl Options {
     }
 
     /// Sets the optional block size in bytes.
+    ///
+    /// Every block starts with a new dictionary, so it does not depend on the blocks before it.
+    /// Without this option the stream is one block. SDK 9.20 and 16.04 use the block size only with
+    /// several threads, so here it has no effect with them.
     pub fn with_block_size(mut self, block_size: u64) -> Self {
         self.block_size = Some(block_size);
         self
@@ -159,6 +164,10 @@ impl OptionsBuilder {
     }
 
     /// Sets the optional block size in bytes.
+    ///
+    /// Every block starts with a new dictionary, so it does not depend on the blocks before it.
+    /// Without this option the stream is one block. SDK 9.20 and 16.04 use the block size only with
+    /// several threads, so here it has no effect with them.
     pub fn block_size(mut self, block_size: u64) -> Self {
         self.options.block_size = Some(block_size);
         self

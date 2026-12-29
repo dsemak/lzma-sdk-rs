@@ -14,6 +14,7 @@ include = [
     "/README.md",
     "/build.rs",
     "/build_common.rs",
+    "/c/*.c",
     "/lzma-sdk/*/C/*.[ch]",
     "/src/**/*.rs",
 ]
