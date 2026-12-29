@@ -541,7 +541,7 @@ mod tests {
     #[cfg(not(any(feature = "sdk-9-20", feature = "sdk-16-04")))]
     #[test]
     fn old_error_does_not_allow_calls_after_a_failed_filter_setup() {
-        let options = XzOptions::default().with_filter(crate::xz::Filter::X86);
+        let options = XzOptions::default().with_filter(crate::BranchFilter::X86);
         let good = compress(&sample_payload(), &options).unwrap().compressed;
         let mut decoder = Decoder::new().unwrap();
         let mut output = [0_u8; 1];

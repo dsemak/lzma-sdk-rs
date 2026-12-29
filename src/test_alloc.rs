@@ -1,4 +1,4 @@
-//! Allocator for tests that need the SDK to run out of memory.
+//! Allocator for tests that need to run out of memory.
 
 use std::cell::Cell;
 use std::ffi::c_void;
@@ -24,12 +24,13 @@ pub(crate) fn alloc() -> *mut lzma_sdk_c_sys::ISzAlloc {
     (&raw const ALLOC).cast_mut()
 }
 
-/// Runs `action` while every SDK allocation on this thread fails.
+/// Runs `action` while every SDK allocation and filter buffer on this thread fails.
 pub(crate) fn without_memory<T>(action: impl FnOnce() -> T) -> T {
     with_allocations(0, action)
 }
 
-/// Runs `action` while SDK allocations on this thread fail after the first `count` ones.
+/// Runs `action` while SDK allocations and filter buffers on this thread fail after the first `count`
+/// ones.
 pub(crate) fn with_allocations<T>(count: usize, action: impl FnOnce() -> T) -> T {
     ALLOCATIONS_LEFT.set(count);
     let result = action();
@@ -37,11 +38,17 @@ pub(crate) fn with_allocations<T>(count: usize, action: impl FnOnce() -> T) -> T
     result
 }
 
+/// Counts an allocation and returns whether it may succeed.
+pub(crate) fn take_allocation() -> bool {
+    let left = ALLOCATIONS_LEFT.get().checked_sub(1);
+    ALLOCATIONS_LEFT.set(left.unwrap_or(0));
+    left.is_some()
+}
+
 unsafe extern "C" fn sz_alloc(p: AllocCallbackPtr, size: usize) -> *mut c_void {
-    let Some(left) = ALLOCATIONS_LEFT.get().checked_sub(1) else {
+    if !take_allocation() {
         return ptr::null_mut();
-    };
-    ALLOCATIONS_LEFT.set(left);
+    }
 
     // SAFETY: `default_alloc` points to a static, and its callback ignores `p`.
     unsafe {

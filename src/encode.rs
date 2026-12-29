@@ -8,6 +8,7 @@ use std::ptr::NonNull;
 use lzma_sdk_c_sys::{CLzmaEncHandle, CLzmaEncProps, ISeqInStream, ISeqOutStream, SRes};
 
 use crate::alloc;
+use crate::chain::FilterChain;
 use crate::error::{map_status, Error, Result};
 use crate::lzma::LZMA_PROPS_SIZE;
 use crate::stream::{InputQueue, OutputQueue};
@@ -26,10 +27,12 @@ pub(crate) struct LzmaEnc {
     input: NonNull<InputQueue>,
     /// Like `input`.
     output: NonNull<OutputQueue>,
+    /// Filters before the input queue.
+    filters: FilterChain,
 }
 
 impl LzmaEnc {
-    pub(crate) fn new(props: &CLzmaEncProps) -> Result<Self> {
+    pub(crate) fn new(props: &CLzmaEncProps, filters: FilterChain) -> Result<Self> {
         // SAFETY: The allocator is a static.
         let handle = unsafe { lzma_sdk_c_sys::LzmaEnc_Create(alloc()) };
         if handle.is_null() {
@@ -39,6 +42,7 @@ impl LzmaEnc {
             handle,
             input: NonNull::from(Box::leak(Box::new(InputQueue::new()))),
             output: NonNull::from(Box::leak(Box::new(OutputQueue::new()))),
+            filters,
         };
 
         // SAFETY: `handle` is a live encoder, and `props` is a valid struct.
@@ -64,6 +68,30 @@ impl LzmaEnc {
         // SAFETY: The pointer comes from a `Box` that is freed on drop. The SDK uses its copy only
         // during calls, and no call runs while `self` is borrowed.
         unsafe { self.input.as_mut() }
+    }
+
+    /// Passes `bytes` through the filters to the input queue. Returns the number of bytes added to the
+    /// queue, which differs because the filters keep some bytes for later.
+    pub(crate) fn push_input(&mut self, bytes: &[u8]) -> Result<usize> {
+        // SAFETY: The same as for `input`.
+        let input = unsafe { self.input.as_mut() };
+        self.filters.push(bytes, &mut |bytes| input.push(bytes))
+    }
+
+    /// Ends the input and returns the number of bytes that this adds to the input queue. May be called
+    /// again.
+    pub(crate) fn end_input(&mut self) -> Result<usize> {
+        // SAFETY: The same as for `input`.
+        let input = unsafe { self.input.as_mut() };
+        let queued = self.filters.finish(&mut |bytes| input.push(bytes))?;
+        input.end();
+        Ok(queued)
+    }
+
+    /// Lets new input follow after [`Self::end_input`]. It does not depend on the input before it.
+    pub(crate) fn restart_input(&mut self) {
+        self.filters.reset();
+        self.input().restart();
     }
 
     pub(crate) fn output(&mut self) -> &mut OutputQueue {
@@ -102,8 +130,8 @@ impl LzmaEnc {
 }
 
 // SAFETY: The encoder owns its memory. It comes from `malloc`, which lets any thread free it. The
-// queues are used only by this encoder. The SDK is built without threads and has no thread-local
-// data.
+// queues are used only by this encoder. The filters are `Send` themselves. The SDK is built without
+// threads and has no thread-local data.
 unsafe impl Send for LzmaEnc {}
 
 impl Drop for LzmaEnc {
@@ -130,7 +158,7 @@ pub(crate) struct Chunk {
 pub(crate) struct Taken {
     /// Number of bytes taken from the caller.
     pub(crate) consumed: usize,
-    /// Number of bytes added to the input queue. A filter may keep some bytes for later.
+    /// Number of bytes added to the input queue. The filters may keep some bytes for later.
     pub(crate) queued: usize,
 }
 
@@ -145,21 +173,19 @@ pub(crate) trait ChunkCoder {
         Self::MAX_INPUT
     }
 
-    /// Moves input to the input queue of `enc`, but not more than `max_size` bytes.
+    /// Moves input through the filters to the input queue of `enc`, but not more than `max_size` bytes.
     fn take_input(&mut self, enc: &mut LzmaEnc, input: &[u8], max_size: usize) -> Result<Taken> {
         let count = input.len().min(max_size);
-        enc.input().push(&input[..count])?;
         Ok(Taken {
             consumed: count,
-            queued: count,
+            queued: enc.push_input(&input[..count])?,
         })
     }
 
     /// Ends the input and returns the number of bytes that this adds to the input queue. May be called
     /// again.
     fn end_input(&mut self, enc: &mut LzmaEnc) -> Result<usize> {
-        enc.input().end();
-        Ok(0)
+        enc.end_input()
     }
 
     /// Codes the next chunk to the output queue of `enc`, which has no bytes for the caller.
@@ -261,7 +287,7 @@ impl<C: ChunkCoder> ChunkEncoder<C> {
 
     /// Accepts as much of `input` as the next chunk may need and returns the number of bytes.
     fn take_input(&mut self, input: &[u8]) -> Result<usize> {
-        // The last bytes from a filter can exceed the limit.
+        // The last bytes from the filters can exceed the limit.
         let max_size = C::MAX_INPUT.saturating_sub(self.available);
         let taken = self.coder.take_input(&mut self.enc, input, max_size)?;
         self.available += taken.queued;
@@ -295,7 +321,28 @@ impl<C: ChunkCoder> ChunkEncoder<C> {
 #[cfg(test)]
 pub(crate) mod testing {
     use super::{ChunkCoder, ChunkEncoder};
-    use crate::{LzmaAction, Result};
+    use crate::{BranchFilter, Filter, LzmaAction, Result};
+
+    pub(crate) const ALL_BRANCH_FILTERS: [BranchFilter; 8] = [
+        BranchFilter::X86,
+        BranchFilter::Arm,
+        BranchFilter::ArmThumb,
+        BranchFilter::Arm64,
+        BranchFilter::PowerPc,
+        BranchFilter::Sparc,
+        BranchFilter::Ia64,
+        BranchFilter::RiscV,
+    ];
+
+    /// Returns all filters that this SDK version has.
+    pub(crate) fn supported_filters() -> Vec<Filter> {
+        let delta = [1, 256].map(|distance| Filter::Delta { distance });
+        let branch = ALL_BRANCH_FILTERS
+            .into_iter()
+            .filter(|filter| filter.is_supported())
+            .map(Filter::from);
+        delta.into_iter().chain(branch).collect()
+    }
 
     impl<C: ChunkCoder> ChunkEncoder<C> {
         /// Makes the encoder code a chunk after `count` more bytes, before all of its input is there.

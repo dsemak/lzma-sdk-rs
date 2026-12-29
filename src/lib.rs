@@ -67,6 +67,8 @@
 //!   buffer may be of any size: keep calling `process()` until `is_finished()` returns `true`. A
 //!   truncated stream ends with [`Error::InputEof`]. For a damaged stream `process()` first returns
 //!   what it has decoded and then the error.
+//! - The `XZ` encoder and the raw encoders and decoders take a list of up to three filters, see
+//!   [`Filter`].
 //! - [`Archive`] needs `sdk-16-04` or newer.
 //! - The vendored SDK is currently built in single-thread mode. Thread options do not change the
 //!   output.
@@ -74,6 +76,7 @@
 
 pub mod alone;
 pub mod archive;
+mod chain;
 pub mod checksum;
 mod decode;
 mod encode;
@@ -90,7 +93,7 @@ pub use alone::{Decoder as AloneDecoder, Encoder as AloneEncoder, LZMA_ALONE_HEA
 pub use archive::{Archive, ArchiveEntry, ArchiveLimits};
 pub use checksum::{crc64, sha256, Crc64, Sha256};
 pub use error::{Error, Result};
-pub use filter::{BranchConverter, BranchFilter, BranchMode, DeltaFilter};
+pub use filter::{BranchConverter, BranchFilter, BranchMode, DeltaFilter, Filter};
 pub use lzma::{
     FinishMode, LzmaAction, LzmaOptions, LzmaOptionsBuilder, LzmaProps, RawDecoder, RawEncoder,
     LZMA_PROPS_SIZE,

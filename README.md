@@ -214,6 +214,42 @@ assert_eq!(restored, payload);
 # Ok::<(), lzma_sdk::Error>(())
 ```
 
+### Filters
+
+Filters change the data before `LZMA` or `LZMA2`, so that executable code or tables compress better.
+The encoders take up to three of them, in the order in which they are applied. A branch filter can have
+a start offset.
+
+```rust
+use lzma_sdk::{
+    BranchFilter, Filter, Lzma2Decoder, Lzma2Encoder, Lzma2Options, LzmaAction, XzOptions,
+};
+
+let filters = [
+    Filter::from(BranchFilter::X86),
+    Filter::Branch { filter: BranchFilter::Arm, start_offset: 0x1000 },
+    Filter::Delta { distance: 4 },
+];
+
+// A `.xz` stream lists its filters, so `Decoder` finds them there.
+let options = XzOptions::default().with_filters(&filters);
+let compressed = lzma_sdk::xz::compress(b"payload", &options)?;
+assert!(compressed.compressed.len() > 32);
+
+// A raw stream does not, so the decoder needs the same list.
+let mut encoder = Lzma2Encoder::with_filters(Lzma2Options::default(), &filters)?;
+let mut encoded = [0_u8; 64];
+let (_, encoded_len) = encoder.process(b"payload", &mut encoded, LzmaAction::Finish)?;
+assert!(encoder.is_finished());
+
+let mut decoder = Lzma2Decoder::with_filters(encoder.property(), &filters)?;
+let mut decoded = [0_u8; 64];
+let (_, decoded_len) =
+    decoder.process(&encoded[..encoded_len], &mut decoded, LzmaAction::Finish)?;
+assert_eq!(&decoded[..decoded_len], b"payload");
+# Ok::<(), lzma_sdk::Error>(())
+```
+
 ## Notes
 
 - Raw `LZMA` gives you typed props plus the usual tuning knobs like algorithm, match finder mode,
@@ -227,8 +263,10 @@ assert_eq!(restored, payload);
   the input. The `XZ` encoder also keeps a few bytes for every block. With
   `XzOptions::with_force_write_sizes_in_header` and a block size it keeps each compressed block in
   memory until the block is complete. Decoding is always incremental.
-- The `XZ` encoder supports all four checks and block sizes with every SDK version. The ARM64
-  filter needs `sdk-23-01` or newer, and the RISC-V filter needs `sdk-26-00`.
+- The `XZ` encoder supports all four checks, block sizes and filter chains with every SDK version. The
+  ARM64 filter needs `sdk-23-01` or newer, and the RISC-V filter needs `sdk-26-00`, for encoding and for
+  decoding.
+- `RawDecoder::with_filters` needs either an end marker in the stream or the size of the data.
 - `process` may use only a part of the input. Repeat the call with the rest.
 - `LzmaAction::Finish` tells an encoder or a decoder that no more input follows. The output buffer may
   be of any size: keep calling `process` until `is_finished()` returns `true`. A truncated stream ends

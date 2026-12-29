@@ -1,19 +1,12 @@
 //! Typed `XZ` encoder options and builder helpers.
 //!
 //! The wrapper combines nested `LZMA2` options with container-level integrity checks, optional
-//! filter-chain configuration, and newer SDK threading controls when available.
+//! filters, and newer SDK threading controls when available.
 
 use std::num::NonZeroU32;
 
 use crate::error::Result;
-#[cfg(any(
-    feature = "sdk-9-20",
-    feature = "sdk-16-04",
-    feature = "sdk-19-00",
-    feature = "sdk-23-01"
-))]
-use crate::Error;
-use crate::Lzma2Options;
+use crate::{Error, Filter, Lzma2Options};
 
 /// Integrity check used by the `XZ` container.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,7 +37,7 @@ impl Check {
 pub(crate) struct EncoderProps {
     pub(crate) lzma2: lzma_sdk_c_sys::CLzma2EncProps,
     pub(crate) check: Check,
-    pub(crate) filter: Filter,
+    pub(crate) filters: Vec<Filter>,
     /// Number of input bytes in a block, or `u64::MAX` if the stream is one block.
     pub(crate) block_size: u64,
     pub(crate) has_sizes_in_header: bool,
@@ -83,37 +76,12 @@ impl RawProps {
     }
 }
 
-/// Optional pre-LZMA2 filter in the `XZ` filter chain.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Filter {
-    /// Use only the default `LZMA2` filter.
-    None,
-    /// Apply the delta filter before `LZMA2`. The distance must be in 1..=256.
-    Delta { distance: u32 },
-    /// Apply the x86 BCJ filter.
-    X86,
-    /// Apply the PowerPC BCJ filter.
-    PowerPc,
-    /// Apply the IA-64 BCJ filter.
-    IA64,
-    /// Apply the ARM BCJ filter.
-    Arm,
-    /// Apply the ARM Thumb BCJ filter.
-    ArmThumb,
-    /// Apply the SPARC BCJ filter.
-    Sparc,
-    /// Apply the ARM64 BCJ filter.
-    Arm64,
-    /// Apply the RISC-V BCJ filter.
-    RiscV,
-}
-
 /// High-level `XZ` encoder options.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Options {
     lzma2: Lzma2Options,
     check: Check,
-    filter: Filter,
+    filters: Vec<Filter>,
     block_size: Option<u64>,
     num_thread_groups: Option<u32>,
     num_total_threads: Option<u32>,
@@ -128,7 +96,7 @@ impl Default for Options {
         Self {
             lzma2: Lzma2Options::default(),
             check: Check::Crc32,
-            filter: Filter::None,
+            filters: Vec::new(),
             block_size: None,
             num_thread_groups: None,
             num_total_threads: None,
@@ -160,9 +128,16 @@ impl Options {
         self
     }
 
-    /// Sets the optional pre-`LZMA2` filter.
-    pub fn with_filter(mut self, filter: Filter) -> Self {
-        self.filter = filter;
+    /// Applies one filter before `LZMA2`. This replaces all filters set before.
+    pub fn with_filter(self, filter: impl Into<Filter>) -> Self {
+        self.with_filters(&[filter.into()])
+    }
+
+    /// Sets the filters before `LZMA2`, in the order in which they are applied.
+    ///
+    /// There may be up to three. The encoder checks them when it is created.
+    pub fn with_filters(mut self, filters: &[Filter]) -> Self {
+        self.filters = filters.to_vec();
         self
     }
 
@@ -246,7 +221,7 @@ impl Options {
         Ok(EncoderProps {
             lzma2,
             check: self.check,
-            filter: self.filter,
+            filters: self.filters.clone(),
             block_size,
             has_sizes_in_header: self.force_write_sizes_in_header && block_size != u64::MAX,
         })
@@ -256,7 +231,7 @@ impl Options {
     #[cfg(any(feature = "sdk-19-00", feature = "sdk-23-01", feature = "sdk-26-00"))]
     pub(crate) fn to_encoder_props(&self) -> Result<EncoderProps> {
         // Both block sizes use 0 for automatic and `u64::MAX` for one block.
-        let props = self.to_raw_props()?;
+        let props = self.to_raw_props_without_filters()?;
         let mut lzma2 = props.lzma2Props;
         let block_size = match (props.blockSize, lzma2.blockSize) {
             (0, 0) => u64::MAX,
@@ -268,7 +243,7 @@ impl Options {
         Ok(EncoderProps {
             lzma2,
             check: self.check,
-            filter: self.filter,
+            filters: self.filters.clone(),
             block_size,
             has_sizes_in_header: self.force_write_sizes_in_header && block_size != u64::MAX,
         })
@@ -286,7 +261,7 @@ impl Options {
             ));
         }
 
-        if self.filter != Filter::None {
+        if !self.filters.is_empty() {
             return Err(Error::UnsupportedFeature(
                 "custom XZ filters require sdk-16-04 or newer".into(),
             ));
@@ -327,69 +302,27 @@ impl Options {
             ));
         }
 
-        let mut filter_props = std::mem::MaybeUninit::<lzma_sdk_c_sys::CXzFilterProps>::zeroed();
-
-        // SAFETY: `filter_props` points to valid storage for the SDK to initialize with defaults.
-        unsafe {
-            lzma_sdk_c_sys::XzFilterProps_Init(filter_props.as_mut_ptr());
-        }
-
-        // SAFETY: `XzFilterProps_Init` populated the struct with valid defaults.
-        let mut filter_props = unsafe { filter_props.assume_init() };
-
-        let has_filter = match self.filter {
-            Filter::None => false,
-            Filter::Delta { distance } => {
-                filter_props.id = lzma_sdk_c_sys::XZ_ID_Delta;
-                filter_props.delta = distance;
-                true
-            }
-            Filter::X86 => {
-                filter_props.id = lzma_sdk_c_sys::XZ_ID_X86;
-                true
-            }
-            Filter::PowerPc => {
-                filter_props.id = lzma_sdk_c_sys::XZ_ID_PPC;
-                true
-            }
-            Filter::IA64 => {
-                filter_props.id = lzma_sdk_c_sys::XZ_ID_IA64;
-                true
-            }
-            Filter::Arm => {
-                filter_props.id = lzma_sdk_c_sys::XZ_ID_ARM;
-                true
-            }
-            Filter::ArmThumb => {
-                filter_props.id = lzma_sdk_c_sys::XZ_ID_ARMT;
-                true
-            }
-            Filter::Sparc => {
-                filter_props.id = lzma_sdk_c_sys::XZ_ID_SPARC;
-                true
-            }
-            Filter::Arm64 => {
-                return Err(Error::UnsupportedFeature(
-                    "ARM64 XZ filters require sdk-23-01 or newer".into(),
-                ));
-            }
-            Filter::RiscV => {
-                return Err(Error::UnsupportedFeature(
-                    "RISC-V XZ filters require sdk-26-00 or newer".into(),
-                ));
-            }
-        };
-
         Ok(RawProps {
             lzma2_props: self.lzma2.to_raw_props(),
-            filter_props: has_filter.then_some(filter_props),
+            filter_props: self.to_filter_props()?,
             check_id: self.check.id().into(),
         })
     }
 
     /// Converts these options into the raw SDK encoder properties structure.
+    ///
+    /// Fails if there is more than one filter, even though [`Encoder`](crate::Encoder) supports it.
     #[cfg(any(feature = "sdk-19-00", feature = "sdk-23-01", feature = "sdk-26-00"))]
     pub fn to_raw_props(&self) -> Result<lzma_sdk_c_sys::CXzProps> {
+        let mut props = self.to_raw_props_without_filters()?;
+        if let Some(filter_props) = self.to_filter_props()? {
+            props.filterProps = filter_props;
+        }
+        Ok(props)
+    }
+
+    #[cfg(any(feature = "sdk-19-00", feature = "sdk-23-01", feature = "sdk-26-00"))]
+    fn to_raw_props_without_filters(&self) -> Result<lzma_sdk_c_sys::CXzProps> {
         let mut props = std::mem::MaybeUninit::<lzma_sdk_c_sys::CXzProps>::zeroed();
 
         // SAFETY: `props` is valid storage for the SDK to initialize with defaults.
@@ -439,42 +372,33 @@ impl Options {
             props.reduceSize = reduce_size;
         }
 
-        // SAFETY: `props` points to a live filter props struct that the SDK initializes in place.
-        unsafe {
-            lzma_sdk_c_sys::XzFilterProps_Init(&mut props.filterProps);
-        }
-
-        match self.filter {
-            Filter::None => {}
-            Filter::Delta { distance } => {
-                props.filterProps.id = lzma_sdk_c_sys::XZ_ID_Delta;
-                props.filterProps.delta = distance;
-            }
-            Filter::X86 => props.filterProps.id = lzma_sdk_c_sys::XZ_ID_X86,
-            Filter::PowerPc => props.filterProps.id = lzma_sdk_c_sys::XZ_ID_PPC,
-            Filter::IA64 => props.filterProps.id = lzma_sdk_c_sys::XZ_ID_IA64,
-            Filter::Arm => props.filterProps.id = lzma_sdk_c_sys::XZ_ID_ARM,
-            Filter::ArmThumb => props.filterProps.id = lzma_sdk_c_sys::XZ_ID_ARMT,
-            Filter::Sparc => props.filterProps.id = lzma_sdk_c_sys::XZ_ID_SPARC,
-            #[cfg(any(feature = "sdk-23-01", feature = "sdk-26-00"))]
-            Filter::Arm64 => props.filterProps.id = lzma_sdk_c_sys::XZ_ID_ARM64,
-            #[cfg(any(feature = "sdk-19-00", feature = "sdk-16-04"))]
-            Filter::Arm64 => {
-                return Err(Error::UnsupportedFeature(
-                    "ARM64 XZ filters require sdk-23-01 or newer".into(),
-                ));
-            }
-            #[cfg(feature = "sdk-26-00")]
-            Filter::RiscV => props.filterProps.id = lzma_sdk_c_sys::XZ_ID_RISCV,
-            #[cfg(any(feature = "sdk-19-00", feature = "sdk-23-01", feature = "sdk-16-04"))]
-            Filter::RiscV => {
-                return Err(Error::UnsupportedFeature(
-                    "RISC-V XZ filters require sdk-26-00 or newer".into(),
-                ));
-            }
-        }
-
         Ok(props)
+    }
+
+    /// Returns the filter for `Xz_Encode`, which takes only one.
+    #[cfg(not(feature = "sdk-9-20"))]
+    fn to_filter_props(&self) -> Result<Option<lzma_sdk_c_sys::CXzFilterProps>> {
+        let filter = match self.filters.as_slice() {
+            [] => return Ok(None),
+            [filter] => *filter,
+            _ => {
+                return Err(Error::UnsupportedFeature(
+                    "the raw XZ props have room for only one filter".into(),
+                ));
+            }
+        };
+        filter.check()?;
+
+        let (delta, ip) = match filter {
+            Filter::Delta { distance } => (distance, 0),
+            Filter::Branch { start_offset, .. } => (0, start_offset),
+        };
+        Ok(Some(lzma_sdk_c_sys::CXzFilterProps {
+            id: filter.id().into(),
+            delta,
+            ip,
+            ipDefined: (ip != 0).into(),
+        }))
     }
 }
 
@@ -496,9 +420,16 @@ impl OptionsBuilder {
         self
     }
 
-    /// Sets the optional pre-`LZMA2` filter.
-    pub fn filter(mut self, filter: Filter) -> Self {
-        self.options.filter = filter;
+    /// Applies one filter before `LZMA2`. This replaces all filters set before.
+    pub fn filter(self, filter: impl Into<Filter>) -> Self {
+        self.filters(&[filter.into()])
+    }
+
+    /// Sets the filters before `LZMA2`, in the order in which they are applied.
+    ///
+    /// There may be up to three. The encoder checks them when it is created.
+    pub fn filters(mut self, filters: &[Filter]) -> Self {
+        self.options = self.options.with_filters(filters);
         self
     }
 
@@ -566,15 +497,8 @@ mod tests {
     #[cfg(any(feature = "sdk-23-01", feature = "sdk-26-00"))]
     use std::num::NonZeroU32;
 
-    #[cfg(any(
-        feature = "sdk-9-20",
-        feature = "sdk-16-04",
-        feature = "sdk-19-00",
-        feature = "sdk-23-01"
-    ))]
-    use crate::Error;
-
-    use super::{Check, Filter, Options};
+    use super::{Check, Options};
+    use crate::{BranchFilter, Error, Filter};
 
     #[test]
     fn default_options_match_documented_defaults() {
@@ -582,7 +506,7 @@ mod tests {
 
         assert_eq!(options.lzma2, crate::Lzma2Options::default());
         assert_eq!(options.check, Check::Crc32);
-        assert_eq!(options.filter, Filter::None);
+        assert!(options.filters.is_empty());
         assert_eq!(options.block_size, None);
         assert_eq!(options.num_thread_groups, None);
         assert_eq!(options.num_total_threads, None);
@@ -590,6 +514,31 @@ mod tests {
         assert_eq!(options.num_block_threads_max, None);
         assert!(!options.force_write_sizes_in_header);
         assert_eq!(options.reduce_size, None);
+    }
+
+    #[cfg(not(feature = "sdk-9-20"))]
+    #[test]
+    fn raw_props_hold_one_valid_filter() {
+        let delta = Filter::Delta { distance: 1 };
+        let result = Options::default().with_filters(&[delta; 2]).to_raw_props();
+        assert!(matches!(result.err(), Some(Error::UnsupportedFeature(_))));
+
+        let filter = Filter::Branch {
+            filter: BranchFilter::Arm,
+            start_offset: 2,
+        };
+        let result = Options::default().with_filter(filter).to_raw_props();
+        assert!(matches!(result.err(), Some(Error::InvalidOption { .. })));
+    }
+
+    #[test]
+    fn a_single_filter_replaces_the_chain() {
+        let delta = Filter::Delta { distance: 2 };
+        let options = Options::builder()
+            .filters(&[delta; 3])
+            .filter(BranchFilter::X86)
+            .build();
+        assert_eq!(options.filters, [BranchFilter::X86.into()]);
     }
 
     #[cfg(feature = "sdk-9-20")]
@@ -625,32 +574,40 @@ mod tests {
             Error::UnsupportedFeature("advanced XZ props require sdk-19-00 or newer".into())
         );
 
-        let unsupported_arm64 = Options::default().with_filter(Filter::Arm64).to_raw_props();
+        let unsupported_arm64 = Options::default()
+            .with_filter(BranchFilter::Arm64)
+            .to_raw_props();
         assert_eq!(
             unsupported_arm64.unwrap_err(),
-            Error::UnsupportedFeature("ARM64 XZ filters require sdk-23-01 or newer".into())
+            Error::UnsupportedFeature("ARM64 branch filters require sdk-23-01 or newer".into())
         );
 
-        let unsupported_riscv = Options::default().with_filter(Filter::RiscV).to_raw_props();
+        let unsupported_riscv = Options::default()
+            .with_filter(BranchFilter::RiscV)
+            .to_raw_props();
         assert_eq!(
             unsupported_riscv.unwrap_err(),
-            Error::UnsupportedFeature("RISC-V XZ filters require sdk-26-00 or newer".into())
+            Error::UnsupportedFeature("RISC-V branch filters require sdk-26-00 or newer".into())
         );
     }
 
     #[cfg(feature = "sdk-19-00")]
     #[test]
     fn sdk_19_00_rejects_newer_xz_features() {
-        let unsupported_arm64 = Options::default().with_filter(Filter::Arm64).to_raw_props();
+        let unsupported_arm64 = Options::default()
+            .with_filter(BranchFilter::Arm64)
+            .to_raw_props();
         assert_eq!(
             unsupported_arm64.unwrap_err(),
-            Error::UnsupportedFeature("ARM64 XZ filters require sdk-23-01 or newer".into())
+            Error::UnsupportedFeature("ARM64 branch filters require sdk-23-01 or newer".into())
         );
 
-        let unsupported_riscv = Options::default().with_filter(Filter::RiscV).to_raw_props();
+        let unsupported_riscv = Options::default()
+            .with_filter(BranchFilter::RiscV)
+            .to_raw_props();
         assert_eq!(
             unsupported_riscv.unwrap_err(),
-            Error::UnsupportedFeature("RISC-V XZ filters require sdk-26-00 or newer".into())
+            Error::UnsupportedFeature("RISC-V branch filters require sdk-26-00 or newer".into())
         );
 
         let unsupported_thread_groups = Options::default().with_num_thread_groups(2).to_raw_props();

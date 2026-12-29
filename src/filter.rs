@@ -63,6 +63,90 @@ impl BranchFilter {
     }
 }
 
+/// A filter that changes the data before `LZMA` or `LZMA2`, so that it compresses better.
+///
+/// The encoders take a list of up to three filters. The first one gets the original data, and each
+/// of the others gets the output of the one before it. A decoder needs the same list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Filter {
+    /// Replaces each byte with its difference to the byte `distance` bytes before it.
+    Delta {
+        /// The distance in bytes, from 1 to 256.
+        distance: u32,
+    },
+    /// Converts the branch addresses in executable code, also known as BCJ. A [`BranchFilter`] can be
+    /// turned into this filter with a start offset of 0.
+    Branch {
+        /// The instruction set of the code.
+        filter: BranchFilter,
+        /// Address of the first byte of the data. It must be a multiple of 16 for IA-64, of 4 for
+        /// ARM, ARM64, PowerPC and SPARC, and of 2 for ARM Thumb and RISC-V.
+        start_offset: u32,
+    },
+}
+
+impl From<BranchFilter> for Filter {
+    fn from(filter: BranchFilter) -> Self {
+        Self::Branch {
+            filter,
+            start_offset: 0,
+        }
+    }
+}
+
+impl Filter {
+    /// Checks the options and that the selected SDK version has the filter.
+    pub(crate) fn check(self) -> Result<()> {
+        match self {
+            Self::Delta { distance } => check_distance(distance),
+            Self::Branch {
+                filter,
+                start_offset,
+            } => {
+                if let Some(message) = filter.unsupported_message() {
+                    return Err(Error::UnsupportedFeature(message.to_string()));
+                }
+                let alignment = branch_alignment(filter);
+                if start_offset as usize % alignment != 0 {
+                    return Err(invalid_option(
+                        "start_offset".to_string(),
+                        format!("start offset must be a multiple of {alignment}"),
+                    ));
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Returns the filter ID of the `.xz` format.
+    pub(crate) fn id(self) -> u8 {
+        match self {
+            Self::Delta { .. } => 3,
+            Self::Branch { filter, .. } => match filter {
+                BranchFilter::X86 => 4,
+                BranchFilter::PowerPc => 5,
+                BranchFilter::Ia64 => 6,
+                BranchFilter::Arm => 7,
+                BranchFilter::ArmThumb => 8,
+                BranchFilter::Sparc => 9,
+                BranchFilter::Arm64 => 10,
+                BranchFilter::RiscV => 11,
+            },
+        }
+    }
+
+    /// Returns the filter properties of the `.xz` format. The filter must be valid.
+    pub(crate) fn properties(self) -> Vec<u8> {
+        match self {
+            Self::Delta { distance } => vec![(distance - 1) as u8],
+            Self::Branch {
+                start_offset: 0, ..
+            } => Vec::new(),
+            Self::Branch { start_offset, .. } => start_offset.to_le_bytes().to_vec(),
+        }
+    }
+}
+
 /// BranchConverter implements a stateful, incremental branch instruction code transformer for
 /// various architectures. Used for branch conversion filters that operate in-place on byte buffers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -272,8 +356,8 @@ fn convert_branch(data: &mut [u8], pc: u32, filter: BranchFilter, encode: bool) 
     }
 }
 
-/// Returns the alignment of the data that the SDK needs for `filter`, from the table in `Bra.h`.
-#[cfg(any(feature = "sdk-23-01", feature = "sdk-26-00"))]
+/// Returns the alignment of the instructions of `filter`, from the table in `Bra.h`. Since 23.01 the
+/// SDK needs data with this alignment.
 fn branch_alignment(filter: BranchFilter) -> usize {
     match filter {
         BranchFilter::X86 => 1,
@@ -380,6 +464,16 @@ fn unsupported_branch_filter(message: &str) -> ! {
     panic!("{message}")
 }
 
+fn check_distance(distance: u32) -> Result<()> {
+    if !(1..=256).contains(&distance) {
+        return Err(invalid_option(
+            "distance".to_string(),
+            "delta distance must be in 1..=256".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 /// DeltaFilter implements a general stateful delta filter for binary data, useful for
 /// data that exhibits repeatable values at regular intervals (e.g., image, sound samples).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -405,12 +499,7 @@ impl DeltaFilter {
     ///
     /// Returns an error if the supplied `distance` is outside the valid range.
     pub fn new(distance: u32) -> Result<Self> {
-        if !(1..=256).contains(&distance) {
-            return Err(invalid_option(
-                "distance".to_string(),
-                "delta distance must be in 1..=256".to_string(),
-            ));
-        }
+        check_distance(distance)?;
 
         // Pre-clear state and call SDK initializer.
         let mut filter = Self {
@@ -488,7 +577,7 @@ fn ptr_diff(start: *mut u8, end: *mut u8) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use crate::encode::testing::branch_heavy_data;
+    use crate::encode::testing::{branch_heavy_data, ALL_BRANCH_FILTERS};
     use crate::Error;
 
     use super::{BranchConverter, BranchFilter, BranchMode, DeltaFilter};
@@ -522,20 +611,9 @@ mod tests {
         assert_eq!(encoded, original);
     }
 
-    const ALL_FILTERS: [BranchFilter; 8] = [
-        BranchFilter::X86,
-        BranchFilter::Arm,
-        BranchFilter::ArmThumb,
-        BranchFilter::Arm64,
-        BranchFilter::PowerPc,
-        BranchFilter::Sparc,
-        BranchFilter::Ia64,
-        BranchFilter::RiscV,
-    ];
-
     #[test]
     fn conversion_does_not_depend_on_alignment() {
-        for filter in ALL_FILTERS
+        for filter in ALL_BRANCH_FILTERS
             .into_iter()
             .filter(|filter| filter.is_supported())
         {
@@ -598,7 +676,7 @@ mod tests {
 
     #[test]
     fn try_new_accepts_only_supported_filters() {
-        for filter in ALL_FILTERS {
+        for filter in ALL_BRANCH_FILTERS {
             let converter = BranchConverter::try_new(filter, BranchMode::Decode, 0);
             if filter.is_supported() {
                 converter.unwrap().transform_in_place(&mut [0_u8; 32]);

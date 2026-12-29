@@ -7,11 +7,12 @@ mod container;
 mod decoder;
 mod encoder;
 mod options;
-mod prefilter;
 
+pub use options::Check;
 pub use options::Options as XzOptions;
 pub use options::OptionsBuilder as XzOptionsBuilder;
-pub use options::{Check, Filter};
+
+pub use crate::filter::Filter;
 
 pub use decoder::Decoder;
 

@@ -5,9 +5,10 @@
 use std::mem::MaybeUninit;
 
 use crate::alloc;
+use crate::chain::FilterDecoder;
 use crate::decode::{Progress, Step, StepState};
 use crate::error::{map_status, Error, Result};
-use crate::{FinishMode, LzmaAction, LzmaProps};
+use crate::{Filter, FinishMode, LzmaAction, LzmaProps};
 
 /// Outcome reported by raw `LZMA` decoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,8 +64,10 @@ pub struct Decoder {
     state: lzma_sdk_c_sys::CLzmaDec,
     allocated: bool,
     end: StreamEnd,
-    /// Number of bytes decoded by the SDK, with the byte that [`Progress`] may hold back.
+    /// Number of bytes decoded by the SDK, with the bytes that the filters and [`Progress`] may hold
+    /// back.
     decoded: u64,
+    filters: Option<FilterDecoder>,
     progress: Progress,
 }
 
@@ -84,6 +87,34 @@ impl Decoder {
     /// Returns an error if the SDK cannot allocate or initialize the decoder.
     pub fn new(props: &LzmaProps) -> Result<Self> {
         Self::with_end(props, StreamEnd::MarkerOrInputEnd)
+    }
+
+    /// Creates a new raw `LZMA` decoder for a stream that was encoded with `filters`.
+    ///
+    /// Unlike with [`Self::new`], the end of the stream must be known, because the last bytes of the
+    /// data are not converted by a branch filter.
+    ///
+    /// If the stream is damaged or truncated, up to 15 decoded bytes that a branch filter could not
+    /// convert are left out for each filter.
+    ///
+    /// # Arguments
+    ///
+    /// * `props` - The properties to use for the decoding.
+    /// * `filters` - The same list as for [`RawEncoder::with_filters`](crate::RawEncoder::with_filters).
+    /// * `size` - The size of the decoded data, or `None` if the stream has an end marker. A stream of
+    ///   known size may have a marker too.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Self::new`], [`Error::InvalidOption`](crate::Error::InvalidOption) if
+    /// there are more than three filters or a filter has an option that is not valid, or
+    /// [`Error::UnsupportedFeature`](crate::Error::UnsupportedFeature) if the selected SDK version does
+    /// not have a filter.
+    pub fn with_filters(props: &LzmaProps, filters: &[Filter], size: Option<u64>) -> Result<Self> {
+        let filters = FilterDecoder::new(filters)?;
+        let mut decoder = Self::with_end(props, size.map_or(StreamEnd::Marker, StreamEnd::Size))?;
+        decoder.filters = filters;
+        Ok(decoder)
     }
 
     /// Creates a new raw `LZMA` decoder for a stream that ends as described by `end`.
@@ -114,6 +145,7 @@ impl Decoder {
             allocated: true,
             end,
             decoded: 0,
+            filters: None,
             progress: Progress::default(),
         };
 
@@ -130,6 +162,9 @@ impl Decoder {
         }
 
         self.decoded = 0;
+        if let Some(filters) = &mut self.filters {
+            filters.reset();
+        }
         self.progress.reset(None);
     }
 
@@ -154,9 +189,10 @@ impl Decoder {
     /// `input`. The output may be of any size: repeat the call with the input that is left until
     /// [`Self::is_finished`] returns `true`.
     ///
-    /// A stream without an end marker does not say where it ends. It counts as finished when all
-    /// input is used with [`LzmaAction::Finish`](crate::LzmaAction::Finish), `output` is full, and
-    /// the data may end there. This has two effects:
+    /// With [`Self::new`] the decoder does not know where a stream without an end marker ends. It
+    /// counts as finished when all input is used with
+    /// [`LzmaAction::Finish`](crate::LzmaAction::Finish), `output` is full, and the data may end
+    /// there. This has two effects:
     ///
     /// * If `output` has room left after the last byte, the data is written, but the next call fails
     ///   with [`Error::InputEof`](crate::error::Error::InputEof). So does a call with room in
@@ -192,9 +228,14 @@ impl Decoder {
         let state = &mut self.state;
         let decoded = &mut self.decoded;
         let end = self.end;
+        let filters = &mut self.filters;
+        let mut decode = |input: &[u8], output: &mut [u8]| {
+            decode_step(state, decoded, end, input, output, action)
+        };
         self.progress
-            .process(input, output, action, |input, output| {
-                decode_step(state, decoded, end, input, output, action)
+            .process(input, output, action, |input, output| match filters {
+                Some(filters) => filters.decode(input, output, &mut decode),
+                None => decode(input, output),
             })
     }
 
@@ -218,7 +259,7 @@ impl Decoder {
 
 // SAFETY: The decoder owns `probs` and `dic`. They come from `malloc`, which lets any thread free
 // them. `buf` may still point to old input or into the state after a call, but the SDK sets it again
-// before it reads it. The SDK has no thread-local data.
+// before it reads it. The SDK has no thread-local data. The filters are `Send` themselves.
 unsafe impl Send for Decoder {}
 
 impl Drop for Decoder {

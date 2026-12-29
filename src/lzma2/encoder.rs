@@ -3,12 +3,13 @@
 use std::ptr;
 use std::slice;
 
+use crate::chain::FilterChain;
 use crate::encode::{Chunk, ChunkCoder, ChunkEncoder, LzmaEnc, LOOKAHEAD};
 use crate::error::{map_status, Error, Result};
 #[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04"))]
 use crate::stream::SliceInStream;
 use crate::stream::VecOutStream;
-use crate::{alloc, Lzma2Options, Lzma2Property, LzmaAction};
+use crate::{alloc, Filter, Lzma2Options, Lzma2Property, LzmaAction};
 
 /// Slack added to the input length to allocate the output buffer.
 const ENCODE_OUTPUT_CAPACITY_SLACK: usize = 1024;
@@ -111,6 +112,7 @@ impl Lzma2ChunkCoder {
     /// Creates a coder with its SDK encoder, and returns the property byte that a decoder needs.
     pub(crate) fn create(
         mut props: lzma_sdk_c_sys::CLzma2EncProps,
+        filters: FilterChain,
     ) -> Result<(LzmaEnc, Self, Lzma2Property)> {
         let property = EncoderHandle::new(&props)?.property();
 
@@ -123,7 +125,7 @@ impl Lzma2ChunkCoder {
         #[cfg(not(any(feature = "sdk-9-20", feature = "sdk-16-04")))]
         let block_size = props.blockSize;
 
-        let mut enc = LzmaEnc::new(&props.lzmaProps)?;
+        let mut enc = LzmaEnc::new(&props.lzmaProps, filters)?;
         let coder = Self::new(&mut enc, block_size)?;
         Ok((enc, coder, property))
     }
@@ -334,7 +336,24 @@ impl Encoder {
     /// Returns [`Error::Param`] if the SDK does not accept the options, for example if `lc` and `lp`
     /// together are more than 4, or [`Error::Mem`] if there is not enough memory.
     pub fn new(options: Lzma2Options) -> Result<Self> {
-        let (enc, coder, property) = Lzma2ChunkCoder::create(options.to_raw_props())?;
+        Self::with_filters(options, &[])
+    }
+
+    /// Creates an `LZMA2` encoder that passes the input through `filters` first.
+    ///
+    /// # Arguments
+    ///
+    /// * `options` - The options as for [`Self::new`].
+    /// * `filters` - Up to three filters in the order in which they are applied.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Self::new`], [`Error::InvalidOption`] if there are more than three
+    /// filters or a filter has an option that is not valid, or [`Error::UnsupportedFeature`] if the
+    /// selected SDK version does not have a filter.
+    pub fn with_filters(options: Lzma2Options, filters: &[Filter]) -> Result<Self> {
+        let filters = FilterChain::encoder(filters)?;
+        let (enc, coder, property) = Lzma2ChunkCoder::create(options.to_raw_props(), filters)?;
         Ok(Self {
             inner: ChunkEncoder::new(enc, coder),
             property,
@@ -480,6 +499,7 @@ mod tests {
     use super::{
         compress, Encoder, EncoderHandle, Lzma2ChunkCoder, MAX_CHUNK_INPUT, MAX_CHUNK_SIZE,
     };
+    use crate::chain::FilterChain;
     use crate::encode::testing::{better_matches, mixed, noise, run_stream, text};
     use crate::encode::LzmaEnc;
     use crate::lzma::{
@@ -679,7 +699,8 @@ mod tests {
     #[test]
     fn a_chunk_that_resets_the_state_can_follow_a_cut_run() {
         let data = better_matches(70_000, 9_000);
-        let mut enc = LzmaEnc::new(&fast_options().to_raw_props().lzmaProps).unwrap();
+        let filters = FilterChain::encoder(&[]).unwrap();
+        let mut enc = LzmaEnc::new(&fast_options().to_raw_props().lzmaProps, filters).unwrap();
         let mut coder = Lzma2ChunkCoder::new(&mut enc, u64::MAX).unwrap();
         enc.input().push(&data).unwrap();
         enc.input().end();

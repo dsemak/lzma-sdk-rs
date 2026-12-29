@@ -3,6 +3,7 @@
 //! The SDK only codes the `LZMA2` data. Everything around it is written here, because `Xz_Encode`
 //! needs all of its input in one call.
 
+use crate::chain::FilterChain;
 use crate::encode::{Chunk, ChunkCoder, ChunkEncoder, LzmaEnc, Taken};
 use crate::error::{Error, Result};
 use crate::lzma2::Lzma2ChunkCoder;
@@ -12,7 +13,6 @@ use super::container::{
     block_header, padding_size, stream_header, BlockCheck, BlockSizes, FilterFlags, Index,
     MAX_BLOCK_HEADER_SIZE,
 };
-use super::prefilter::PreFilter;
 use super::Check;
 
 /// Filter ID of LZMA2.
@@ -41,7 +41,6 @@ struct Block {
 struct XzChunkCoder {
     lzma2: Lzma2ChunkCoder,
     check: Check,
-    prefilter: Option<PreFilter>,
     filter_flags: FilterFlags,
     /// Number of input bytes in a block, or `u64::MAX` if the stream is one block.
     block_size: u64,
@@ -53,11 +52,8 @@ struct XzChunkCoder {
 
 impl XzChunkCoder {
     fn start_block(&mut self, enc: &mut LzmaEnc) {
-        if let Some(prefilter) = &mut self.prefilter {
-            prefilter.reset();
-        }
         self.lzma2.restart();
-        enc.input().restart();
+        enc.restart_input();
         self.block = Some(Block {
             check: BlockCheck::new(self.check),
             header_size: None,
@@ -79,13 +75,8 @@ impl XzChunkCoder {
             return Ok(0);
         }
 
-        let queued = match &mut self.prefilter {
-            Some(prefilter) => prefilter.finish(enc.input())?,
-            None => 0,
-        };
-        enc.input().end();
         block.is_input_ended = true;
-        Ok(queued)
+        enc.end_input()
     }
 
     /// Writes what follows the LZMA2 data of `block` and adds the block to the index.
@@ -148,13 +139,7 @@ impl ChunkCoder for XzChunkCoder {
         block.sizes.uncompressed += count as u64;
         let is_full = block.sizes.uncompressed == self.block_size;
         taken.consumed = count;
-        taken.queued = match &mut self.prefilter {
-            Some(prefilter) => prefilter.push(input, enc.input())?,
-            None => {
-                enc.input().push(input)?;
-                count
-            }
-        };
+        taken.queued = enc.push_input(input)?;
         if is_full {
             taken.queued += self.end_block_input(enc)?;
         }
@@ -221,20 +206,22 @@ impl Encoder {
     /// # Errors
     ///
     /// Returns [`Error::UnsupportedFeature`] if the selected SDK version does not have an option,
-    /// [`Error::InvalidOption`] if the distance of the delta filter is not in 1..=256,
-    /// [`Error::Param`] if the SDK does not accept the options, for example if `lc` and `lp` together
-    /// are more than 4, or [`Error::Mem`] if there is not enough memory.
+    /// [`Error::InvalidOption`] if there are more than three filters, or if a delta distance or a start
+    /// offset is not valid, [`Error::Param`] if the SDK does not accept the options, for example if
+    /// `lc` and `lp` together are more than 4, or [`Error::Mem`] if there is not enough memory.
     pub fn new(options: XzOptions) -> Result<Self> {
         let props = options.to_encoder_props()?;
+        let filters = FilterChain::encoder(&props.filters)?;
+        let (enc, lzma2, property) = Lzma2ChunkCoder::create(props.lzma2, filters)?;
         let mut filter_flags = FilterFlags::new();
-        let prefilter = PreFilter::new(props.filter, &mut filter_flags)?;
-        let (enc, lzma2, property) = Lzma2ChunkCoder::create(props.lzma2)?;
+        for filter in &props.filters {
+            filter_flags.push(filter.id().into(), &filter.properties());
+        }
         filter_flags.push(LZMA2_ID, &[property.raw()]);
 
         let coder = XzChunkCoder {
             lzma2,
             check: props.check,
-            prefilter,
             filter_flags,
             block_size: props.block_size,
             has_sizes_in_header: props.has_sizes_in_header,
@@ -335,7 +322,9 @@ mod tests {
     use std::ops::Range;
 
     use super::{compress, Encoder};
-    use crate::encode::testing::{branch_heavy_data, mixed, noise, run_stream, text};
+    use crate::encode::testing::{
+        branch_heavy_data, mixed, noise, run_stream, supported_filters, text, ALL_BRANCH_FILTERS,
+    };
     use crate::encode::ChunkCoder;
     use crate::lzma::{
         Algorithm, CompressionLevel, LiteralContextBits, LiteralPosBits, MatchFinderMode,
@@ -343,10 +332,10 @@ mod tests {
     use crate::lzma2::Lzma2ChunkCoder;
     use crate::stream::{SliceInStream, VecOutStream};
     use crate::test_alloc::{with_allocations, without_memory};
-    use crate::xz::{Check, Filter};
+    use crate::xz::Check;
     use crate::{
-        crc32, crc64, sha256, BranchFilter, Decoder, Error, Lzma2Options, LzmaAction, LzmaOptions,
-        XzOptions,
+        crc32, crc64, sha256, BranchFilter, Decoder, Error, Filter, Lzma2Options, LzmaAction,
+        LzmaOptions, XzOptions,
     };
 
     const CHECKS: [Check; 4] = [Check::None, Check::Crc32, Check::Crc64, Check::Sha256];
@@ -621,27 +610,6 @@ mod tests {
         XzOptions::default().with_lzma2_options(fast_lzma2(1 << 16))
     }
 
-    /// Returns all filters that this SDK version has.
-    fn filters() -> Vec<Filter> {
-        let mut filters = vec![
-            Filter::Delta { distance: 1 },
-            Filter::Delta { distance: 256 },
-            Filter::X86,
-            Filter::PowerPc,
-            Filter::IA64,
-            Filter::Arm,
-            Filter::ArmThumb,
-            Filter::Sparc,
-        ];
-        if BranchFilter::Arm64.is_supported() {
-            filters.push(Filter::Arm64);
-        }
-        if BranchFilter::RiscV.is_supported() {
-            filters.push(Filter::RiscV);
-        }
-        filters
-    }
-
     #[test]
     fn output_equals_the_sdk_for_any_split() {
         let sizes = [(usize::MAX, 1 << 16), (4099, 777)];
@@ -669,7 +637,14 @@ mod tests {
     #[cfg(not(feature = "sdk-9-20"))]
     #[test]
     fn output_equals_the_sdk_with_every_filter() {
-        for filter in filters() {
+        let offsets = supported_filters().into_iter().map(|filter| match filter {
+            Filter::Branch { filter, .. } => Filter::Branch {
+                filter,
+                start_offset: 0xffff_fff0,
+            },
+            delta => delta,
+        });
+        for filter in supported_filters().into_iter().chain(offsets) {
             let options = fast_options().with_filter(filter);
             // More than the filter buffers in one piece.
             let data = branch_heavy_data(70_001);
@@ -688,7 +663,7 @@ mod tests {
         let mut data = branch_heavy_data(50_001);
         data.resize(5 << 20, 0);
         data.extend(branch_heavy_data(50_002));
-        for filter in [Filter::X86, Filter::Delta { distance: 3 }] {
+        for filter in [BranchFilter::X86.into(), Filter::Delta { distance: 3 }] {
             let options = fast_options().with_filter(filter);
             let sizes = [(usize::MAX, 1 << 16), (99_991, 1000)];
             assert_equals_sdk(&data, &options, Check::Crc64, &sizes);
@@ -722,7 +697,7 @@ mod tests {
     #[test]
     fn output_equals_the_sdk_with_filters_and_blocks() {
         let data = branch_heavy_data(3500);
-        for filter in filters() {
+        for filter in supported_filters() {
             for block_size in [7, 1001] {
                 for has_sizes in [false, true] {
                     let options = fast_options()
@@ -795,13 +770,14 @@ mod tests {
     #[test]
     fn every_option_gives_a_valid_stream() {
         let data = [branch_heavy_data(1200), text(1800)].concat();
-        let all_filters = [vec![Filter::None], filters()].concat();
+        let mut chains = vec![Vec::new()];
+        chains.extend(supported_filters().into_iter().map(|filter| vec![filter]));
         for check in CHECKS {
-            for filter in &all_filters {
+            for chain in &chains {
                 for block_size in [0, 999, 1000] {
                     let options = fast_options()
                         .with_check(check)
-                        .with_filter(*filter)
+                        .with_filters(chain)
                         .with_block_size(block_size)
                         .with_force_write_sizes_in_header(block_size == 999);
                     let context = format!("{options:?}");
@@ -816,10 +792,89 @@ mod tests {
                     assert_eq!(blocks.len(), block_count, "{context}");
                     for block in &blocks {
                         assert_eq!(block.header_sizes.is_some(), block_size == 999, "{context}");
-                        let filter_count = if *filter == Filter::None { 1 } else { 2 };
-                        assert_eq!(block.filters.len(), filter_count, "{context}");
+                        assert_eq!(block.filters.len(), chain.len() + 1, "{context}");
                         assert_eq!(block.filters.last().unwrap().0, 0x21, "{context}");
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_filter_chain_is_written_as_in_the_specification() {
+        let filters = [
+            Filter::Delta { distance: 3 },
+            Filter::Branch {
+                filter: BranchFilter::Arm,
+                start_offset: 0x1234_5678,
+            },
+            BranchFilter::X86.into(),
+        ];
+        let options = fast_options().with_filters(&filters);
+        let encoded = compress(b"x", &options).unwrap().compressed;
+        // Filter count minus one, then the ID, the size of the properties and the properties of each.
+        let header = [
+            &[4, 3][..],
+            &[3, 1, 2],
+            &[7, 4, 0x78, 0x56, 0x34, 0x12],
+            &[4, 0],
+            &[0x21, 1, 8],
+        ]
+        .concat();
+        assert_eq!(encoded[12..28], header);
+        assert_eq!(encoded[28..32], crc32(&header).to_le_bytes());
+    }
+
+    #[test]
+    fn filter_chains_give_valid_streams() {
+        let x86 = Filter::from(BranchFilter::X86);
+        let ia64 = Filter::Branch {
+            filter: BranchFilter::Ia64,
+            start_offset: 0x40,
+        };
+        let sparc = Filter::Branch {
+            filter: BranchFilter::Sparc,
+            start_offset: 0xffff_fffc,
+        };
+        let delta = Filter::Delta { distance: 4 };
+        let mut chains = vec![
+            vec![x86, x86],
+            vec![delta, x86, delta],
+            vec![ia64, sparc, x86],
+            vec![x86, ia64, ia64],
+        ];
+        for first in supported_filters() {
+            chains.extend(
+                supported_filters()
+                    .into_iter()
+                    .map(|last| vec![first, last]),
+            );
+        }
+
+        let data = branch_heavy_data(2017);
+        for chain in &chains {
+            for block_size in [0, 19, 1001] {
+                // The dictionary is small, because SDK 9.20 clears it for every block.
+                let options = XzOptions::default()
+                    .with_lzma2_options(fast_lzma2(1 << 12))
+                    .with_filters(chain)
+                    .with_block_size(block_size)
+                    .with_force_write_sizes_in_header(block_size == 19);
+                let data = if block_size == 19 {
+                    &data[..100]
+                } else {
+                    &data
+                };
+                let context = format!("{options:?}");
+                let encoded = encode_in_pieces(data, &options, 100, 100);
+                assert_valid(&encoded, data, Check::Crc32, &context);
+                assert!(encode_in_pieces(data, &options, 1, 1 << 16) == encoded);
+                for block in parse(&encoded, Check::Crc32) {
+                    let filters: Vec<_> = chain
+                        .iter()
+                        .map(|filter| (u64::from(filter.id()), filter.properties()))
+                        .collect();
+                    assert_eq!(block.filters[..chain.len()], filters, "{context}");
                 }
             }
         }
@@ -860,8 +915,10 @@ mod tests {
     #[test]
     fn blocks_do_not_depend_on_each_other() {
         let data = mixed(3500);
-        for filter in [Filter::None, Filter::X86, Filter::Delta { distance: 3 }] {
-            let options = fast_options().with_filter(filter).with_block_size(1000);
+        let x86 = Filter::from(BranchFilter::X86);
+        let delta = Filter::Delta { distance: 3 };
+        for filters in [&[][..], &[x86], &[delta], &[x86, delta, x86]] {
+            let options = fast_options().with_filters(filters).with_block_size(1000);
             let encoded = compress(&data, &options).unwrap().compressed;
             let blocks = parse(&encoded, Check::Crc32);
             assert_eq!(blocks.len(), 4);
@@ -908,7 +965,7 @@ mod tests {
         for check in CHECKS {
             let options = XzOptions::default()
                 .with_check(check)
-                .with_filter(Filter::X86)
+                .with_filter(BranchFilter::X86)
                 .with_block_size(10)
                 .with_force_write_sizes_in_header(true);
             let encoded = encode_in_pieces(&[], &options, 1, 5);
@@ -970,9 +1027,9 @@ mod tests {
         const BLOCK_SIZE: usize = 300_000;
         let data = noise(1 << 20);
         let mut output = vec![0_u8; 1 << 16];
-        for filter in [Filter::None, Filter::X86] {
+        for filters in [&[][..], &[BranchFilter::X86.into(); 3]] {
             let options = fast_options()
-                .with_filter(filter)
+                .with_filters(filters)
                 .with_block_size(BLOCK_SIZE as u64)
                 .with_force_write_sizes_in_header(true);
             let mut encoder = Encoder::new(options).unwrap();
@@ -994,8 +1051,8 @@ mod tests {
     fn one_long_block_is_written_while_input_arrives() {
         let data = noise(5 << 20);
         let mut output = vec![0_u8; 1 << 16];
-        for filter in [Filter::None, Filter::X86] {
-            let mut encoder = Encoder::new(fast_options().with_filter(filter)).unwrap();
+        for filters in [&[][..], &[BranchFilter::X86.into(); 3]] {
+            let mut encoder = Encoder::new(fast_options().with_filters(filters)).unwrap();
             let mut encoded = Vec::new();
             let mut rest = data.as_slice();
             while !rest.is_empty() {
@@ -1038,12 +1095,9 @@ mod tests {
             assert!(matches!(error, Some(Error::InvalidOption { .. })));
         }
 
-        for (filter, branch_filter) in [
-            (Filter::Arm64, BranchFilter::Arm64),
-            (Filter::RiscV, BranchFilter::RiscV),
-        ] {
+        for filter in ALL_BRANCH_FILTERS {
             let result = Encoder::new(XzOptions::default().with_filter(filter));
-            if branch_filter.is_supported() {
+            if filter.is_supported() {
                 assert!(result.is_ok());
             } else {
                 assert!(matches!(result.err(), Some(Error::UnsupportedFeature(_))));

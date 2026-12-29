@@ -5,14 +5,16 @@
 use std::mem::MaybeUninit;
 
 use crate::alloc;
+use crate::chain::FilterDecoder;
 use crate::decode::{Progress, Step, StepState};
 use crate::error::{map_status, Result};
-use crate::{FinishMode, Lzma2Property, LzmaAction};
+use crate::{Filter, FinishMode, Lzma2Property, LzmaAction};
 
 /// Stateful `LZMA2` decoder for incremental processing.
 pub struct Decoder {
     state: lzma_sdk_c_sys::CLzma2Dec,
     allocated: bool,
+    filters: Option<FilterDecoder>,
     progress: Progress,
 }
 
@@ -32,6 +34,28 @@ impl Decoder {
     ///
     /// Returns an error if the decoder failed to initialize.
     pub fn new(property: Lzma2Property) -> Result<Self> {
+        Self::with_filters(property, &[])
+    }
+
+    /// Creates a new `LZMA2` decoder for a stream that was encoded with `filters`.
+    ///
+    /// If the stream is damaged or truncated, up to 15 decoded bytes that a branch filter could not
+    /// convert are left out for each filter.
+    ///
+    /// # Arguments
+    ///
+    /// * `property` - The property byte to use for the decoding.
+    /// * `filters` - The same list as for
+    ///   [`Lzma2Encoder::with_filters`](crate::Lzma2Encoder::with_filters).
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Self::new`], [`Error::InvalidOption`](crate::Error::InvalidOption) if
+    /// there are more than three filters or a filter has an option that is not valid, or
+    /// [`Error::UnsupportedFeature`](crate::Error::UnsupportedFeature) if the selected SDK version does
+    /// not have a filter.
+    pub fn with_filters(property: Lzma2Property, filters: &[Filter]) -> Result<Self> {
+        let filters = FilterDecoder::new(filters)?;
         let mut state = MaybeUninit::<lzma_sdk_c_sys::CLzma2Dec>::zeroed();
 
         // SAFETY: `state` is valid storage for the decoder state and the property byte is passed
@@ -50,6 +74,7 @@ impl Decoder {
         let mut decoder = Self {
             state,
             allocated: true,
+            filters,
             progress: Progress::default(),
         };
 
@@ -65,6 +90,9 @@ impl Decoder {
             lzma_sdk_c_sys::Lzma2Dec_Init(&mut self.state);
         }
 
+        if let Some(filters) = &mut self.filters {
+            filters.reset();
+        }
         self.progress.reset(None);
     }
 
@@ -110,9 +138,12 @@ impl Decoder {
         action: LzmaAction,
     ) -> Result<(usize, usize)> {
         let state = &mut self.state;
+        let filters = &mut self.filters;
+        let mut decode = |input: &[u8], output: &mut [u8]| decode(state, input, output);
         self.progress
-            .process(input, output, action, |input, output| {
-                decode(state, input, output)
+            .process(input, output, action, |input, output| match filters {
+                Some(filters) => filters.decode(input, output, &mut decode),
+                None => decode(input, output),
             })
     }
 
@@ -134,7 +165,8 @@ impl Decoder {
 
 // SAFETY: The decoder owns `state.decoder.probs` and `state.decoder.dic`. They come from `malloc`,
 // which lets any thread free them. `state.decoder.buf` may still point to old input or into the state
-// after a call, but the SDK sets it again before it reads it. The SDK has no thread-local data.
+// after a call, but the SDK sets it again before it reads it. The SDK has no thread-local data. The
+// filters are `Send` themselves.
 unsafe impl Send for Decoder {}
 
 impl Drop for Decoder {

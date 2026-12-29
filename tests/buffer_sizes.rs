@@ -5,13 +5,26 @@ use std::path::Path;
 
 use lzma_sdk::alone::LZMA_ALONE_HEADER_SIZE;
 use lzma_sdk::lzma::EndMarkerMode;
-use lzma_sdk::xz::Filter;
 use lzma_sdk::{
-    AloneDecoder, AloneEncoder, Decoder, Encoder, Error, Lzma2Decoder, Lzma2Encoder, Lzma2Options,
-    Lzma2Property, LzmaAction, LzmaOptions, LzmaProps, RawDecoder, RawEncoder, XzOptions,
+    AloneDecoder, AloneEncoder, BranchFilter, Decoder, Encoder, Error, Filter, Lzma2Decoder,
+    Lzma2Encoder, Lzma2Options, Lzma2Property, LzmaAction, LzmaOptions, LzmaProps, RawDecoder,
+    RawEncoder, XzOptions,
 };
 
 const DICT_SIZE: u32 = 1 << 12;
+
+/// Every filter here can hold back a different number of bytes.
+const FILTERS: [Filter; 3] = [
+    Filter::Branch {
+        filter: BranchFilter::X86,
+        start_offset: 0x1235,
+    },
+    Filter::Branch {
+        filter: BranchFilter::Ia64,
+        start_offset: 0x40,
+    },
+    Filter::Delta { distance: 4 },
+];
 
 enum AnyDecoder {
     Raw(RawDecoder),
@@ -55,8 +68,8 @@ impl AnyDecoder {
 }
 
 enum Format {
-    Raw(LzmaProps),
-    Lzma2(Lzma2Property),
+    Raw(LzmaProps, &'static [Filter]),
+    Lzma2(Lzma2Property, &'static [Filter]),
     Xz,
     Alone,
 }
@@ -88,14 +101,22 @@ impl Sample {
     /// SDK 9.20 does not count the bytes that `LzmaDec_DecodeToDic` has decoded before bad data. SDK
     /// 9.20 and 16.04 drop decoded data that still waits in the buffer before a filter.
     fn has_stable_output_on_error(&self) -> bool {
-        let has_filter = self.name.contains("with delta") || self.name.contains("with x86");
+        let has_filter = self.name.starts_with(".xz with ")
+            && ["delta", "x86", "a chain"]
+                .iter()
+                .any(|filter| self.name.contains(filter));
         cfg!(not(feature = "sdk-9-20")) && !(cfg!(feature = "sdk-16-04") && has_filter)
     }
 
     fn decoder(&self) -> AnyDecoder {
         match &self.format {
-            Format::Raw(props) => AnyDecoder::Raw(RawDecoder::new(props).unwrap()),
-            Format::Lzma2(property) => AnyDecoder::Lzma2(Lzma2Decoder::new(*property).unwrap()),
+            Format::Raw(props, []) => AnyDecoder::Raw(RawDecoder::new(props).unwrap()),
+            Format::Raw(props, filters) => {
+                AnyDecoder::Raw(RawDecoder::with_filters(props, filters, None).unwrap())
+            }
+            Format::Lzma2(property, filters) => {
+                AnyDecoder::Lzma2(Lzma2Decoder::with_filters(*property, filters).unwrap())
+            }
             Format::Xz => AnyDecoder::Xz(Box::new(Decoder::new().unwrap())),
             Format::Alone => AnyDecoder::Alone(AloneDecoder::new().unwrap()),
         }
@@ -188,14 +209,24 @@ fn lzma_options() -> LzmaOptions {
         .with_end_marker(EndMarkerMode::Enabled)
 }
 
-/// Encodes `payload` with one call for all input and returns the output.
+/// Encodes `payload` with a large output buffer and returns the output.
 fn encode_all(
     payload: &[u8],
     mut process: impl FnMut(&[u8], &mut [u8], LzmaAction) -> Result<(usize, usize), Error>,
 ) -> Vec<u8> {
     let mut output = vec![0_u8; payload.len() * 2 + 1024];
-    let (consumed, written) = process(payload, &mut output, LzmaAction::Finish).unwrap();
-    assert_eq!(consumed, payload.len());
+    let (mut consumed, mut written) = (0, 0);
+    loop {
+        let input = &payload[consumed..];
+        let result = process(input, &mut output[written..], LzmaAction::Finish);
+        let (taken, added) = result.unwrap();
+        consumed += taken;
+        written += added;
+        if consumed == payload.len() {
+            break;
+        }
+        assert!(taken != 0 || added != 0, "no progress and no error");
+    }
     let end = process(&[], &mut [], LzmaAction::Finish);
     assert_eq!(end, Ok((0, 0)), "the stream has not ended");
     output.truncate(written);
@@ -220,13 +251,6 @@ fn compress_alone(payload: &[u8]) -> Vec<u8> {
 }
 
 fn samples_of(name: &str, payload: &[u8]) -> Vec<Sample> {
-    let (props, raw) = compress_raw(payload, EndMarkerMode::Enabled);
-
-    let options = Lzma2Options::default()
-        .with_lzma_options(LzmaOptions::default().with_dict_size(DICT_SIZE).unwrap());
-    let mut encoder = Lzma2Encoder::new(options).unwrap();
-    let lzma2 = encode_all(payload, |i, o, action| encoder.process(i, o, action));
-
     let xz = compress_xz(payload, XzOptions::default());
     let two_streams = Sample {
         name: format!(".xz with two streams, {name}"),
@@ -245,18 +269,32 @@ fn samples_of(name: &str, payload: &[u8]) -> Vec<Sample> {
     };
 
     let mut samples = vec![
-        sample("raw LZMA", Format::Raw(props), raw, payload),
-        sample("LZMA2", Format::Lzma2(encoder.property()), lzma2, payload),
         sample(".lzma", Format::Alone, compress_alone(payload), payload),
         sample(".xz", Format::Xz, xz, payload),
         two_streams,
     ];
 
-    for (filter_name, filter) in [
-        (".xz with delta", Filter::Delta { distance: 4 }),
-        (".xz with x86", Filter::X86),
+    for (raw_name, lzma2_name, filters) in [
+        ("raw LZMA", "LZMA2", &[][..]),
+        ("raw LZMA with a chain", "LZMA2 with a chain", &FILTERS),
     ] {
-        let compressed = compress_xz(payload, XzOptions::default().with_filter(filter));
+        let mut encoder = RawEncoder::with_filters(lzma_options(), filters).unwrap();
+        let format = Format::Raw(LzmaProps::decode(&encoder.properties()).unwrap(), filters);
+        let compressed = encode_all(payload, |i, o, action| encoder.process(i, o, action));
+        samples.push(sample(raw_name, format, compressed, payload));
+
+        let options = Lzma2Options::default().with_lzma_options(lzma_options());
+        let mut encoder = Lzma2Encoder::with_filters(options, filters).unwrap();
+        let format = Format::Lzma2(encoder.property(), filters);
+        let compressed = encode_all(payload, |i, o, action| encoder.process(i, o, action));
+        samples.push(sample(lzma2_name, format, compressed, payload));
+    }
+    for (filter_name, filters) in [
+        (".xz with delta", &[Filter::Delta { distance: 4 }][..]),
+        (".xz with x86", &[BranchFilter::X86.into()]),
+        (".xz with a chain", &FILTERS),
+    ] {
+        let compressed = compress_xz(payload, XzOptions::default().with_filters(filters));
         samples.push(sample(filter_name, Format::Xz, compressed, payload));
     }
     let options = XzOptions::default()
@@ -597,13 +635,17 @@ fn run_with_an_empty_output_buffer_waits_for_output() {
             }
 
             let rest = &sample.compressed[offset..];
-            assert!(!rest.is_empty(), "{context}");
+            // The buffer between a raw decoder and its filters has room for all of the data.
+            let may_take_all = sample.name.starts_with("raw LZMA with a chain")
+                || sample.name.starts_with("LZMA2 with a chain");
+            assert!(may_take_all || !rest.is_empty(), "{context}");
             for _ in 0..3 {
                 let result = decoder.process(rest, &mut [], LzmaAction::Run);
                 assert_eq!(result, Ok((0, 0)), "{context}");
+                assert!(!decoder.is_finished(), "{context}");
             }
 
-            let decoded = decode(&mut decoder, rest, rest.len(), 7, FinishTime::Early);
+            let decoded = decode(&mut decoder, rest, rest.len().max(1), 7, FinishTime::Early);
             assert_eq!(decoded.result, Ok(()), "{context}");
             output.extend_from_slice(&decoded.output);
             assert!(output == sample.payload, "{context}: wrong output");
@@ -704,7 +746,7 @@ fn output_before_a_wrong_check_is_returned_with_any_buffer_sizes() {
 fn output_waiting_before_a_filter_is_returned_before_the_error() {
     let files = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/xz");
     let read = |name: &str| fs::read(files.join(name)).unwrap();
-    let x86 = XzOptions::default().with_filter(Filter::X86);
+    let x86 = XzOptions::default().with_filter(BranchFilter::X86);
 
     // The buffer of a filter has 16 KiB, and the one before it has 128 KiB.
     for (name, good) in [
@@ -934,12 +976,14 @@ enum AnyEncoder {
 }
 
 impl AnyEncoder {
-    /// Returns one encoder of every format.
-    fn all() -> [Self; 3] {
+    /// Returns encoders of every format, the raw ones also with filters.
+    fn all() -> [Self; 5] {
         let lzma2 = Lzma2Options::default().with_lzma_options(lzma_options());
         [
             Self::Raw(RawEncoder::new(lzma_options()).unwrap()),
-            Self::Lzma2(Lzma2Encoder::new(lzma2).unwrap()),
+            Self::Raw(RawEncoder::with_filters(lzma_options(), &FILTERS).unwrap()),
+            Self::Lzma2(Lzma2Encoder::new(lzma2.clone()).unwrap()),
+            Self::Lzma2(Lzma2Encoder::with_filters(lzma2, &FILTERS).unwrap()),
             Self::Alone(AloneEncoder::new(lzma_options()).unwrap()),
         ]
     }

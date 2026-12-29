@@ -1,8 +1,10 @@
 //! Streaming raw `LZMA` encoder.
 
 use crate::alloc;
+use crate::chain::FilterChain;
 use crate::encode::{Chunk, ChunkCoder, ChunkEncoder, LzmaEnc, LOOKAHEAD};
 use crate::error::Result;
+use crate::Filter;
 
 use super::{Action, LzmaOptions, LZMA_PROPS_SIZE};
 
@@ -78,7 +80,28 @@ impl Encoder {
     /// Returns [`Error::Param`](crate::Error::Param) if the SDK does not accept the options, or
     /// [`Error::Mem`](crate::Error::Mem) if there is not enough memory.
     pub fn new(options: LzmaOptions) -> Result<Self> {
-        let enc = LzmaEnc::new(&options.to_raw_encoder_props())?;
+        Self::with_filters(options, &[])
+    }
+
+    /// Creates a raw `LZMA` encoder that passes the input through `filters` first.
+    ///
+    /// Without an end marker a decoder needs the size of the data, see
+    /// [`RawDecoder::with_filters`](crate::RawDecoder::with_filters).
+    ///
+    /// # Arguments
+    ///
+    /// * `options` - The options as for [`Self::new`].
+    /// * `filters` - Up to three filters in the order in which they are applied.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Self::new`], [`Error::InvalidOption`](crate::Error::InvalidOption) if
+    /// there are more than three filters or a filter has an option that is not valid, or
+    /// [`Error::UnsupportedFeature`](crate::Error::UnsupportedFeature) if the selected SDK version does
+    /// not have a filter.
+    pub fn with_filters(options: LzmaOptions, filters: &[Filter]) -> Result<Self> {
+        let filters = FilterChain::encoder(filters)?;
+        let enc = LzmaEnc::new(&options.to_raw_encoder_props(), filters)?;
         let props = enc.properties()?;
         let coder = StepCoder::new(&enc)?;
         Ok(Self {
