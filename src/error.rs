@@ -33,7 +33,7 @@ pub enum Error {
     Progress,
     /// The SDK reported an internal failure without a more specific status.
     Fail,
-    /// The SDK reported a threading-related failure.
+    /// A thread did not start or has panicked, or the SDK reported a threading-related failure.
     Thread,
     /// The SDK detected an archive-level error while decoding container data.
     Archive,

@@ -48,6 +48,11 @@ impl InputQueue {
         Ok(())
     }
 
+    /// Makes room for `size` bytes, so that the queue does not grow while it holds no more.
+    pub(crate) fn reserve(&mut self, size: usize) -> Result<()> {
+        self.data.try_reserve_exact(size).map_err(|_| Error::Mem)
+    }
+
     /// Makes the SDK see the end of the data after `limit` more bytes.
     pub(crate) fn set_limit(&mut self, limit: u64) {
         self.limit = limit;

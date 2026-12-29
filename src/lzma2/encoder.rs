@@ -93,6 +93,69 @@ const MAX_CHUNK_INPUT: usize = MAX_CHUNK_SIZE + LOOKAHEAD;
 /// Largest sum of `lc` and `lp` in `LZMA2` data.
 const MAX_LC_LP: u32 = 4;
 
+/// Fills in the automatic values.
+fn normalize(props: &mut lzma_sdk_c_sys::CLzma2EncProps) {
+    // SAFETY: `props` is a valid props struct.
+    unsafe { lzma_sdk_c_sys::Lzma2EncProps_Normalize(props) };
+}
+
+/// Checks that the SDK accepts `props`. This needs much less memory than an encoder.
+pub(crate) fn check_props(mut props: lzma_sdk_c_sys::CLzma2EncProps) -> Result<()> {
+    EncoderHandle::new(&props)?;
+    normalize(&mut props);
+    LzmaEnc::new(&props.lzmaProps, FilterChain::encoder(&[])?)?;
+    Ok(())
+}
+
+/// Returns the most memory that an encoder uses with `props`, without the input queue.
+///
+/// This follows `LzmaEnc_Alloc` and `MatchFinder_Create`.
+pub(crate) fn encoder_memory(mut props: lzma_sdk_c_sys::CLzma2EncProps) -> u64 {
+    /// The encoder structure, the literal probabilities, the output queue, the buffers for one chunk
+    /// and for the filters.
+    const FIXED_SIZE: u64 = 1 << 20;
+    /// Spare room of the window that does not depend on its size.
+    const WINDOW_RESERVE: u64 = 1 << 19;
+    /// Size of the smallest table for the main hash, and of the tables for 2 and 3 bytes together.
+    const MIN_HASH_SIZE: u64 = 1 << 16;
+    const SMALL_HASHES_SIZE: u64 = (1 << 10) + (1 << 16);
+    const REF_SIZE: u64 = 4;
+
+    normalize(&mut props);
+    let lzma = &props.lzmaProps;
+    let dict_size = u64::from(lzma.dictSize);
+
+    // The window keeps `kNumOpts` bytes, or the bytes of a chunk, before the dictionary.
+    let kept = (dict_size + 4096).max(MAX_CHUNK_SIZE as u64) + 1024;
+    let is_large = cfg!(not(any(
+        feature = "sdk-9-20",
+        feature = "sdk-16-04",
+        feature = "sdk-19-00"
+    ))) && kept >= 1 << 30;
+    let window_size = kept + (kept >> if is_large { 2 } else { 1 }) + WINDOW_RESERVE;
+
+    let max_hash_size = dict_size.next_power_of_two().max(MIN_HASH_SIZE);
+    let mut hash_size = max_hash_size / 2;
+    if hash_size > 1 << 24 {
+        hash_size /= 2;
+    }
+    #[cfg(any(feature = "sdk-23-01", feature = "sdk-26-00"))]
+    if lzma.numHashOutBits != 0 {
+        let max_bits = if lzma.numHashBytes == 3 { 24 } else { 32 };
+        hash_size = max_hash_size.min(1 << lzma.numHashOutBits.min(max_bits));
+    }
+    // The table for 2 bytes has a fixed size.
+    let hash_size = if lzma.btMode != 0 && lzma.numHashBytes <= 2 {
+        MIN_HASH_SIZE
+    } else {
+        hash_size.max(MIN_HASH_SIZE) + SMALL_HASHES_SIZE
+    };
+    let links_per_byte = if lzma.btMode != 0 { 2 } else { 1 };
+    let ref_count = hash_size + (dict_size + 1) * links_per_byte;
+
+    window_size + ref_count * REF_SIZE + FIXED_SIZE
+}
+
 /// How the SDK encoder has got ready for a flush.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FlushState {
@@ -131,8 +194,7 @@ impl Lzma2ChunkCoder {
     ) -> Result<(LzmaEnc, Self, Lzma2Property)> {
         let property = EncoderHandle::new(&props)?.property();
 
-        // SAFETY: `props` is a valid props struct.
-        unsafe { lzma_sdk_c_sys::Lzma2EncProps_Normalize(&mut props) };
+        normalize(&mut props);
         // SDK 9.20 and 16.04 split the stream into blocks only with several threads.
         #[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04"))]
         let block_size = u64::MAX;
@@ -362,6 +424,8 @@ impl ChunkCoder for Lzma2ChunkCoder {
                 &mut size,
             )
         };
+        // The SDK reports an overflow instead of a stop if both happen.
+        enc.check_stop()?;
         let is_overflow = code == lzma_sdk_c_sys::SZ_ERROR_OUTPUT_EOF as i32;
         if !is_overflow {
             enc.check(code)?;
@@ -631,14 +695,18 @@ pub fn compress(input: &[u8], options: &Lzma2Options) -> Result<CompressedData> 
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::ffi::{c_int, c_void};
     use std::ptr;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
 
     use super::{
         compress, Encoder, EncoderHandle, Lzma2ChunkCoder, MAX_CHUNK_INPUT, MAX_CHUNK_SIZE,
     };
     use crate::chain::FilterChain;
     use crate::encode::testing::{better_matches, mixed, noise, run_stream, text};
-    use crate::encode::LzmaEnc;
+    use crate::encode::{ChunkCoder, LzmaEnc};
     use crate::lzma::{Algorithm, LiteralContextBits, LiteralPosBits, MatchFinder};
     use crate::stream::{SliceInStream, VecOutStream};
     use crate::test_alloc::{with_allocations, without_memory};
@@ -870,6 +938,125 @@ mod tests {
         let mut encoded = vec![0_u8; 1 << 20];
         let written = enc.output().drain(&mut encoded);
         assert!(decode(&encoded[..written], &fast_options()) == data);
+    }
+
+    /// Counts the positions that the encoder still looks at before it has to stop.
+    unsafe extern "C" fn stop_after_count(data: *const c_void) -> c_int {
+        // SAFETY: The test passes a live `Cell`.
+        let left = unsafe { &*data.cast::<Cell<usize>>() };
+        let is_stopped = left.get() == 0;
+        left.set(left.get().saturating_sub(1));
+        is_stopped.into()
+    }
+
+    /// Codes one chunk that has to stop after `count` positions. Returns the status of the SDK and the
+    /// number of bytes coded.
+    fn code_until_stop(data: &[u8], options: &Lzma2Options, count: usize) -> (i32, usize) {
+        let left = Cell::new(count);
+        let filters = FilterChain::encoder(&[]).unwrap();
+        let props = options.to_raw_props().unwrap().lzmaProps;
+        let mut enc = LzmaEnc::new(&props, filters).unwrap();
+        let mut coder = Lzma2ChunkCoder::new(&mut enc, u64::MAX).unwrap();
+        enc.input().push(data).unwrap();
+        enc.input().end();
+
+        let mut size = MAX_CHUNK_SIZE as u32;
+        let mut packed_size = coder.packed.len();
+        // SAFETY: `left` lives longer than `enc`. `Lzma2ChunkCoder::new` has started the block, and
+        // `packed` has room for `packed_size` bytes.
+        let code = unsafe {
+            lzma_sdk_c_sys::LzmaEncStop_Set(
+                enc.handle(),
+                Some(stop_after_count),
+                (&raw const left).cast(),
+            );
+            lzma_sdk_c_sys::LzmaEnc_CodeOneMemBlock(
+                enc.handle(),
+                1,
+                coder.packed.as_mut_ptr(),
+                &mut packed_size,
+                1 << 16,
+                &mut size,
+            )
+        };
+        (code, size as usize)
+    }
+
+    #[test]
+    fn a_stop_ends_a_chunk_early() {
+        /// More than the optimizer looks ahead.
+        const MAX_AHEAD: usize = 5000;
+        // The output of a chunk is limited, so the data must compress well.
+        let data = text(1 << 19);
+        for options in [fast_options(), normal_options(1 << 16)] {
+            let (code, size) = code_until_stop(&data, &options, usize::MAX);
+            assert_eq!(code, 0);
+            assert!(size > 1 << 18, "{size}");
+            for count in [0, 1, 300] {
+                let (code, size) = code_until_stop(&data, &options, count);
+                assert_eq!(code, lzma_sdk_c_sys::SZ_ERROR_PROGRESS as i32);
+                // The encoder skips the positions inside a match.
+                let max_size = (count + 1) * 273 + MAX_AHEAD;
+                assert!(size <= max_size, "{size} for {count}");
+            }
+        }
+    }
+
+    // The older versions ask only after the search at a position, so the effect starts later there.
+    #[cfg(not(any(feature = "sdk-9-20", feature = "sdk-16-04")))]
+    #[test]
+    fn a_stop_makes_the_search_short() {
+        // The nearest matches for the bytes at 2000 are short. A long one is behind them.
+        let mut data = noise(3000);
+        for target in [400, 800, 1200, 1600] {
+            data.copy_within(0..4, target);
+        }
+        data.copy_within(0..200, 2000);
+
+        // The size shows where the encoder was when it stopped. It skips some positions inside the
+        // short matches, so the count for the position 2000 is a bit smaller than that.
+        let sizes: Vec<usize> = (1900..2001)
+            .map(|count| code_until_stop(&data, &fast_options(), count).1)
+            .collect();
+        let last_before = sizes.iter().rposition(|size| *size <= 2000).unwrap();
+        assert_eq!(sizes[last_before], 2000);
+        // The next count stops the encoder when it looks for the match.
+        assert!(sizes[last_before + 1] < 2100);
+    }
+
+    /// Sets the flag, but lets the encoder go on.
+    unsafe extern "C" fn stop_too_late(data: *const c_void) -> c_int {
+        // SAFETY: The test passes a live flag.
+        unsafe { &*data.cast::<AtomicBool>() }.store(true, Ordering::Relaxed);
+        0
+    }
+
+    #[test]
+    fn a_stopped_encoder_writes_no_chunk() {
+        let data = text(1000);
+        for is_late in [false, true] {
+            let props = fast_options().to_raw_props().unwrap();
+            let filters = FilterChain::encoder(&[]).unwrap();
+            let (mut enc, mut coder, _) = Lzma2ChunkCoder::create(props, filters).unwrap();
+            let stop = Arc::new(AtomicBool::new(!is_late));
+            enc.set_stop_flag(Arc::clone(&stop));
+            if is_late {
+                // SAFETY: `enc` keeps the flag alive.
+                unsafe {
+                    lzma_sdk_c_sys::LzmaEncStop_Set(
+                        enc.handle(),
+                        Some(stop_too_late),
+                        Arc::as_ptr(&stop).cast(),
+                    );
+                }
+            }
+            enc.input().push(&data).unwrap();
+            enc.input().end();
+
+            let result = coder.code(&mut enc, data.len());
+            assert!(matches!(result, Err(Error::Progress)));
+            assert!(stop.load(Ordering::Relaxed) && !enc.has_output());
+        }
     }
 
     #[test]

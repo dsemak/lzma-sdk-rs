@@ -3,6 +3,10 @@
 //! The SDK only codes the `LZMA2` data. Everything around it is written here, because `Xz_Encode`
 //! needs all of its input in one call.
 
+use std::mem;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+
 use crate::chain::FilterChain;
 use crate::encode::{Chunk, ChunkCoder, ChunkEncoder, LzmaEnc, Taken};
 use crate::error::{invalid_option, Error, Result};
@@ -17,6 +21,12 @@ use super::Check;
 
 /// Filter ID of LZMA2.
 const LZMA2_ID: u64 = 0x21;
+
+/// Returns the largest number of bytes that the input queue needs for blocks of `block_size` bytes.
+pub(super) fn max_queued_input(block_size: u64) -> u64 {
+    // The filters can add bytes that they have kept back to a full queue, at most 15 each.
+    block_size.min(XzChunkCoder::MAX_INPUT as u64) + 64
+}
 
 /// Output of an `XZ` encode operation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,6 +57,25 @@ fn block_filter_flags(filters: &[Filter], property: Lzma2Property) -> FilterFlag
     flags
 }
 
+/// How the header of a block is written.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HeaderMode {
+    /// Before the data, without the sizes.
+    WithoutSizes,
+    /// Before the data, with the sizes. The output waits until the block is complete.
+    WithSizes,
+    /// With the sizes to [`XzChunkCoder::header`] and not to the output, which does not wait.
+    Separate,
+}
+
+/// What the output of an encoder from [`Encoder::for_single_blocks`] does not have.
+pub(super) struct BlockEnds {
+    /// Header that goes before the output.
+    pub(super) header: Vec<u8>,
+    /// Index with only this block.
+    pub(super) index: Index,
+}
+
 /// Codes a stream like `XzEnc_Encode` in `XzEnc.c`.
 struct XzChunkCoder {
     lzma2: Lzma2ChunkCoder,
@@ -56,7 +85,9 @@ struct XzChunkCoder {
     filter_flags: FilterFlags,
     /// Number of input bytes in a block, or `u64::MAX` if the stream is one block.
     block_size: u64,
-    has_sizes_in_header: bool,
+    header_mode: HeaderMode,
+    /// Header of the last block with [`HeaderMode::Separate`].
+    header: Vec<u8>,
     /// `None` between blocks. A block starts with its first input byte, so no block is empty.
     block: Option<Block>,
     index: Index,
@@ -101,8 +132,13 @@ impl XzChunkCoder {
             Some(header_size) => header_size,
             None => {
                 let header = block_header(&self.filter_flags, Some(block.sizes));
-                output.release(&header);
-                header.len() as u64
+                let header_size = header.len() as u64;
+                if self.header_mode == HeaderMode::Separate {
+                    self.header = header;
+                } else {
+                    output.release(&header);
+                }
+                header_size
             }
         };
         let unpadded_size = header_size + block.sizes.compressed + check_size;
@@ -166,7 +202,7 @@ impl ChunkCoder for XzChunkCoder {
         if action != LzmaAction::SyncFlush {
             return Ok(());
         }
-        if self.has_sizes_in_header {
+        if self.header_mode != HeaderMode::WithoutSizes {
             return Err(Error::UnsupportedFeature(
                 "a sync flush does not work with sizes in the block headers".into(),
             ));
@@ -206,12 +242,14 @@ impl ChunkCoder for XzChunkCoder {
         };
 
         if block.sizes.compressed == 0 {
-            if self.has_sizes_in_header {
-                enc.output().hold(MAX_BLOCK_HEADER_SIZE)?;
-            } else {
-                let header = block_header(&self.filter_flags, None);
-                enc.output().push(&header)?;
-                block.header_size = Some(header.len() as u64);
+            match self.header_mode {
+                HeaderMode::WithoutSizes => {
+                    let header = block_header(&self.filter_flags, None);
+                    enc.output().push(&header)?;
+                    block.header_size = Some(header.len() as u64);
+                }
+                HeaderMode::WithSizes => enc.output().hold(MAX_BLOCK_HEADER_SIZE)?,
+                HeaderMode::Separate => {}
             }
         }
 
@@ -234,6 +272,8 @@ impl ChunkCoder for XzChunkCoder {
 /// dictionary size, but not on the size of the input. There are two exceptions: the index takes a few
 /// bytes for every block, and with sizes in the block headers each compressed block stays in memory
 /// until it is complete.
+///
+/// The encoder uses one thread. [`ThreadedEncoder`](crate::ThreadedEncoder) uses several.
 ///
 /// Input that ends exactly at the end of a block does not add an empty block. Empty input gives a
 /// stream without blocks.
@@ -258,6 +298,28 @@ impl Encoder {
     /// offset is not valid, [`Error::Param`] if the SDK does not accept the options, for example if
     /// `lc` and `lp` together are more than 4, or [`Error::Mem`] if there is not enough memory.
     pub fn new(options: XzOptions) -> Result<Self> {
+        let mut encoder = Self::without_stream_header(options)?;
+        let header = stream_header(encoder.options.check());
+        encoder.inner.push_header(&header)?;
+        Ok(encoder)
+    }
+
+    /// Creates an encoder for blocks that other threads put together to a stream.
+    ///
+    /// Its output has no stream header and no block headers. After each complete full flush
+    /// [`Self::take_block_ends`] returns the rest of the block. When `stop` is set, the encoder fails
+    /// with [`Error::Progress`] soon, even in the middle of a chunk.
+    pub(super) fn for_single_blocks(options: XzOptions, stop: Arc<AtomicBool>) -> Result<Self> {
+        let mut encoder = Self::without_stream_header(options)?;
+        let (enc, coder) = encoder.inner.parts();
+        coder.header_mode = HeaderMode::Separate;
+        enc.set_stop_flag(stop);
+        let input_size = usize::try_from(max_queued_input(coder.block_size));
+        enc.input().reserve(input_size.unwrap_or(usize::MAX))?;
+        Ok(encoder)
+    }
+
+    fn without_stream_header(options: XzOptions) -> Result<Self> {
         let props = options.to_encoder_props()?;
         let filters = FilterChain::encoder(&props.filters)?;
         let (enc, lzma2, property) = Lzma2ChunkCoder::create(props.lzma2, filters)?;
@@ -267,16 +329,45 @@ impl Encoder {
             check: props.check,
             filter_flags: block_filter_flags(&props.filters, property),
             block_size: props.block_size,
-            has_sizes_in_header: props.has_sizes_in_header,
+            header_mode: if props.has_sizes_in_header {
+                HeaderMode::WithSizes
+            } else {
+                HeaderMode::WithoutSizes
+            },
+            header: Vec::new(),
             block: None,
             index: Index::new(),
         };
-        let mut inner = ChunkEncoder::new(enc, coder);
-        inner.push_header(&stream_header(props.check))?;
         Ok(Self {
-            inner,
+            inner: ChunkEncoder::new(enc, coder),
             options: options.with_block_size(props.block_size),
         })
+    }
+
+    /// Returns the parts of the last block that are not in the output.
+    pub(super) fn take_block_ends(&mut self) -> BlockEnds {
+        let (_, coder) = self.inner.parts();
+        BlockEnds {
+            header: mem::take(&mut coder.header),
+            index: mem::replace(&mut coder.index, Index::new()),
+        }
+    }
+
+    /// Returns the number of input bytes coded so far. It can be a few bytes too large, because it
+    /// does not know what the filters keep for later.
+    pub(super) fn coded_in(&self) -> u64 {
+        self.total_in()
+            .saturating_sub(self.inner.queued_input() as u64)
+    }
+
+    pub(super) fn options(&self) -> &XzOptions {
+        &self.options
+    }
+
+    /// Returns the memory used by the queues.
+    #[cfg(test)]
+    pub(super) fn queued_memory(&mut self) -> usize {
+        self.inner.queued_memory()
     }
 
     /// Processes the next chunk of input and writes encoded bytes into `output`.

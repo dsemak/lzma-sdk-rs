@@ -158,6 +158,23 @@ unsafe extern "C" {
         pb: ::core::ffi::c_uint,
         alloc: *mut ISzAlloc,
     ) -> SRes;
+
+    /// Sets a function that can stop the encoder in the middle of a chunk.
+    ///
+    /// The encoder calls `isStopped` with `data` at every position where it looks for matches. When the
+    /// function returns a value other than 0, the running `LzmaEnc_CodeOneMemBlock` returns
+    /// `SZ_ERROR_PROGRESS` soon, or `SZ_ERROR_OUTPUT_EOF` if `dest` was too small. After that the
+    /// encoder can only be destroyed. `None` removes the function.
+    ///
+    /// # Safety
+    ///
+    /// `p` must be a live encoder. `isStopped` must be safe to call with `data`, and must not unwind,
+    /// until it is replaced or the encoder is destroyed.
+    pub fn LzmaEncStop_Set(
+        p: CLzmaEncHandle,
+        isStopped: Option<unsafe extern "C" fn(data: *const c_void) -> ::core::ffi::c_int>,
+        data: *const c_void,
+    );
 }
 
 unsafe extern "C" {

@@ -165,25 +165,37 @@ impl Options {
         self
     }
 
-    /// Sets the number of thread groups. Only SDK 26.00 has this option.
+    /// Sets the number of thread groups of the SDK. It has no effect, because the SDK is built in
+    /// single-thread mode. Use [`ThreadedEncoder`](crate::ThreadedEncoder) for several threads.
+    ///
+    /// Only SDK 26.00 has this option.
     pub fn with_num_thread_groups(mut self, groups: u32) -> Self {
         self.num_thread_groups = Some(groups);
         self
     }
 
-    /// Sets the total number of threads. Only SDK 19.00 and newer have this option.
+    /// Sets the total number of threads of the SDK. It has no effect, because the SDK is built in
+    /// single-thread mode. Use [`ThreadedEncoder`](crate::ThreadedEncoder) for several threads.
+    ///
+    /// Only SDK 19.00 and newer have this option.
     pub fn with_num_total_threads(mut self, threads: NonZeroU32) -> Self {
         self.num_total_threads = Some(threads.get());
         self
     }
 
-    /// Sets the reduced number of block threads. Only SDK 19.00 and newer have this option.
+    /// Sets the reduced number of block threads of the SDK. It has no effect, because the SDK is built
+    /// in single-thread mode. Use [`ThreadedEncoder`](crate::ThreadedEncoder) for several threads.
+    ///
+    /// Only SDK 19.00 and newer have this option.
     pub fn with_num_block_threads_reduced(mut self, threads: u32) -> Self {
         self.num_block_threads_reduced = Some(threads);
         self
     }
 
-    /// Sets the maximum number of block threads. Only SDK 19.00 and newer have this option.
+    /// Sets the maximum number of block threads of the SDK. It has no effect, because the SDK is built
+    /// in single-thread mode. Use [`ThreadedEncoder`](crate::ThreadedEncoder) for several threads.
+    ///
+    /// Only SDK 19.00 and newer have this option.
     pub fn with_num_block_threads_max(mut self, threads: u32) -> Self {
         self.num_block_threads_max = Some(threads);
         self
@@ -211,6 +223,22 @@ impl Options {
     /// Returns the nested `LZMA2` options.
     pub(crate) fn lzma2(&self) -> &Lzma2Options {
         &self.lzma2
+    }
+
+    pub(crate) fn check(&self) -> Check {
+        self.check
+    }
+
+    /// Returns the block size of the options, or `None` if it is automatic.
+    pub(crate) fn block_size(&self) -> Option<u64> {
+        #[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04"))]
+        let lzma2_block_size = None;
+        #[cfg(not(any(feature = "sdk-9-20", feature = "sdk-16-04")))]
+        let lzma2_block_size = self.lzma2.block_size();
+        [self.block_size, lzma2_block_size]
+            .into_iter()
+            .flatten()
+            .find(|block_size| *block_size != 0)
     }
 
     /// Returns the filters before `LZMA2`.
@@ -472,25 +500,37 @@ impl OptionsBuilder {
         self
     }
 
-    /// Sets the number of thread groups. Only SDK 26.00 has this option.
+    /// Sets the number of thread groups of the SDK. It has no effect, because the SDK is built in
+    /// single-thread mode. Use [`ThreadedEncoder`](crate::ThreadedEncoder) for several threads.
+    ///
+    /// Only SDK 26.00 has this option.
     pub fn num_thread_groups(mut self, groups: u32) -> Self {
         self.options.num_thread_groups = Some(groups);
         self
     }
 
-    /// Sets the total number of threads. Only SDK 19.00 and newer have this option.
+    /// Sets the total number of threads of the SDK. It has no effect, because the SDK is built in
+    /// single-thread mode. Use [`ThreadedEncoder`](crate::ThreadedEncoder) for several threads.
+    ///
+    /// Only SDK 19.00 and newer have this option.
     pub fn num_total_threads(mut self, threads: NonZeroU32) -> Self {
         self.options.num_total_threads = Some(threads.get());
         self
     }
 
-    /// Sets the reduced number of block threads. Only SDK 19.00 and newer have this option.
+    /// Sets the reduced number of block threads of the SDK. It has no effect, because the SDK is built
+    /// in single-thread mode. Use [`ThreadedEncoder`](crate::ThreadedEncoder) for several threads.
+    ///
+    /// Only SDK 19.00 and newer have this option.
     pub fn num_block_threads_reduced(mut self, threads: u32) -> Self {
         self.options.num_block_threads_reduced = Some(threads);
         self
     }
 
-    /// Sets the maximum number of block threads. Only SDK 19.00 and newer have this option.
+    /// Sets the maximum number of block threads of the SDK. It has no effect, because the SDK is built
+    /// in single-thread mode. Use [`ThreadedEncoder`](crate::ThreadedEncoder) for several threads.
+    ///
+    /// Only SDK 19.00 and newer have this option.
     pub fn num_block_threads_max(mut self, threads: u32) -> Self {
         self.options.num_block_threads_max = Some(threads);
         self

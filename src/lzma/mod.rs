@@ -46,13 +46,19 @@ pub enum Action {
     /// these bytes.
     ///
     /// The `LZMA2` and the `XZ` encoder support this action, but not with branch filters.
-    /// Decoders refuse this and the other flushing actions.
+    /// [`ThreadedEncoder`](crate::ThreadedEncoder) does not support it. Decoders refuse this and the
+    /// other flushing actions.
     SyncFlush,
-    /// End the current block of the `XZ` encoder. The next input starts a new block.
+    /// End the current block of an `XZ` encoder. The next input starts a new block.
     ///
-    /// Call it like [`Self::SyncFlush`]. Only the `XZ` encoder supports it.
+    /// Call it like [`Self::SyncFlush`]. Only [`Encoder`](crate::Encoder) and
+    /// [`ThreadedEncoder`](crate::ThreadedEncoder) support it.
     FullFlush,
-    /// The same as [`Self::FullFlush`], because the encoder does not use threads.
+    /// End the current block like [`Self::FullFlush`], but do not wait for its output.
+    ///
+    /// With [`ThreadedEncoder`](crate::ThreadedEncoder) this is complete when the threads have all
+    /// input, and the output follows in later calls. [`Encoder`](crate::Encoder) has no threads, so
+    /// there it is the same as [`Self::FullFlush`].
     FullBarrier,
 }
 

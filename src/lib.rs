@@ -75,8 +75,10 @@
 //! - The `XZ` encoder and the raw encoders and decoders take a list of up to three filters, see
 //!   [`Filter`].
 //! - [`Archive`] needs `sdk-16-04` or newer.
-//! - The vendored SDK is currently built in single-thread mode. Thread options do not change the
-//!   output.
+//! - [`ThreadedEncoder`] compresses the blocks of an `XZ` stream with several threads and can limit
+//!   its memory use.
+//! - The vendored SDK itself is built in single-thread mode, so options such as
+//!   [`XzOptions::with_num_total_threads`] have no effect.
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod alone;
@@ -105,7 +107,10 @@ pub use lzma::{
 };
 pub use lzma2::{Lzma2Decoder, Lzma2Encoder, Lzma2Options, Lzma2OptionsBuilder, Lzma2Property};
 pub use stream::Stream;
-pub use xz::{Decoder, Encoder, XzCompressedData, XzOptions, XzOptionsBuilder};
+pub use xz::{
+    Decoder, Encoder, ThreadedEncoder, ThreadedOptions, XzCompressedData, XzOptions,
+    XzOptionsBuilder,
+};
 
 #[cfg(test)]
 pub(crate) use test_alloc::alloc;

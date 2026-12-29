@@ -1,11 +1,13 @@
 //! Moves encoders and decoders to another thread in the middle of a stream.
 
+use std::num::NonZeroU32;
 use std::thread;
 
 use lzma_sdk::lzma::EndMarkerMode;
 use lzma_sdk::{
     AloneDecoder, AloneEncoder, Decoder, Encoder, Error, Lzma2Decoder, Lzma2Encoder, Lzma2Options,
-    LzmaAction, LzmaOptions, LzmaProps, RawDecoder, RawEncoder, XzOptions,
+    LzmaAction, LzmaOptions, LzmaProps, RawDecoder, RawEncoder, Stream, ThreadedEncoder,
+    ThreadedOptions, XzOptions,
 };
 
 /// The `process` method of an encoder or a decoder.
@@ -125,6 +127,40 @@ fn xz_encoder_and_decoder_can_change_threads() {
     let encoder = Encoder::new(options).unwrap();
     let input = payload(300_000);
     let encoded = encode_on_two_threads(encoder, Encoder::process, &input);
+
+    let decoder = Decoder::new().unwrap();
+    let restored = decode_on_two_threads(decoder, Decoder::process, &encoded);
+    assert!(restored == input);
+}
+
+#[test]
+fn threaded_encoder_can_change_threads() {
+    let options = XzOptions::default().with_block_size(50_000);
+    let options = ThreadedOptions::new(options, NonZeroU32::new(3).unwrap());
+    let mut encoder = Stream::new().threaded_encoder(options).unwrap();
+    let input = payload(300_000);
+    let (first, second) = input.split_at(120_000);
+
+    let process = |encoder: &mut ThreadedEncoder, input: &[u8]| {
+        process_all(encoder, ThreadedEncoder::process, input, LzmaAction::Run)
+    };
+    let mut encoded = process(&mut encoder, first);
+    let second = second.to_vec();
+    encoded.extend(
+        thread::spawn(move || {
+            let mut encoded = process(&mut encoder, &second);
+            let mut output = [0_u8; 512];
+            while !encoder.is_finished() {
+                let (_, written) = encoder
+                    .process(&[], &mut output, LzmaAction::Finish)
+                    .unwrap();
+                encoded.extend_from_slice(&output[..written]);
+            }
+            encoded
+        })
+        .join()
+        .unwrap(),
+    );
 
     let decoder = Decoder::new().unwrap();
     let restored = decode_on_two_threads(decoder, Decoder::process, &encoded);

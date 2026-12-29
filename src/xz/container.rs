@@ -177,15 +177,40 @@ impl Index {
             return Err(Error::SizeOverflow);
         }
 
-        let is_reserved = self.records.try_reserve(2 * MAX_INTEGER_LEN).is_ok();
+        self.reserve(2 * MAX_INTEGER_LEN)?;
+        push_integer(&mut self.records, unpadded_size);
+        push_integer(&mut self.records, uncompressed_size);
+        self.add(1, blocks_size, uncompressed_size)
+    }
+
+    /// Adds all blocks of `other` after the ones that are there.
+    pub(crate) fn append(&mut self, other: &Self) -> Result<()> {
+        let blocks_size = self
+            .blocks_size
+            .checked_add(other.blocks_size)
+            .ok_or(Error::SizeOverflow)?;
+        if other.uncompressed_size > self.uncompressed_left() {
+            return Err(Error::SizeOverflow);
+        }
+
+        self.reserve(other.records.len())?;
+        self.records.extend_from_slice(&other.records);
+        self.add(other.block_count, blocks_size, other.uncompressed_size)
+    }
+
+    fn reserve(&mut self, size: usize) -> Result<()> {
+        let is_reserved = self.records.try_reserve(size).is_ok();
         #[cfg(test)]
         let is_reserved = is_reserved && !self.fails;
         if !is_reserved {
             return Err(Error::Mem);
         }
-        push_integer(&mut self.records, unpadded_size);
-        push_integer(&mut self.records, uncompressed_size);
-        self.block_count += 1;
+        Ok(())
+    }
+
+    /// Counts blocks whose records are in the list. `blocks_size` is the new size of all blocks.
+    fn add(&mut self, block_count: u64, blocks_size: u64, uncompressed_size: u64) -> Result<()> {
+        self.block_count += block_count;
         self.blocks_size = blocks_size;
         self.uncompressed_size += uncompressed_size;
 
@@ -235,6 +260,8 @@ fn check_stream_size(blocks_size: u64, index_size: u64) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{check_stream_size, push_integer, Index, MAX_INDEX_SIZE, MAX_SIZE};
+    use crate::stream::OutputQueue;
+    use crate::xz::Check;
     use crate::Error;
 
     #[test]
@@ -273,6 +300,34 @@ mod tests {
             check_stream_size(0, MAX_INDEX_SIZE - 3),
             Err(Error::SizeOverflow)
         );
+    }
+
+    #[test]
+    fn appended_blocks_are_the_same_as_pushed_ones() {
+        let mut pushed = Index::new();
+        let mut appended = Index::new();
+        for sizes in [(100, 1), (200, 1 << 40), (301, 7)] {
+            pushed.push(sizes.0, sizes.1).unwrap();
+            let mut block = Index::new();
+            block.push(sizes.0, sizes.1).unwrap();
+            appended.append(&block).unwrap();
+        }
+        appended.append(&Index::new()).unwrap();
+
+        let [pushed, appended] = [pushed, appended].map(|index| {
+            let mut output = OutputQueue::new();
+            index.write(Check::Crc32, &mut output).unwrap();
+            let mut bytes = [0; 64];
+            let written = output.drain(&mut bytes);
+            bytes[..written].to_vec()
+        });
+        assert_eq!(pushed, appended);
+
+        let mut index = Index::new();
+        index.push(100, MAX_SIZE).unwrap();
+        let mut block = Index::new();
+        block.push(100, 1).unwrap();
+        assert_eq!(index.append(&block), Err(Error::SizeOverflow));
     }
 
     #[test]

@@ -112,11 +112,11 @@ impl Default for Options {
 }
 
 impl Options {
-    /// Minimum number of encoder threads supported by the encoder.
+    /// Smallest number of threads of the SDK. The number has no effect, see [`Self::with_num_threads`].
     pub const MIN_NUM_THREADS: u32 = 1;
-    /// Maximum number of encoder threads supported by the encoder.
+    /// Largest number of threads of the SDK. The number has no effect, see [`Self::with_num_threads`].
     pub const MAX_NUM_THREADS: u32 = 2;
-    /// Default number of encoder threads used by the safe wrapper.
+    /// Default number of threads of the SDK. The number has no effect, see [`Self::with_num_threads`].
     pub const DEFAULT_NUM_THREADS: u32 = 1;
 
     /// Smallest dictionary size in bytes.
@@ -212,9 +212,8 @@ impl Options {
         Ok(self)
     }
 
-    /// Sets the number of encoder threads accepted by the safe wrapper.
-    ///
-    /// It has no effect, because the SDK is built in single-thread mode.
+    /// Sets the number of threads of the SDK. It has no effect, because the SDK is built in
+    /// single-thread mode. Use [`ThreadedEncoder`](crate::ThreadedEncoder) for several threads.
     ///
     /// Returns an error when `num_threads` is outside
     /// [`Self::MIN_NUM_THREADS`]..=[`Self::MAX_NUM_THREADS`].
@@ -367,7 +366,8 @@ impl Options {
         self.end_marker
     }
 
-    /// Returns the number of encoder threads used by the encoder.
+    /// Returns the number of threads of the SDK. It has no effect, because the SDK is built in
+    /// single-thread mode.
     pub fn num_threads(&self) -> u32 {
         self.num_threads
     }
@@ -598,9 +598,8 @@ impl OptionsBuilder {
         self
     }
 
-    /// Sets the number of encoder threads accepted by the safe wrapper.
-    ///
-    /// It has no effect, because the SDK is built in single-thread mode.
+    /// Sets the number of threads of the SDK. It has no effect, because the SDK is built in
+    /// single-thread mode. Use [`ThreadedEncoder`](crate::ThreadedEncoder) for several threads.
     ///
     /// Returns an error when `num_threads` is outside
     /// [`Options::MIN_NUM_THREADS`]..=[`Options::MAX_NUM_THREADS`].

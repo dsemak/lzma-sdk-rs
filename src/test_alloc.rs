@@ -12,6 +12,10 @@ type AllocCallbackPtr = *const lzma_sdk_c_sys::ISzAlloc;
 thread_local! {
     /// Number of allocations that still succeed.
     static ALLOCATIONS_LEFT: Cell<usize> = const { Cell::new(usize::MAX) };
+    /// Size of all SDK allocations so far.
+    static ALLOCATED_SIZE: Cell<usize> = const { Cell::new(0) };
+    /// Size from which SDK allocations fail.
+    static REFUSED_SIZE: Cell<usize> = const { Cell::new(usize::MAX) };
 }
 
 static ALLOC: lzma_sdk_c_sys::ISzAlloc = lzma_sdk_c_sys::ISzAlloc {
@@ -32,10 +36,29 @@ pub(crate) fn without_memory<T>(action: impl FnOnce() -> T) -> T {
 /// Runs `action` while SDK allocations and filter buffers on this thread fail after the first `count`
 /// ones.
 pub(crate) fn with_allocations<T>(count: usize, action: impl FnOnce() -> T) -> T {
-    ALLOCATIONS_LEFT.set(count);
+    limit_allocations(count);
     let result = action();
     ALLOCATIONS_LEFT.set(usize::MAX);
     result
+}
+
+/// Makes SDK allocations and buffers on this thread fail after the first `count` ones.
+pub(crate) fn limit_allocations(count: usize) {
+    ALLOCATIONS_LEFT.set(count);
+}
+
+/// Runs `action` while SDK allocations of `size` bytes or more fail on this thread.
+/// [`allocated_size`] counts them as if they had not failed.
+pub(crate) fn refuse_large_allocations<T>(size: usize, action: impl FnOnce() -> T) -> T {
+    REFUSED_SIZE.set(size);
+    let result = action();
+    REFUSED_SIZE.set(usize::MAX);
+    result
+}
+
+/// Returns the size of all SDK allocations that this thread has made. Freed memory still counts.
+pub(crate) fn allocated_size() -> usize {
+    ALLOCATED_SIZE.get()
 }
 
 /// Counts an allocation and returns whether it may succeed.
@@ -47,6 +70,10 @@ pub(crate) fn take_allocation() -> bool {
 
 unsafe extern "C" fn sz_alloc(p: AllocCallbackPtr, size: usize) -> *mut c_void {
     if !take_allocation() {
+        return ptr::null_mut();
+    }
+    ALLOCATED_SIZE.set(ALLOCATED_SIZE.get() + size);
+    if size >= REFUSED_SIZE.get() {
         return ptr::null_mut();
     }
 

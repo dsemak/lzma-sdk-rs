@@ -36,9 +36,11 @@ impl Default for Options {
 }
 
 impl Options {
-    /// Minimum total thread count accepted by the wrapper.
+    /// Smallest total number of threads of the SDK. The number has no effect, see
+    /// [`Self::with_num_total_threads`].
     pub const MIN_NUM_TOTAL_THREADS: u32 = 1;
-    /// Default total thread count used by the wrapper.
+    /// Default total number of threads of the SDK. The number has no effect, see
+    /// [`Self::with_num_total_threads`].
     pub const DEFAULT_NUM_TOTAL_THREADS: u32 = 1;
 
     /// Creates options with the values that `xz` uses for `preset`, see [`LzmaOptions::from_preset`].
@@ -74,19 +76,22 @@ impl Options {
         self
     }
 
-    /// Sets the reduced number of block threads.
+    /// Sets the reduced number of block threads of the SDK. It has no effect, because the SDK is built
+    /// in single-thread mode. Use [`ThreadedEncoder`](crate::ThreadedEncoder) for several threads.
     pub fn with_num_block_threads_reduced(mut self, value: u32) -> Self {
         self.num_block_threads_reduced = Some(value);
         self
     }
 
-    /// Sets the maximum number of block threads.
+    /// Sets the maximum number of block threads of the SDK. It has no effect, because the SDK is built
+    /// in single-thread mode. Use [`ThreadedEncoder`](crate::ThreadedEncoder) for several threads.
     pub fn with_num_block_threads_max(mut self, value: u32) -> Self {
         self.num_block_threads_max = Some(value);
         self
     }
 
-    /// Sets the total number of threads.
+    /// Sets the total number of threads of the SDK. It has no effect, because the SDK is built in
+    /// single-thread mode. Use [`ThreadedEncoder`](crate::ThreadedEncoder) for several threads.
     ///
     /// Returns an error when `value` is smaller than [`Options::MIN_NUM_TOTAL_THREADS`].
     pub fn with_num_total_threads(mut self, value: u32) -> Result<Self, Error> {
@@ -100,7 +105,10 @@ impl Options {
         Ok(self)
     }
 
-    /// Sets the number of thread groups. Only SDK 26.00 has this option.
+    /// Sets the number of thread groups of the SDK. It has no effect, because the SDK is built in
+    /// single-thread mode. Use [`ThreadedEncoder`](crate::ThreadedEncoder) for several threads.
+    ///
+    /// Only SDK 26.00 has this option.
     pub fn with_num_thread_groups(mut self, value: u32) -> Self {
         self.num_thread_groups = Some(value);
         self
@@ -109,6 +117,12 @@ impl Options {
     /// Returns the nested raw `LZMA` options.
     pub(crate) fn lzma(&self) -> &LzmaOptions {
         &self.lzma
+    }
+
+    /// Returns the block size, if one is set.
+    #[cfg(not(any(feature = "sdk-9-20", feature = "sdk-16-04")))]
+    pub(crate) fn block_size(&self) -> Option<u64> {
+        self.block_size
     }
 
     /// Whether the options are the same except for `lc`, `lp` and `pb`.
@@ -202,19 +216,22 @@ impl OptionsBuilder {
         self
     }
 
-    /// Sets the reduced number of block threads.
+    /// Sets the reduced number of block threads of the SDK. It has no effect, because the SDK is built
+    /// in single-thread mode. Use [`ThreadedEncoder`](crate::ThreadedEncoder) for several threads.
     pub fn num_block_threads_reduced(mut self, value: u32) -> Self {
         self.options.num_block_threads_reduced = Some(value);
         self
     }
 
-    /// Sets the maximum number of block threads.
+    /// Sets the maximum number of block threads of the SDK. It has no effect, because the SDK is built
+    /// in single-thread mode. Use [`ThreadedEncoder`](crate::ThreadedEncoder) for several threads.
     pub fn num_block_threads_max(mut self, value: u32) -> Self {
         self.options.num_block_threads_max = Some(value);
         self
     }
 
-    /// Sets the total number of threads.
+    /// Sets the total number of threads of the SDK. It has no effect, because the SDK is built in
+    /// single-thread mode. Use [`ThreadedEncoder`](crate::ThreadedEncoder) for several threads.
     ///
     /// Returns an error when `value` is smaller than [`Options::MIN_NUM_TOTAL_THREADS`].
     pub fn num_total_threads(mut self, value: u32) -> Result<Self, Error> {
@@ -228,7 +245,10 @@ impl OptionsBuilder {
         Ok(self)
     }
 
-    /// Sets the number of thread groups. Only SDK 26.00 has this option.
+    /// Sets the number of thread groups of the SDK. It has no effect, because the SDK is built in
+    /// single-thread mode. Use [`ThreadedEncoder`](crate::ThreadedEncoder) for several threads.
+    ///
+    /// Only SDK 26.00 has this option.
     pub fn num_thread_groups(mut self, value: u32) -> Self {
         self.options.num_thread_groups = Some(value);
         self

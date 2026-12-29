@@ -11,7 +11,8 @@ mod queue;
 use crate::error::Result;
 use crate::{
     AloneDecoder, AloneEncoder, Decoder, Encoder, Lzma2Decoder, Lzma2Encoder, Lzma2Options,
-    Lzma2Property, LzmaOptions, LzmaProps, RawDecoder, RawEncoder, XzOptions,
+    Lzma2Property, LzmaOptions, LzmaProps, RawDecoder, RawEncoder, ThreadedEncoder,
+    ThreadedOptions, XzOptions,
 };
 
 #[cfg(any(test, feature = "sdk-9-20", feature = "sdk-16-04"))]
@@ -49,6 +50,13 @@ impl Stream {
     pub fn encoder(self, options: XzOptions) -> Result<Encoder> {
         let _ = self;
         Encoder::new(options)
+    }
+
+    /// Creates a new `XZ` encoder that uses several threads. Fails if the options are not valid or do
+    /// not fit in the memory limit.
+    pub fn threaded_encoder(self, options: ThreadedOptions) -> Result<ThreadedEncoder> {
+        let _ = self;
+        ThreadedEncoder::new(options)
     }
 
     /// Creates a new raw `LZMA` decoder from typed properties.

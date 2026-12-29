@@ -261,6 +261,51 @@ assert_eq!(restored, payload);
 # Ok::<(), lzma_sdk::Error>(())
 ```
 
+### Several Threads
+
+`ThreadedEncoder` cuts the input into blocks and compresses them in several threads. The output is the
+same for any number of threads. With a memory limit it uses fewer threads if the limit is too low for all
+of them, and `threads()` returns how many are left.
+
+```rust
+use std::num::NonZeroU32;
+use std::time::Duration;
+
+use lzma_sdk::{LzmaAction, Preset, Stream, ThreadedOptions, XzOptions};
+
+let payload = b"xz payload".repeat(100_000);
+let options = ThreadedOptions::new(
+    XzOptions::from_preset(Preset::new(1)?),
+    NonZeroU32::new(4).unwrap(),
+)
+.with_memory_limit(512 << 20)
+.with_timeout(Duration::from_millis(300));
+
+let stream = Stream::new();
+let mut encoder = stream.threaded_encoder(options)?;
+let mut encoded_chunk = [0_u8; 4096];
+let mut compressed = Vec::new();
+let mut offset = 0;
+
+while !encoder.is_finished() {
+    // After the timeout the call returns `(0, 0)`, so that the caller can show the progress.
+    let (consumed, written) =
+        encoder.process(&payload[offset..], &mut encoded_chunk, LzmaAction::Finish)?;
+    offset += consumed;
+    compressed.extend_from_slice(&encoded_chunk[..written]);
+    let (_coded, _made) = encoder.progress();
+}
+
+assert_eq!(encoder.progress(), (payload.len() as u64, compressed.len() as u64));
+# Ok::<(), lzma_sdk::Error>(())
+```
+
+Without a block size a block has 3 times the dictionary size, but at least 1 MiB. Every thread needs an
+encoder and memory for two blocks. `ThreadedOptions::memory_usage` returns the most memory that the
+encoder requests. The index, the stacks of the threads and the overhead of the system allocator are not
+included, so the process can use somewhat more. `LzmaAction::SyncFlush` is not supported, and
+`LzmaAction::FullBarrier` is complete when the threads have all input.
+
 ### Filters
 
 Filters change the data before `LZMA` or `LZMA2`, so that executable code or tables compress better.
@@ -331,8 +376,9 @@ assert_eq!(&decoded[..decoded_len], b"payload");
 - `Archive` reads `.7z` files with `sdk-16-04` or newer. The header parser of SDK 9.20 is not safe on
   damaged files, so with `sdk-9-20` opening an archive returns `Error::UnsupportedFeature`. Use
   `ArchiveLimits` for files from untrusted sources.
-- The vendored SDK is built in single-thread mode right now. Thread-count options are exposed for
-  compatibility and future work, but they do not start threads and do not change the output today.
+- The vendored SDK is built in single-thread mode. Its own thread options, such as
+  `XzOptions::with_num_total_threads`, do not start threads and do not change the output. Only
+  `ThreadedEncoder` uses several threads.
 
 ## Building
 

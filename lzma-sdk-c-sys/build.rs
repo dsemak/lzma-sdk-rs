@@ -112,6 +112,37 @@ const LZMA_ENC_RESET_FIX: Fix = (
   else if (reInit)",
 );
 
+/// Clears the fields for a stop, because `LzmaEnc_Create` does not clear the encoder.
+const LZMA_ENC_STOP_INIT_FIX: Fix = (
+    "RangeEnc_Construct(&p->rc);",
+    "RangeEnc_Construct(&p->rc);
+  p->isStopped = NULL;
+  p->stopData = NULL;
+  p->stopped = 0;",
+);
+
+/// Asks whether to stop at every position where the encoder looks for matches. The optimizer can look
+/// at thousands of positions before it returns, and with many match cycles each of them is slow. After
+/// a stop the matches do not matter any more, so the search gets as short as possible. 1 is the
+/// smallest number of cycles that works in all versions.
+const LZMA_ENC_STOP_CHECK_FIX: Fix = (
+    "p->additionalOffset++;",
+    "p->additionalOffset++;
+  if (p->isStopped && !p->stopped && p->isStopped(p->stopData))
+  {
+    p->stopped = 1;
+    p->matchFinderBase.cutValue = 1;
+  }",
+);
+
+/// Leaves `LzmaEnc_CodeOneBlock` after a stop. This goes after the encoder has moved past a match.
+const LZMA_ENC_STOP_EXIT: &str = "
+    if (p->stopped)
+    {
+      p->nowPos64 += nowPos32 - startPos32;
+      return SZ_ERROR_PROGRESS;
+    }";
+
 /// Reads a file from `c/` that goes to the end of an SDK source file.
 fn read_added_source(manifest_dir: &Path, name: &str) -> String {
     let path = manifest_dir.join("c").join(name);
@@ -202,6 +233,7 @@ fn main() {
     ));
 
     let enc_step = read_added_source(&manifest_dir, "LzmaEncStep.c");
+    let enc_stop = read_added_source(&manifest_dir, "LzmaEncStop.c");
     let enc_flush = read_added_source(&manifest_dir, "LzmaEncFlush.c");
     let finder_type = if matches!(version, "9.20" | "16.04" | "19.00") {
         "IMatchFinder"
@@ -209,15 +241,21 @@ fn main() {
         "IMatchFinder2"
     };
     let finder_field = format!("{finder_type} matchFinder;");
-    let flush_fields =
-        format!("{finder_field}\n  {finder_type} flushFinder;\n  UInt32 flushAhead;");
+    let added_fields = format!(
+        "{finder_field}
+  {finder_type} flushFinder;
+  UInt32 flushAhead;
+  int (*isStopped)(const void *data);
+  const void *stopData;
+  int stopped;"
+    );
     // The last of the two statements that move the encoder.
     let move_end = if matches!(version, "9.20" | "16.04") {
         "nowPos32 += len;"
     } else {
         "p->additionalOffset -= len;"
     };
-    let checked_move = format!("{move_end}{LZMA_ENC_LIMIT_CHECK}");
+    let checked_move = format!("{move_end}{LZMA_ENC_STOP_EXIT}{LZMA_ENC_LIMIT_CHECK}");
     sources.push(write_fixed_source(
         &c_root,
         &out_dir,
@@ -225,9 +263,11 @@ fn main() {
         &[
             (move_end, &checked_move),
             LZMA_ENC_RESET_FIX,
-            (&finder_field, &flush_fields),
+            LZMA_ENC_STOP_INIT_FIX,
+            LZMA_ENC_STOP_CHECK_FIX,
+            (&finder_field, &added_fields),
         ],
-        &[enc_step, enc_flush].concat(),
+        &[enc_step, enc_flush, enc_stop].concat(),
     ));
 
     if matches!(version, "9.20" | "16.04") {

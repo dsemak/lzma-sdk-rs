@@ -33,13 +33,15 @@ access when an archive has an empty name property. The snapshots themselves are 
 For `19.00` and newer it compiles a copy of `XzEnc.c` with a fix for `Xz_Encode`, which used pointers
 that were not set when block headers had to store the sizes.
 
-For every version `build.rs` compiles a copy of `LzmaEnc.c` with three changes:
+For every version `build.rs` compiles a copy of `LzmaEnc.c` with four changes:
 
 - In the fast mode the encoder could write an LZMA2 chunk of more than 2 MiB, which cannot be decoded.
   The fix limits how far it goes on before it checks the chunk size.
 - `c/LzmaEncStep.c` is added at the end. Its functions code an LZMA stream step by step.
 - `c/LzmaEncFlush.c` is added too, with two fields in `CLzmaEnc`. Its functions let the encoder go on
   after it has coded all input for a flush, and change `lc`, `lp` and `pb` at such a point.
+- `c/LzmaEncStop.c` is added as well, with three fields in `CLzmaEnc`. It sets a function that can stop
+  the encoder in the middle of a chunk. If no function is set, this does not change the output.
 
 It also compiles a copy of `LzFind.c` with `c/LzFindFlush.c` at the end, which the flush needs.
 
