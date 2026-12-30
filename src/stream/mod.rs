@@ -7,9 +7,9 @@ mod queue;
 
 use crate::error::Result;
 use crate::{
-    AloneDecoder, AloneEncoder, Decoder, DecoderOptions, Encoder, Lzma2Decoder, Lzma2Encoder,
-    Lzma2Options, Lzma2Property, LzmaOptions, LzmaProps, RawDecoder, RawEncoder, ThreadedEncoder,
-    ThreadedOptions, XzOptions,
+    AloneDecoder, AloneEncoder, Decoder, DecoderOptions, Encoder, FileInfoDecoder, IndexDecoder,
+    Lzma2Decoder, Lzma2Encoder, Lzma2Options, Lzma2Property, LzmaOptions, LzmaProps, RawDecoder,
+    RawEncoder, ThreadedEncoder, ThreadedOptions, XzOptions,
 };
 
 #[cfg(any(test, feature = "sdk-9-20", feature = "sdk-16-04"))]
@@ -80,6 +80,20 @@ impl Stream {
         Decoder::with_options(options)
     }
 
+    /// Creates a new decoder of the indexes in an `.xz` file of `file_size` bytes. A memory limit of
+    /// `u64::MAX` means no limit.
+    pub fn file_info_decoder(self, file_size: u64, memory_limit: u64) -> FileInfoDecoder {
+        let _ = self;
+        FileInfoDecoder::new(file_size, memory_limit)
+    }
+
+    /// Creates a new decoder of the index of one `XZ` stream. A memory limit of `u64::MAX` means no
+    /// limit.
+    pub fn index_decoder(self, memory_limit: u64) -> IndexDecoder {
+        let _ = self;
+        IndexDecoder::new(memory_limit)
+    }
+
     /// Creates a new `.lzma` encoder. Fails if the options are not valid or there is not enough
     /// memory.
     pub fn alone_encoder(self, options: LzmaOptions) -> Result<AloneEncoder> {
@@ -117,6 +131,8 @@ mod tests {
         let raw_decoder = stream.raw_decoder(&props).unwrap();
         let lzma2_decoder = stream.lzma2_decoder(Lzma2Property::new(0)).unwrap();
         let xz_decoder = stream.decoder().unwrap();
+        let file_info_decoder = stream.file_info_decoder(1000, 1 << 20);
+        let index_decoder = stream.index_decoder(1 << 21);
 
         assert_eq!(raw_encoder.total_in(), 0);
         assert_eq!(lzma2_encoder.total_in(), 0);
@@ -124,5 +140,8 @@ mod tests {
         assert_eq!(raw_decoder.total_in(), 0);
         assert_eq!(lzma2_decoder.total_in(), 0);
         assert_eq!(xz_decoder.total_in(), 0);
+        assert_eq!(file_info_decoder.file_size(), 1000);
+        assert_eq!(file_info_decoder.memory_limit(), 1 << 20);
+        assert_eq!(index_decoder.memory_limit(), 1 << 21);
     }
 }

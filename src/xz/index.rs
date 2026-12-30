@@ -9,7 +9,7 @@ use super::container::{padding_size, BlockTotals};
 use super::parse::{IntegerReader, MAX_UNPADDED_SIZE};
 
 /// Smallest size of a block without its padding that the format allows.
-const MIN_UNPADDED_SIZE: u64 = 5;
+pub(super) const MIN_UNPADDED_SIZE: u64 = 5;
 
 /// Sizes of one block in the index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -266,7 +266,7 @@ impl IndexCheck {
 
     /// Returns the size that the index of the added blocks has, with its padding and CRC32.
     pub(super) fn index_size(&self) -> u64 {
-        self.blocks.totals.index_size().next_multiple_of(4) + 4
+        self.blocks.totals.index_field_size()
     }
 }
 

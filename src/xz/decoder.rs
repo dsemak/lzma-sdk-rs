@@ -13,8 +13,7 @@ use super::container::{MAX_BLOCK_HEADER_SIZE, STREAM_HEADER_SIZE};
 use super::decoder_options::DecoderOptions;
 use super::index::IndexCheck;
 use super::parse::{
-    block_header_size, parse_block_header, parse_stream_footer, parse_stream_header, BlockHeader,
-    FieldBuffer, StreamFlags,
+    block_header_size, parse_block_header, BlockHeader, FieldBuffer, StreamFlags, StreamFooter,
 };
 use super::Check;
 
@@ -278,11 +277,10 @@ impl Container {
     }
 
     fn memory_usage(&self) -> u64 {
-        let data = match &self.stage {
-            Stage::BlockStart(header) => DataDecoder::required_memory(header),
-            _ => self.data.memory_usage(),
-        };
-        BASE_MEMORY + data
+        match &self.stage {
+            Stage::BlockStart(header) => required_memory(header),
+            _ => BASE_MEMORY + self.data.memory_usage(),
+        }
     }
 
     /// Decodes until the input or the output ends or the caller must know something.
@@ -337,7 +335,7 @@ impl Container {
                 let Some(header) = header.and_then(|header| header.first_chunk()) else {
                     return Ok(Some(StepState::InProgress));
                 };
-                let flags = parse_stream_header(header).map_err(|error| match error {
+                let flags = StreamFlags::parse_header(header).map_err(|error| match error {
                     // The file is an `.xz` file, but something else follows after a stream.
                     Error::NoArchive if !*is_first => Error::Data,
                     error => error,
@@ -364,7 +362,7 @@ impl Container {
                 Stage::BlockStart(parse_block_header(header, check_id)?)
             }
             Stage::BlockStart(header) => {
-                let required = BASE_MEMORY + DataDecoder::required_memory(header);
+                let required = required_memory(header);
                 let limit = options.memory_limit;
                 if required > limit {
                     let error = Error::MemoryLimit { required, limit };
@@ -386,7 +384,7 @@ impl Container {
                 let Some(footer) = footer.and_then(|footer| footer.first_chunk()) else {
                     return Ok(Some(StepState::InProgress));
                 };
-                let footer = parse_stream_footer(footer)?;
+                let footer = StreamFooter::parse(footer)?;
                 if footer.index_size != self.index.index_size() || Some(footer.flags) != self.flags
                 {
                     return Err(Error::Data);
@@ -413,6 +411,11 @@ impl Container {
         };
         Ok(None)
     }
+}
+
+/// Returns the memory that a decoder needs for a block with this header.
+pub(super) fn required_memory(header: &BlockHeader) -> u64 {
+    BASE_MEMORY + DataDecoder::required_memory(header)
 }
 
 /// Returns the notice for a stream with this check, if the caller wants to know about it.

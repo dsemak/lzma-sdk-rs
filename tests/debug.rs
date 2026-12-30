@@ -4,9 +4,10 @@ use std::fmt::Debug;
 use std::num::NonZeroU32;
 
 use lzma_sdk::{
-    AloneDecoder, AloneEncoder, Archive, Decoder, Encoder, Lzma2Decoder, Lzma2Encoder,
-    Lzma2Options, Lzma2OptionsBuilder, LzmaAction, LzmaOptions, LzmaOptionsBuilder, LzmaProps,
-    RawDecoder, RawEncoder, Sha256, ThreadedEncoder, ThreadedOptions, XzOptions, XzOptionsBuilder,
+    AloneDecoder, AloneEncoder, Archive, Decoder, Encoder, FileIndex, FileInfoDecoder,
+    IndexDecoder, Lzma2Decoder, Lzma2Encoder, Lzma2Options, Lzma2OptionsBuilder, LzmaAction,
+    LzmaOptions, LzmaOptionsBuilder, LzmaProps, RawDecoder, RawEncoder, Sha256, ThreadedEncoder,
+    ThreadedOptions, XzOptions, XzOptionsBuilder,
 };
 
 fn assert_clone_and_debug<T: Clone + Debug>() {}
@@ -38,7 +39,7 @@ fn coders_show_their_state() {
     let lzma2_encoder = Lzma2Encoder::new(Lzma2Options::default()).unwrap();
     let lzma2_decoder = Lzma2Decoder::new(lzma2_encoder.property()).unwrap();
     let threads = ThreadedOptions::new(XzOptions::default(), NonZeroU32::MIN);
-    let coders: [(&str, &dyn Debug); 8] = [
+    let coders: [(&str, &dyn Debug); 10] = [
         ("RawEncoder", &raw_encoder),
         ("RawDecoder", &RawDecoder::new(&props).unwrap()),
         ("Lzma2Encoder", &lzma2_encoder),
@@ -49,6 +50,8 @@ fn coders_show_their_state() {
         ),
         ("AloneDecoder", &AloneDecoder::new().unwrap()),
         ("Decoder", &Decoder::new().unwrap()),
+        ("FileInfoDecoder", &FileInfoDecoder::new(100, u64::MAX)),
+        ("IndexDecoder", &IndexDecoder::new(u64::MAX)),
         ("ThreadedEncoder", &ThreadedEncoder::new(threads).unwrap()),
     ];
     for (name, coder) in coders {
@@ -58,4 +61,8 @@ fn coders_show_their_state() {
         );
     }
     assert_eq!(format!("{:?}", Sha256::new()), "Sha256 { .. }");
+    assert_eq!(
+        format!("{:?}", FileIndex::new()),
+        "FileIndex { stream_count: 0, block_count: 0, file_size: 0, uncompressed_size: 0, .. }"
+    );
 }

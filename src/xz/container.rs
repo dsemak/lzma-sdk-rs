@@ -9,8 +9,11 @@ use super::Check;
 pub(super) const HEADER_MAGIC: [u8; 6] = [0xfd, b'7', b'z', b'X', b'Z', 0];
 pub(super) const FOOTER_MAGIC: [u8; 2] = *b"YZ";
 
-/// Size of the stream header, and also of the stream footer.
-pub(super) const STREAM_HEADER_SIZE: usize = 12;
+/// Size of a stream header, and also of a stream footer.
+pub const STREAM_HEADER_SIZE: usize = 12;
+
+/// Largest check ID that fits in the stream flags.
+pub(super) const MAX_CHECK_ID: u8 = 15;
 
 /// Filter ID of LZMA2.
 pub(super) const LZMA2_ID: u64 = 0x21;
@@ -23,13 +26,13 @@ pub(super) const MAX_SIZE: u64 = (1 << 63) - 1;
 const MAX_INTEGER_LEN: usize = 9;
 
 /// Largest index size that fits in the footer.
-const MAX_INDEX_SIZE: u64 = 1 << 34;
+pub(super) const MAX_INDEX_SIZE: u64 = 1 << 34;
 
 /// Largest size of a block header.
-pub(crate) const MAX_BLOCK_HEADER_SIZE: usize = 1024;
+pub const MAX_BLOCK_HEADER_SIZE: usize = 1024;
 
 /// Returns the size of a variable-length integer.
-fn integer_len(value: u64) -> u64 {
+pub(super) fn integer_len(value: u64) -> u64 {
     u64::from((value | 1).ilog2() / 7 + 1)
 }
 
@@ -215,8 +218,18 @@ impl BlockTotals {
     }
 
     /// Returns the size of the index without padding and CRC32.
-    pub(super) fn index_size(&self) -> u64 {
+    fn index_size(&self) -> u64 {
         1 + integer_len(self.count) + self.records_size
+    }
+
+    /// Returns the size of the index with padding and CRC32.
+    pub(super) fn index_field_size(&self) -> u64 {
+        self.index_size().next_multiple_of(4) + 4
+    }
+
+    /// Returns the size of the stream from its header to its footer.
+    pub(super) fn stream_size(&self) -> u64 {
+        2 * STREAM_HEADER_SIZE as u64 + self.blocks_size + self.index_field_size()
     }
 }
 
@@ -280,8 +293,8 @@ impl Index {
         start
     }
 
-    /// Writes the index and the stream footer.
-    pub(crate) fn write(&self, check: Check, output: &mut OutputQueue) -> Result<()> {
+    /// Writes the index with its padding and CRC32, without the stream footer.
+    pub(super) fn write_field(&self, output: &mut OutputQueue) -> Result<()> {
         let start = self.start();
         let size = start.len() as u64 + self.records.len() as u64;
         let padding = &[0; 3][..padding_size(size)];
@@ -290,10 +303,16 @@ impl Index {
             crc.update(part);
             output.push(part)?;
         }
-        output.push(&crc.finish().to_le_bytes())?;
+        output.push(&crc.finish().to_le_bytes())
+    }
 
-        // The footer has the size of the index with its CRC32 in units of four bytes, minus one.
-        let backward_size = u32::try_from(size.div_ceil(4)).map_err(|_| Error::SizeOverflow)?;
+    /// Writes the index and the stream footer.
+    pub(crate) fn write(&self, check: Check, output: &mut OutputQueue) -> Result<()> {
+        self.write_field(output)?;
+
+        // The footer has the size of the index in units of four bytes, minus one.
+        let backward_size = u32::try_from(self.totals.index_field_size() / 4 - 1)
+            .map_err(|_| Error::SizeOverflow)?;
         let mut fields = backward_size.to_le_bytes().to_vec();
         fields.extend_from_slice(&stream_flags(check));
         output.push(&crate::crc32(&fields).to_le_bytes())?;

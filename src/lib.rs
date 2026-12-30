@@ -79,6 +79,8 @@
 //!   how much memory an encoder needs.
 //! - [`Decoder`] reads `.xz` files in the same way with every SDK version. [`DecoderOptions`] sets a
 //!   memory limit, how many streams to read and what to do with integrity checks.
+//! - [`FileInfoDecoder`] reads the indexes of an `.xz` file without decoding the data, and
+//!   [`FileIndex`] lists its streams and blocks. [`xz::BlockHeader`] reads the header of a block.
 //! - The vendored SDK itself is built in single-thread mode, so options such as
 //!   [`XzOptions::with_num_total_threads`] have no effect.
 #![deny(unsafe_op_in_unsafe_fn)]
@@ -112,8 +114,8 @@ pub use lzma::{
 pub use lzma2::{Lzma2Decoder, Lzma2Encoder, Lzma2Options, Lzma2OptionsBuilder, Lzma2Property};
 pub use stream::Stream;
 pub use xz::{
-    CheckNotice, Decoder, DecoderOptions, Encoder, ThreadedEncoder, ThreadedOptions,
-    XzCompressedData, XzOptions, XzOptionsBuilder,
+    CheckNotice, Decoder, DecoderOptions, Encoder, FileIndex, FileInfoDecoder, FileInfoStatus,
+    IndexDecoder, ThreadedEncoder, ThreadedOptions, XzCompressedData, XzOptions, XzOptionsBuilder,
 };
 
 #[cfg(test)]

@@ -10,6 +10,7 @@ use crate::error::Error;
 use crate::error::Result;
 use crate::{Filter, Lzma2Options, Preset};
 
+use super::container::{check_size, MAX_CHECK_ID};
 use super::encoder;
 
 /// Integrity check used by the `XZ` container.
@@ -45,6 +46,12 @@ impl Check {
             10 => Some(Self::Sha256),
             _ => None,
         }
+    }
+
+    /// Returns the size in bytes of the check with this ID at the end of every block. The reserved IDs
+    /// have a size, too. Returns `None` for an ID of more than 15.
+    pub fn size_from_id(id: u8) -> Option<usize> {
+        (id <= MAX_CHECK_ID).then(|| check_size(id))
     }
 }
 

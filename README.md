@@ -323,6 +323,41 @@ These errors of `Decoder::process` say what is wrong with a file:
   SDK version does not have
 - `Error::InputEof`: it is truncated
 
+### Listing `.xz` Files
+
+`FileIndex` has the sizes and offsets of all streams and blocks of a file, which `xz --list` shows. The
+compressed data is not decoded.
+
+```rust
+use std::io::Cursor;
+
+use lzma_sdk::xz::{BlockHeader, Check};
+use lzma_sdk::{FileIndex, XzOptions};
+
+let options = XzOptions::default().with_check(Check::Crc64).with_block_size(1 << 16);
+let file = lzma_sdk::xz::compress(&[7; 100_000], &options)?.compressed;
+
+// Any type with `Read` and `Seek`, such as `File`, and a memory limit in bytes.
+let index = FileIndex::from_reader(Cursor::new(&file), 1 << 20)?;
+assert_eq!(index.stream_count(), 1);
+assert_eq!(index.file_size(), file.len() as u64);
+
+for block in index.blocks() {
+    println!("{} {} {}", block.number_in_file, block.total_size, block.uncompressed_size);
+}
+
+// The block with the byte at offset 70000 of the uncompressed data, and what its header says.
+let block = index.find_block(70_000).unwrap();
+assert_eq!(block.number_in_file, 2);
+let header = BlockHeader::parse(&file[block.compressed_offset as usize..], Check::Crc64.id())?;
+println!("{} bytes to decode it", header.memory_usage());
+# Ok::<(), lzma_sdk::Error>(())
+```
+
+`FileInfoDecoder` does the same without I/O of its own. Its `process` method takes bytes of the file and
+returns `FileInfoStatus::Seek` when it needs another part. `IndexDecoder` reads the index of one stream.
+Both have a memory limit that can be raised after `Error::MemoryLimit`. A block takes 16 bytes of memory.
+
 ### Several Threads
 
 `ThreadedEncoder` cuts the input into blocks and compresses them in several threads. The output is the

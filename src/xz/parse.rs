@@ -8,7 +8,7 @@ use crate::error::{Error, Result};
 use crate::{Filter, Lzma2Property};
 
 use super::container::{
-    check_size, FOOTER_MAGIC, HEADER_MAGIC, LZMA2_ID, MAX_SIZE, STREAM_HEADER_SIZE,
+    check_size, FOOTER_MAGIC, HEADER_MAGIC, LZMA2_ID, MAX_CHECK_ID, MAX_SIZE, STREAM_HEADER_SIZE,
 };
 
 /// Largest size of a block without its padding, so that the padded size is still a valid integer.
@@ -76,14 +76,34 @@ fn check_crc(bytes: &[u8], stored: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// The stream flags, which are the same in the header and the footer.
+/// The stream flags, which are the same in the header and the footer of a stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct StreamFlags {
-    /// The check ID, from 0 to 15.
+pub struct StreamFlags {
     pub(super) check_id: u8,
 }
 
 impl StreamFlags {
+    /// Parses a stream header.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::NoArchive`] if the magic bytes are wrong
+    /// - [`Error::Data`] if the CRC32 is wrong
+    /// - [`Error::Unsupported`] if the flags have a bit that the format does not define
+    pub fn parse_header(header: &[u8; STREAM_HEADER_SIZE]) -> Result<Self> {
+        let &[ref magic @ .., f0, f1, c0, c1, c2, c3] = header;
+        if *magic != HEADER_MAGIC {
+            return Err(Error::NoArchive);
+        }
+        check_crc(&[f0, f1], &[c0, c1, c2, c3])?;
+        Self::parse([f0, f1])
+    }
+
+    /// Returns the check ID, from 0 to 15. See [`Check::from_id`](super::Check::from_id).
+    pub fn check_id(self) -> u8 {
+        self.check_id
+    }
+
     fn parse(flags: [u8; 2]) -> Result<Self> {
         match flags {
             [0, check_id @ 0..=15] => Ok(Self { check_id }),
@@ -92,33 +112,42 @@ impl StreamFlags {
     }
 }
 
-/// Parses a stream header. The error is [`Error::NoArchive`] if the magic bytes are wrong.
-pub(super) fn parse_stream_header(header: &[u8; STREAM_HEADER_SIZE]) -> Result<StreamFlags> {
-    let &[ref magic @ .., f0, f1, c0, c1, c2, c3] = header;
-    if *magic != HEADER_MAGIC {
-        return Err(Error::NoArchive);
-    }
-    check_crc(&[f0, f1], &[c0, c1, c2, c3])?;
-    StreamFlags::parse([f0, f1])
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct StreamFooter {
+/// The footer of a stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamFooter {
     pub(super) flags: StreamFlags,
-    /// Size of the index with its padding and CRC32.
     pub(super) index_size: u64,
 }
 
-pub(super) fn parse_stream_footer(footer: &[u8; STREAM_HEADER_SIZE]) -> Result<StreamFooter> {
-    let &[c0, c1, c2, c3, s0, s1, s2, s3, f0, f1, ref magic @ ..] = footer;
-    if *magic != FOOTER_MAGIC {
-        return Err(Error::Data);
+impl StreamFooter {
+    /// Parses a stream footer.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Data`] if the magic bytes or the CRC32 are wrong
+    /// - [`Error::Unsupported`] if the flags have a bit that the format does not define
+    pub fn parse(footer: &[u8; STREAM_HEADER_SIZE]) -> Result<Self> {
+        let &[c0, c1, c2, c3, s0, s1, s2, s3, f0, f1, ref magic @ ..] = footer;
+        if *magic != FOOTER_MAGIC {
+            return Err(Error::Data);
+        }
+        check_crc(&[s0, s1, s2, s3, f0, f1], &[c0, c1, c2, c3])?;
+        Ok(Self {
+            flags: StreamFlags::parse([f0, f1])?,
+            index_size: (u64::from(u32::from_le_bytes([s0, s1, s2, s3])) + 1) * 4,
+        })
     }
-    check_crc(&[s0, s1, s2, s3, f0, f1], &[c0, c1, c2, c3])?;
-    Ok(StreamFooter {
-        flags: StreamFlags::parse([f0, f1])?,
-        index_size: (u64::from(u32::from_le_bytes([s0, s1, s2, s3])) + 1) * 4,
-    })
+
+    /// Returns the flags, which must be the same as in the stream header.
+    pub fn flags(&self) -> StreamFlags {
+        self.flags
+    }
+
+    /// Returns the size of the index before the footer, with its padding and CRC32. The format calls
+    /// it the backward size.
+    pub fn index_size(&self) -> u64 {
+        self.index_size
+    }
 }
 
 /// Returns the size of the block header that starts with `first`, or `None` if the byte starts the
@@ -128,10 +157,11 @@ pub(super) fn block_header_size(first: u8) -> Option<usize> {
 }
 
 /// Everything that a block header says about the block.
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct BlockHeader {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockHeader {
     /// Size of the header itself.
     pub(super) size: u64,
+    pub(super) check_id: u8,
     pub(super) compressed_size: Option<u64>,
     pub(super) uncompressed_size: Option<u64>,
     /// The filters before LZMA2, in the order in which the encoder has applied them.
@@ -139,6 +169,89 @@ pub(super) struct BlockHeader {
     /// The property byte of LZMA2, which is always the last filter.
     pub(super) property: Lzma2Property,
     pub(super) dict_size: u32,
+}
+
+impl BlockHeader {
+    /// Parses the block header at the start of `bytes`. Other data may follow after it.
+    ///
+    /// A header has at most [`MAX_BLOCK_HEADER_SIZE`](super::MAX_BLOCK_HEADER_SIZE) bytes.
+    ///
+    /// # Arguments
+    ///
+    /// * `bytes` - The start of the block with the whole header.
+    /// * `check_id` - The check ID of the stream.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Data`] if the header is damaged or does not end in `bytes`, or if this is not a block
+    /// - [`Error::Unsupported`] if it uses an option or a filter that is not known, or a filter that the
+    ///   selected SDK version does not have
+    /// - [`Error::Param`] if `check_id` is more than 15
+    pub fn parse(bytes: &[u8], check_id: u8) -> Result<Self> {
+        if check_id > MAX_CHECK_ID {
+            return Err(Error::Param);
+        }
+        let header = bytes
+            .first()
+            .and_then(|first| block_header_size(*first))
+            .and_then(|size| bytes.get(..size))
+            .ok_or(Error::Data)?;
+        parse_block_header(header, check_id)
+    }
+
+    /// Returns the size of the header in bytes.
+    pub fn header_size(&self) -> u64 {
+        self.size
+    }
+
+    /// Returns the size of the compressed data if the header has it.
+    pub fn compressed_size(&self) -> Option<u64> {
+        self.compressed_size
+    }
+
+    /// Returns the size of the uncompressed data if the header has it.
+    pub fn uncompressed_size(&self) -> Option<u64> {
+        self.uncompressed_size
+    }
+
+    /// Returns the filters before `LZMA2`, in the order in which the encoder has applied them.
+    pub fn filters(&self) -> &[Filter] {
+        &self.filters
+    }
+
+    /// Returns the property byte of `LZMA2`, which is always the last filter.
+    pub fn lzma2_property(&self) -> Lzma2Property {
+        self.property
+    }
+
+    /// Returns the dictionary size in bytes.
+    pub fn dict_size(&self) -> u32 {
+        self.dict_size
+    }
+
+    /// Returns the memory limit in bytes that a [`Decoder`](super::Decoder) needs for this block.
+    pub fn memory_usage(&self) -> u64 {
+        super::decoder::required_memory(self)
+    }
+
+    /// Returns the size of the compressed data of a block that has `unpadded_size` bytes in the index.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Data`] if a block with this header cannot have this size.
+    pub fn compressed_size_for(&self, unpadded_size: u64) -> Result<u64> {
+        let compressed_size = unpadded_size
+            .checked_sub(self.size + check_size(self.check_id) as u64)
+            .filter(|size| *size != 0 && unpadded_size <= MAX_UNPADDED_SIZE)
+            .ok_or(Error::Data)?;
+        if self
+            .compressed_size
+            .is_some_and(|size| size != compressed_size)
+        {
+            return Err(Error::Data);
+        }
+        Ok(compressed_size)
+    }
 }
 
 /// Parses a block header of a stream with the check `check_id`.
@@ -188,6 +301,7 @@ pub(super) fn parse_block_header(header: &[u8], check_id: u8) -> Result<BlockHea
         if id == LZMA2_ID {
             lzma2 = Some(parse_lzma2_properties(properties)?);
         } else {
+            filters.try_reserve(1).map_err(|_| Error::Mem)?;
             filters.push(Filter::from_properties(id, properties)?);
         }
     }
@@ -203,6 +317,7 @@ pub(super) fn parse_block_header(header: &[u8], check_id: u8) -> Result<BlockHea
     }
     Ok(BlockHeader {
         size,
+        check_id,
         compressed_size,
         uncompressed_size,
         filters,
@@ -319,13 +434,13 @@ mod tests {
         let header = |flags: [u8; 2]| {
             let crc = crate::crc32(&flags).to_le_bytes();
             let bytes = [&HEADER_MAGIC[..], &flags, &crc].concat();
-            parse_stream_header(bytes.first_chunk().unwrap())
+            StreamFlags::parse_header(bytes.first_chunk().unwrap())
         };
         let footer = |flags: [u8; 2], magic: [u8; 2]| {
             let fields = [&[0xff; 4][..], &flags].concat();
             let crc = crate::crc32(&fields).to_le_bytes();
             let bytes = [&crc[..], &fields, &magic].concat();
-            parse_stream_footer(bytes.first_chunk().unwrap())
+            StreamFooter::parse(bytes.first_chunk().unwrap())
         };
         for check_id in 0..=15 {
             let flags = StreamFlags { check_id };
@@ -480,6 +595,54 @@ mod tests {
             assert_eq!(result.compressed_size, Some(largest));
             assert_eq!(result.uncompressed_size, Some(MAX_SIZE));
             assert_eq!(parse(largest + 1, MAX_SIZE, check_id), Err(Error::Data));
+        }
+    }
+
+    #[test]
+    fn a_header_is_found_at_the_start_of_a_block() {
+        let header = header(&[X86, LZMA2], None);
+        let expected = parse_block_header(&header, 4);
+        let block = [&header[..], &[1; 100]].concat();
+        assert_eq!(BlockHeader::parse(&header, 4), expected);
+        assert_eq!(BlockHeader::parse(&block, 4), expected);
+        assert_eq!(BlockHeader::parse(&block, 16), Err(Error::Param));
+        for bytes in [&[][..], &[0; 100], &header[..header.len() - 1]] {
+            assert_eq!(BlockHeader::parse(bytes, 4), Err(Error::Data));
+        }
+    }
+
+    #[test]
+    fn the_header_is_compared_with_the_index() {
+        for (check_id, check_size) in [(0, 0), (1, 4), (10, 32), (15, 64)] {
+            let parse = |sizes| {
+                let header = BlockHeader::parse(&header(&[LZMA2], sizes), check_id).unwrap();
+                (header.header_size() + check_size, header)
+            };
+            let (other_size, header) = parse(None);
+            assert_eq!(header.compressed_size_for(other_size + 1), Ok(1));
+            let largest = MAX_UNPADDED_SIZE - other_size;
+            let result = header.compressed_size_for(MAX_UNPADDED_SIZE);
+            assert_eq!(result, Ok(largest));
+            for size in [
+                0,
+                other_size - 1,
+                other_size,
+                MAX_UNPADDED_SIZE + 1,
+                u64::MAX,
+            ] {
+                assert_eq!(header.compressed_size_for(size), Err(Error::Data));
+            }
+
+            let sizes = BlockSizes {
+                compressed: 300,
+                uncompressed: 1,
+            };
+            let (other_size, header) = parse(Some(sizes));
+            assert_eq!(header.compressed_size_for(other_size + 300), Ok(300));
+            for size in [299, 301] {
+                let result = header.compressed_size_for(other_size + size);
+                assert_eq!(result, Err(Error::Data));
+            }
         }
     }
 
