@@ -135,6 +135,39 @@ impl Filter {
         }
     }
 
+    /// Reads a filter of the `.xz` format. The caller must still use [`Self::check`].
+    ///
+    /// Fails with [`Error::Unsupported`] if the ID is not known or the properties have a wrong size.
+    pub(crate) fn from_properties(id: u64, properties: &[u8]) -> Result<Self> {
+        let filter = match id {
+            3 => {
+                let &[distance] = properties else {
+                    return Err(Error::Unsupported);
+                };
+                let distance = u32::from(distance) + 1;
+                return Ok(Self::Delta { distance });
+            }
+            4 => BranchFilter::X86,
+            5 => BranchFilter::PowerPc,
+            6 => BranchFilter::Ia64,
+            7 => BranchFilter::Arm,
+            8 => BranchFilter::ArmThumb,
+            9 => BranchFilter::Sparc,
+            10 => BranchFilter::Arm64,
+            11 => BranchFilter::RiscV,
+            _ => return Err(Error::Unsupported),
+        };
+        let start_offset = match *properties {
+            [] => 0,
+            [a, b, c, d] => u32::from_le_bytes([a, b, c, d]),
+            _ => return Err(Error::Unsupported),
+        };
+        Ok(Self::Branch {
+            filter,
+            start_offset,
+        })
+    }
+
     /// Returns the filter properties of the `.xz` format. The filter must be valid.
     pub(crate) fn properties(self) -> Vec<u8> {
         match self {

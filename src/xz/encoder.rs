@@ -16,12 +16,9 @@ use crate::{fmt_coder, Filter, Lzma2Options, Lzma2Property, LzmaAction, XzOption
 
 use super::container::{
     block_header, padding_size, stream_header, BlockCheck, BlockSizes, FilterFlags, Index,
-    MAX_BLOCK_HEADER_SIZE,
+    LZMA2_ID, MAX_BLOCK_HEADER_SIZE,
 };
 use super::Check;
-
-/// Filter ID of LZMA2.
-const LZMA2_ID: u64 = 0x21;
 
 /// Returns the largest number of bytes that a chunk reads with blocks of `block_size` bytes.
 fn max_chunk_input(block_size: u64) -> u64 {

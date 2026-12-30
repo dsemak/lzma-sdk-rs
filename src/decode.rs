@@ -12,6 +12,14 @@ pub(crate) enum StepState {
     MaybeFinished,
     /// The stream needs more input or more room for output.
     InProgress,
+    /// The stream needs more room for output, or it ends without any. A decoder that can find the end
+    /// without output reports this, so that [`Progress`] looks for the end in every call.
+    OutputFull,
+    /// The decoder stopped before the end of the input to tell the caller something. The next call
+    /// goes on.
+    Paused,
+    /// The decoder cannot go on until the caller changes its settings. The error is not kept.
+    Blocked(Error),
     /// The call failed. It may still have consumed input and written output before that.
     Failed(Error),
     /// Like [`Self::Failed`], but the decoder may hold more output from before the error. It can be
@@ -52,10 +60,6 @@ impl Progress {
         };
     }
 
-    pub(crate) fn has_failed(&self) -> bool {
-        self.error.is_some()
-    }
-
     pub(crate) fn is_finished(&self) -> bool {
         self.finished
     }
@@ -73,7 +77,8 @@ impl Progress {
     /// The SDK does not look past the last byte that fits in the output, so it does not see the end
     /// of a stream that fills the output exactly. With [`LzmaAction::Finish`] this method then asks
     /// for one more byte. If there is one, it is held back for the next call. The same is done after
-    /// [`StepState::FailedWithOutput`], to know if the error comes next.
+    /// [`StepState::FailedWithOutput`], to know if the error comes next, and with every action after
+    /// [`StepState::OutputFull`].
     ///
     /// If `decode` fails after it has made progress, this call returns the progress and the next one
     /// returns the error.
@@ -110,6 +115,7 @@ impl Progress {
 
             let rest = match &state {
                 StepState::InProgress if action.is_finish() => Some(&input[consumed..]),
+                StepState::OutputFull => Some(&input[consumed..]),
                 StepState::FailedWithOutput(_) => Some(&[][..]),
                 _ => None,
             };
@@ -140,6 +146,10 @@ impl Progress {
             if let Some(error) = &self.error {
                 return Err(error.clone());
             }
+        }
+
+        if let StepState::Blocked(error) = state {
+            return Err(error);
         }
 
         if self.held.is_some() || state == StepState::MaybeFinished {

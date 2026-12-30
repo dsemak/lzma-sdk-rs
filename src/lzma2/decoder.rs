@@ -10,10 +10,114 @@ use crate::error::{map_status, Result};
 use crate::lzma::FinishMode;
 use crate::{fmt_coder, Filter, Lzma2Property, LzmaAction};
 
+/// The largest number of probabilities in all SDK versions, two bytes each. The SDK always allocates the
+/// ones for `lc + lp = 4`.
+const MAX_PROBS: u64 = 1984 + (0x300 << 4);
+
+/// Returns the most memory that [`SdkDecoder`] requests for a dictionary of `dict_size` bytes.
+pub(crate) fn decoder_memory(dict_size: u32) -> u64 {
+    // `LzmaDec_Allocate` rounds the size up since SDK 16.04. Of the sizes that an LZMA2 property can
+    // have, this changes only `u32::MAX`. The others are already multiples of the units of the SDK.
+    u64::from(dict_size).next_multiple_of(1 << 12) + 2 * MAX_PROBS
+}
+
+/// The decoder of the SDK with its memory. It has none until the first stream starts.
+pub(crate) struct SdkDecoder {
+    state: lzma_sdk_c_sys::CLzma2Dec,
+}
+
+impl SdkDecoder {
+    pub(crate) fn new() -> Self {
+        // SAFETY: Zero is valid for every field. `Lzma2Dec_Construct` also only sets the pointers to
+        // null.
+        let state = unsafe { MaybeUninit::<lzma_sdk_c_sys::CLzma2Dec>::zeroed().assume_init() };
+        Self { state }
+    }
+
+    /// Starts a stream. A dictionary of another size is freed before the new one is allocated.
+    pub(crate) fn start(&mut self, property: Lzma2Property) -> Result<()> {
+        // SAFETY: The pointers in `state` are null or come from `alloc()`.
+        let code =
+            unsafe { lzma_sdk_c_sys::Lzma2Dec_Allocate(&mut self.state, property.raw(), alloc()) };
+        if code != lzma_sdk_c_sys::SZ_OK as i32 {
+            return Err(map_status(code));
+        }
+        self.restart();
+        Ok(())
+    }
+
+    /// Starts a stream with the same property as the last one, for which [`Self::start`] must have
+    /// succeeded.
+    fn restart(&mut self) {
+        // SAFETY: `state` is initialized. The call only sets fields and does not use the pointers.
+        unsafe {
+            lzma_sdk_c_sys::Lzma2Dec_Init(&mut self.state);
+        }
+    }
+
+    /// Makes one SDK call. [`Self::start`] must have succeeded.
+    ///
+    /// The SDK sets the number of bytes consumed and written even if it fails, but before 23.01 the
+    /// first one leaves out the input of the step that failed.
+    pub(crate) fn decode(&mut self, input: &[u8], output: &mut [u8]) -> Step {
+        assert!(self.is_allocated(), "the decoder has not been started");
+        let mut input_consumed = input.len();
+        let mut output_written = output.len();
+        let mut status = lzma_sdk_c_sys::ELzmaStatus_LZMA_STATUS_NOT_SPECIFIED;
+
+        // SAFETY: `state` has a dictionary and probabilities, because `start` has allocated them. The
+        // buffers are valid for the lengths passed with them, and `status` is a live out-parameter.
+        let code = unsafe {
+            lzma_sdk_c_sys::Lzma2Dec_DecodeToBuf(
+                &mut self.state,
+                output.as_mut_ptr(),
+                &mut output_written,
+                input.as_ptr(),
+                &mut input_consumed,
+                // `FinishMode::End` fails if the stream does not end within `output`.
+                FinishMode::Any.as_raw(),
+                &mut status,
+            )
+        };
+
+        let state = if code != lzma_sdk_c_sys::SZ_OK as i32 {
+            StepState::Failed(map_status(code))
+        } else if status == lzma_sdk_c_sys::ELzmaStatus_LZMA_STATUS_FINISHED_WITH_MARK {
+            StepState::Finished
+        } else {
+            StepState::InProgress
+        };
+
+        Step {
+            consumed: input_consumed,
+            written: output_written,
+            state,
+        }
+    }
+
+    /// Returns whether [`Self::start`] has allocated the memory.
+    fn is_allocated(&self) -> bool {
+        !self.state.decoder.dic.is_null() && !self.state.decoder.probs.is_null()
+    }
+}
+
+// SAFETY: The decoder owns `state.decoder.probs` and `state.decoder.dic`. They come from `malloc`,
+// which lets any thread free them. `state.decoder.buf` may still point to old input or into the state
+// after a call, but the SDK sets it again before it reads it. The SDK has no thread-local data.
+unsafe impl Send for SdkDecoder {}
+
+impl Drop for SdkDecoder {
+    fn drop(&mut self) {
+        // SAFETY: Both pointers are null or come from `alloc()`, and nothing uses them after this.
+        unsafe {
+            lzma_sdk_c_sys::LzmaDec_Free(&mut self.state.decoder, alloc());
+        }
+    }
+}
+
 /// Stateful `LZMA2` decoder for incremental processing.
 pub struct Decoder {
-    state: lzma_sdk_c_sys::CLzma2Dec,
-    allocated: bool,
+    sdk: SdkDecoder,
     filters: Option<FilterDecoder>,
     progress: Progress,
 }
@@ -56,40 +160,19 @@ impl Decoder {
     /// not have a filter.
     pub fn with_filters(property: Lzma2Property, filters: &[Filter]) -> Result<Self> {
         let filters = FilterDecoder::new(filters)?;
-        let mut state = MaybeUninit::<lzma_sdk_c_sys::CLzma2Dec>::zeroed();
+        let mut sdk = SdkDecoder::new();
+        sdk.start(property)?;
 
-        // SAFETY: `state` is valid storage for the decoder state and the property byte is passed
-        // exactly as required by the SDK.
-        let code = unsafe {
-            lzma_sdk_c_sys::Lzma2Dec_Allocate(state.as_mut_ptr(), property.raw(), alloc())
-        };
-
-        if code != lzma_sdk_c_sys::SZ_OK as i32 {
-            return Err(map_status(code));
-        }
-
-        // SAFETY: `Lzma2Dec_Allocate` returned success and initialized the decoder state.
-        let state = unsafe { state.assume_init() };
-
-        let mut decoder = Self {
-            state,
-            allocated: true,
+        Ok(Self {
+            sdk,
             filters,
             progress: Progress::default(),
-        };
-
-        decoder.reset();
-
-        Ok(decoder)
+        })
     }
 
     /// Resets the decoder so it can process a new `LZMA2` stream.
     pub fn reset(&mut self) {
-        // SAFETY: `self.state` is an initialized decoder allocated by the SDK.
-        unsafe {
-            lzma_sdk_c_sys::Lzma2Dec_Init(&mut self.state);
-        }
-
+        self.sdk.restart();
         if let Some(filters) = &mut self.filters {
             filters.reset();
         }
@@ -137,9 +220,9 @@ impl Decoder {
         output: &mut [u8],
         action: LzmaAction,
     ) -> Result<(usize, usize)> {
-        let state = &mut self.state;
+        let sdk = &mut self.sdk;
         let filters = &mut self.filters;
-        let mut decode = |input: &[u8], output: &mut [u8]| decode(state, input, output);
+        let mut decode = |input: &[u8], output: &mut [u8]| sdk.decode(input, output);
         self.progress
             .process(input, output, action, |input, output| match filters {
                 Some(filters) => filters.decode(input, output, &mut decode),
@@ -167,74 +250,6 @@ impl fmt::Debug for Decoder {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let totals = (self.total_in(), self.total_out());
         fmt_coder(formatter, "Lzma2Decoder", totals, self.is_finished())
-    }
-}
-
-// SAFETY: The decoder owns `state.decoder.probs` and `state.decoder.dic`. They come from `malloc`,
-// which lets any thread free them. `state.decoder.buf` may still point to old input or into the state
-// after a call, but the SDK sets it again before it reads it. The SDK has no thread-local data. The
-// filters are `Send` themselves.
-unsafe impl Send for Decoder {}
-
-impl Drop for Decoder {
-    fn drop(&mut self) {
-        if self.allocated {
-            // SAFETY: `self.state.decoder` was allocated by the SDK and is freed exactly once here.
-            unsafe {
-                lzma_sdk_c_sys::LzmaDec_Free(&mut self.state.decoder, alloc());
-            }
-        }
-    }
-}
-
-/// Performs a single raw `LZMA2` decode operation into the provided output buffer.
-///
-/// This function advances the decoder state by consuming bytes from the input and producing
-/// decoded output. It handles incremental decoding and may be called repeatedly for streaming.
-///
-/// # Arguments
-///
-/// - `state`: Mutable reference to the decoder state allocated by the LZMA SDK.
-/// - `input`: Slice of input (compressed) bytes to decode from.
-/// - `output`: Mutable slice to receive decoded bytes.
-///
-/// # Returns
-///
-/// Returns a [`Step`] with details on how many bytes were consumed from the input and written to the
-/// output, as well as the operation status. The SDK sets both numbers even if it fails, but
-/// before 23.01 the first one leaves out the input of the step that failed.
-fn decode(state: &mut lzma_sdk_c_sys::CLzma2Dec, input: &[u8], output: &mut [u8]) -> Step {
-    let mut input_consumed = input.len();
-    let mut output_written = output.len();
-    let mut status = lzma_sdk_c_sys::ELzmaStatus_LZMA_STATUS_NOT_SPECIFIED;
-
-    // SAFETY: Decoder state is initialized, input/output buffers are valid for the passed
-    // lengths, and `status` is a valid out-parameter for this call.
-    let code = unsafe {
-        lzma_sdk_c_sys::Lzma2Dec_DecodeToBuf(
-            state,
-            output.as_mut_ptr(),
-            &mut output_written,
-            input.as_ptr(),
-            &mut input_consumed,
-            // `FinishMode::End` fails if the stream does not end within `output`.
-            FinishMode::Any.as_raw(),
-            &mut status,
-        )
-    };
-
-    let state = if code != lzma_sdk_c_sys::SZ_OK as i32 {
-        StepState::Failed(map_status(code))
-    } else if status == lzma_sdk_c_sys::ELzmaStatus_LZMA_STATUS_FINISHED_WITH_MARK {
-        StepState::Finished
-    } else {
-        StepState::InProgress
-    };
-
-    Step {
-        consumed: input_consumed,
-        written: output_written,
-        state,
     }
 }
 

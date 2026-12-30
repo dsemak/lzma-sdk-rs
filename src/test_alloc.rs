@@ -1,6 +1,7 @@
-//! Allocator for tests that need to run out of memory.
+//! Allocators for tests that need to run out of memory or measure it.
 
-use std::cell::Cell;
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::ptr;
 
@@ -16,6 +17,56 @@ thread_local! {
     static ALLOCATED_SIZE: Cell<usize> = const { Cell::new(0) };
     /// Size from which SDK allocations fail.
     static REFUSED_SIZE: Cell<usize> = const { Cell::new(usize::MAX) };
+    static IS_MEASURING: Cell<bool> = const { Cell::new(false) };
+    /// Memory in use since the start of the measurement. Freeing older memory can make it negative.
+    static USED_SIZE: Cell<isize> = const { Cell::new(0) };
+    static MAX_USED_SIZE: Cell<isize> = const { Cell::new(0) };
+    /// Address and size of the SDK allocations, because the SDK frees them without the size.
+    static SDK_ALLOCATIONS: RefCell<Vec<(usize, usize)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The system allocator with a counter for each thread.
+struct CountingAllocator;
+
+// SAFETY: All calls go to the system allocator.
+unsafe impl GlobalAlloc for CountingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        add_used_size(layout.size() as isize);
+        // SAFETY: The caller keeps the rules of `alloc`.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+        add_used_size(-(layout.size() as isize));
+        // SAFETY: `pointer` comes from `System`, because `alloc` returns no other pointers.
+        unsafe { System.dealloc(pointer, layout) }
+    }
+}
+
+#[global_allocator]
+static COUNTING_ALLOCATOR: CountingAllocator = CountingAllocator;
+
+fn add_used_size(size: isize) {
+    if IS_MEASURING.get() {
+        let used = USED_SIZE.get() + size;
+        USED_SIZE.set(used);
+        MAX_USED_SIZE.set(MAX_USED_SIZE.get().max(used));
+    }
+}
+
+/// Runs `action` and returns the most memory that this thread has used at one time for it, in Rust and
+/// in the SDK.
+pub(crate) fn measure_memory<T>(action: impl FnOnce() -> T) -> (T, u64) {
+    SDK_ALLOCATIONS.with_borrow_mut(|allocations| {
+        allocations.clear();
+        allocations.reserve(64);
+    });
+    USED_SIZE.set(0);
+    MAX_USED_SIZE.set(0);
+    IS_MEASURING.set(true);
+    let result = action();
+    IS_MEASURING.set(false);
+    (result, MAX_USED_SIZE.get().unsigned_abs() as u64)
 }
 
 static ALLOC: lzma_sdk_c_sys::ISzAlloc = lzma_sdk_c_sys::ISzAlloc {
@@ -82,11 +133,27 @@ unsafe extern "C" fn sz_alloc(p: AllocCallbackPtr, size: usize) -> *mut c_void {
         let alloc = (*lzma_sdk_c_sys::default_alloc())
             .Alloc
             .expect("the default allocator sets both callbacks");
-        alloc(p, size)
+        let address = alloc(p, size);
+        if IS_MEASURING.get() && !address.is_null() {
+            add_used_size(size as isize);
+            SDK_ALLOCATIONS
+                .with_borrow_mut(|allocations| allocations.push((address as usize, size)));
+        }
+        address
     }
 }
 
 unsafe extern "C" fn sz_free(_p: AllocCallbackPtr, address: *mut c_void) {
+    if IS_MEASURING.get() {
+        SDK_ALLOCATIONS.with_borrow_mut(|allocations| {
+            let index = allocations
+                .iter()
+                .position(|item| item.0 == address as usize);
+            if let Some(index) = index {
+                add_used_size(-(allocations.swap_remove(index).1 as isize));
+            }
+        });
+    }
     // SAFETY: `address` is null or came from `sz_alloc`, which uses the default allocator.
     unsafe { lzma_sdk_c_sys::free_with_default_alloc(address) }
 }

@@ -11,6 +11,9 @@ const MAX_FILTERS: usize = 3;
 /// Size of the buffer in which data is converted.
 const BUFFER_SIZE: usize = 1 << 14;
 
+/// Enough for the states of all filters and the list of them.
+const FILTER_STATES_SIZE: u64 = 1 << 12;
+
 // The coders that own these types implement `Send` by hand, which would hide a field that is not
 // `Send`.
 const _: () = {
@@ -233,6 +236,16 @@ impl FilterDecoder {
         }))
     }
 
+    /// Returns the most memory that `count` filters request.
+    pub(crate) fn memory_usage(count: usize) -> u64 {
+        if count == 0 {
+            return 0;
+        }
+        // One buffer for each filter, one for the output of the decoder, up to four for the bytes
+        // that wait, and one for data that is not aligned for a branch filter.
+        (count + 6) as u64 * BUFFER_SIZE as u64 + FILTER_STATES_SIZE
+    }
+
     pub(crate) fn reset(&mut self) {
         self.chain.reset();
         self.ready.clear();
@@ -275,10 +288,8 @@ impl FilterDecoder {
                 StepState::Failed(error) | StepState::FailedWithOutput(error) => {
                     Some(DataEnd::Failed(error))
                 }
-                StepState::MaybeFinished | StepState::InProgress if is_stuck => {
-                    break StepState::InProgress;
-                }
-                StepState::MaybeFinished | StepState::InProgress => None,
+                _ if is_stuck => break StepState::InProgress,
+                _ => None,
             };
             if let Err(error) = self.convert(step.written) {
                 self.end = Some(DataEnd::Failed(error));

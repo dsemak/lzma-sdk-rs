@@ -7,8 +7,8 @@ mod queue;
 
 use crate::error::Result;
 use crate::{
-    AloneDecoder, AloneEncoder, Decoder, Encoder, Lzma2Decoder, Lzma2Encoder, Lzma2Options,
-    Lzma2Property, LzmaOptions, LzmaProps, RawDecoder, RawEncoder, ThreadedEncoder,
+    AloneDecoder, AloneEncoder, Decoder, DecoderOptions, Encoder, Lzma2Decoder, Lzma2Encoder,
+    Lzma2Options, Lzma2Property, LzmaOptions, LzmaProps, RawDecoder, RawEncoder, ThreadedEncoder,
     ThreadedOptions, XzOptions,
 };
 
@@ -72,6 +72,12 @@ impl Stream {
     pub fn decoder(self) -> Result<Decoder> {
         let _ = self;
         Decoder::new()
+    }
+
+    /// Creates a new `XZ` decoder with a memory limit or other options.
+    pub fn decoder_with_options(self, options: DecoderOptions) -> Result<Decoder> {
+        let _ = self;
+        Decoder::with_options(options)
     }
 
     /// Creates a new `.lzma` encoder. Fails if the options are not valid or there is not enough

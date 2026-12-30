@@ -6,14 +6,18 @@ use crate::stream::OutputQueue;
 
 use super::Check;
 
-const HEADER_MAGIC: [u8; 6] = [0xfd, b'7', b'z', b'X', b'Z', 0];
-const FOOTER_MAGIC: [u8; 2] = *b"YZ";
-const STREAM_HEADER_SIZE: u64 = 12;
-const STREAM_FOOTER_SIZE: u64 = 12;
+pub(super) const HEADER_MAGIC: [u8; 6] = [0xfd, b'7', b'z', b'X', b'Z', 0];
+pub(super) const FOOTER_MAGIC: [u8; 2] = *b"YZ";
+
+/// Size of the stream header, and also of the stream footer.
+pub(super) const STREAM_HEADER_SIZE: usize = 12;
+
+/// Filter ID of LZMA2.
+pub(super) const LZMA2_ID: u64 = 0x21;
 
 /// Largest value of a variable-length integer. The format has the same limit for the size of a stream
 /// and for the uncompressed size of its data.
-const MAX_SIZE: u64 = (1 << 63) - 1;
+pub(super) const MAX_SIZE: u64 = (1 << 63) - 1;
 
 /// Largest number of bytes in a variable-length integer.
 const MAX_INTEGER_LEN: usize = 9;
@@ -24,6 +28,11 @@ const MAX_INDEX_SIZE: u64 = 1 << 34;
 /// Largest size of a block header.
 pub(crate) const MAX_BLOCK_HEADER_SIZE: usize = 1024;
 
+/// Returns the size of a variable-length integer.
+fn integer_len(value: u64) -> u64 {
+    u64::from((value | 1).ilog2() / 7 + 1)
+}
+
 /// Appends a variable-length integer.
 fn push_integer(bytes: &mut Vec<u8>, mut value: u64) {
     while value >= 0x80 {
@@ -31,6 +40,19 @@ fn push_integer(bytes: &mut Vec<u8>, mut value: u64) {
         value >>= 7;
     }
     bytes.push(value as u8);
+}
+
+/// Returns the size of the check with the number `id` in the stream flags. Reserved checks also have a
+/// fixed size.
+pub(super) fn check_size(id: u8) -> usize {
+    match id {
+        0 => 0,
+        1..=3 => 4,
+        4..=6 => 8,
+        7..=9 => 16,
+        10..=12 => 32,
+        _ => 64,
+    }
 }
 
 /// Returns the number of zero bytes after `size` bytes of data.
@@ -121,6 +143,16 @@ impl BlockCheck {
         }
     }
 
+    /// Whether `stored` is the check of the data. [`Self::None`] accepts everything.
+    pub(super) fn matches(self, stored: &[u8]) -> bool {
+        match self {
+            Self::None => true,
+            Self::Crc32(hasher) => stored == hasher.finish().to_le_bytes(),
+            Self::Crc64(hasher) => stored == hasher.finish().to_le_bytes(),
+            Self::Sha256(hasher) => stored == hasher.finish(),
+        }
+    }
+
     /// Writes the check and returns its size.
     pub(crate) fn write(self, output: &mut OutputQueue) -> Result<u64> {
         match self {
@@ -137,14 +169,62 @@ fn push_check(output: &mut OutputQueue, check: &[u8]) -> Result<u64> {
     Ok(check.len() as u64)
 }
 
+/// Number and sizes of the blocks in an index.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct BlockTotals {
+    pub(super) count: u64,
+    /// Size of all blocks with their padding.
+    pub(super) blocks_size: u64,
+    pub(super) uncompressed_size: u64,
+    /// Encoded size of the records.
+    pub(super) records_size: u64,
+}
+
+impl BlockTotals {
+    /// Returns the totals of one block. `unpadded_size` is its size from the header to the check,
+    /// without the padding.
+    pub(super) fn of_block(unpadded_size: u64, uncompressed_size: u64) -> Result<Self> {
+        let blocks_size = unpadded_size
+            .checked_next_multiple_of(4)
+            .ok_or(Error::SizeOverflow)?;
+        Ok(Self {
+            count: 1,
+            blocks_size,
+            uncompressed_size,
+            records_size: integer_len(unpadded_size) + integer_len(uncompressed_size),
+        })
+    }
+
+    /// Adds `other` and checks the limits of the format. After an error nothing has changed.
+    pub(super) fn add(&mut self, other: &Self) -> Result<()> {
+        let blocks_size = self.blocks_size.checked_add(other.blocks_size);
+        let sum = Self {
+            count: self.count + other.count,
+            blocks_size: blocks_size.ok_or(Error::SizeOverflow)?,
+            uncompressed_size: self
+                .uncompressed_size
+                .saturating_add(other.uncompressed_size),
+            records_size: self.records_size + other.records_size,
+        };
+        if sum.uncompressed_size > MAX_SIZE {
+            return Err(Error::SizeOverflow);
+        }
+        check_stream_size(sum.blocks_size, sum.index_size())?;
+        *self = sum;
+        Ok(())
+    }
+
+    /// Returns the size of the index without padding and CRC32.
+    pub(super) fn index_size(&self) -> u64 {
+        1 + integer_len(self.count) + self.records_size
+    }
+}
+
 /// The list of finished blocks.
 pub(crate) struct Index {
     /// Encoded sizes of the blocks, as they go to the output.
     records: Vec<u8>,
-    block_count: u64,
-    /// Size of all blocks with their padding.
-    blocks_size: u64,
-    uncompressed_size: u64,
+    totals: BlockTotals,
     /// Makes every new record fail as if there was no memory.
     #[cfg(test)]
     pub(crate) fails: bool,
@@ -154,9 +234,7 @@ impl Index {
     pub(crate) fn new() -> Self {
         Self {
             records: Vec::new(),
-            block_count: 0,
-            blocks_size: 0,
-            uncompressed_size: 0,
+            totals: BlockTotals::default(),
             #[cfg(test)]
             fails: false,
         }
@@ -164,38 +242,25 @@ impl Index {
 
     /// Returns the number of input bytes that the stream can still take after the finished blocks.
     pub(crate) fn uncompressed_left(&self) -> u64 {
-        MAX_SIZE - self.uncompressed_size
+        MAX_SIZE - self.totals.uncompressed_size
     }
 
     /// Adds a block. `unpadded_size` is its size from the header to the check, without the padding.
     pub(crate) fn push(&mut self, unpadded_size: u64, uncompressed_size: u64) -> Result<()> {
-        let blocks_size = unpadded_size
-            .checked_next_multiple_of(4)
-            .and_then(|size| self.blocks_size.checked_add(size))
-            .ok_or(Error::SizeOverflow)?;
-        if uncompressed_size > self.uncompressed_left() {
-            return Err(Error::SizeOverflow);
-        }
-
+        let block = BlockTotals::of_block(unpadded_size, uncompressed_size)?;
         self.reserve(2 * MAX_INTEGER_LEN)?;
+        self.totals.add(&block)?;
         push_integer(&mut self.records, unpadded_size);
         push_integer(&mut self.records, uncompressed_size);
-        self.add(1, blocks_size, uncompressed_size)
+        Ok(())
     }
 
     /// Adds all blocks of `other` after the ones that are there.
     pub(crate) fn append(&mut self, other: &Self) -> Result<()> {
-        let blocks_size = self
-            .blocks_size
-            .checked_add(other.blocks_size)
-            .ok_or(Error::SizeOverflow)?;
-        if other.uncompressed_size > self.uncompressed_left() {
-            return Err(Error::SizeOverflow);
-        }
-
         self.reserve(other.records.len())?;
+        self.totals.add(&other.totals)?;
         self.records.extend_from_slice(&other.records);
-        self.add(other.block_count, blocks_size, other.uncompressed_size)
+        Ok(())
     }
 
     fn reserve(&mut self, size: usize) -> Result<()> {
@@ -208,20 +273,10 @@ impl Index {
         Ok(())
     }
 
-    /// Counts blocks whose records are in the list. `blocks_size` is the new size of all blocks.
-    fn add(&mut self, block_count: u64, blocks_size: u64, uncompressed_size: u64) -> Result<()> {
-        self.block_count += block_count;
-        self.blocks_size = blocks_size;
-        self.uncompressed_size += uncompressed_size;
-
-        let start_size = self.start().len() as u64;
-        check_stream_size(blocks_size, start_size + self.records.len() as u64)
-    }
-
     /// Returns the bytes before the records.
     fn start(&self) -> Vec<u8> {
         let mut start = vec![0];
-        push_integer(&mut start, self.block_count);
+        push_integer(&mut start, self.totals.count);
         start
     }
 
@@ -250,7 +305,7 @@ impl Index {
 /// Checks the limits of the format. `index_size` is the size of the index without padding and CRC32.
 fn check_stream_size(blocks_size: u64, index_size: u64) -> Result<()> {
     let index_size = index_size.next_multiple_of(4) + 4;
-    let max_blocks_size = MAX_SIZE - STREAM_HEADER_SIZE - STREAM_FOOTER_SIZE;
+    let max_blocks_size = MAX_SIZE - 2 * STREAM_HEADER_SIZE as u64;
     if index_size > MAX_INDEX_SIZE || blocks_size > max_blocks_size - index_size {
         return Err(Error::SizeOverflow);
     }
@@ -259,7 +314,7 @@ fn check_stream_size(blocks_size: u64, index_size: u64) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{check_stream_size, push_integer, Index, MAX_INDEX_SIZE, MAX_SIZE};
+    use super::{check_stream_size, integer_len, push_integer, Index, MAX_INDEX_SIZE, MAX_SIZE};
     use crate::stream::OutputQueue;
     use crate::xz::Check;
     use crate::Error;
@@ -279,6 +334,7 @@ mod tests {
             let mut bytes = Vec::new();
             push_integer(&mut bytes, value);
             assert_eq!(bytes, expected);
+            assert_eq!(integer_len(value), expected.len() as u64);
         }
     }
 
@@ -338,7 +394,7 @@ mod tests {
         assert_eq!(index.push(100, 6), Err(Error::SizeOverflow));
         index.push(100, 5).unwrap();
 
-        for unpadded_size in [MAX_SIZE, u64::MAX] {
+        for unpadded_size in [MAX_SIZE, u64::MAX - 3, u64::MAX] {
             let result = Index::new().push(unpadded_size, 1);
             assert_eq!(result, Err(Error::SizeOverflow));
         }

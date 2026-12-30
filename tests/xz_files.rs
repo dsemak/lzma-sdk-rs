@@ -47,17 +47,27 @@ const GOOD_ARM64: &[(&str, &str)] = &[
     ("good-1-arm64-lzma2-2.xz", ARM64),
 ];
 
-/// Bad files that look like truncated input: they fail with [`Error::InputEof`] at the end.
-#[cfg(any(feature = "sdk-19-00", feature = "sdk-23-01", feature = "sdk-26-00"))]
-const BAD_UNFINISHED: &[&str] = &["bad-0-empty-truncated.xz"];
-/// SDK 9.20 and 16.04 have no `srcFinished` parameter, so they also miss an LZMA2 stream that is
-/// cut off by the end of the file.
-#[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04"))]
-const BAD_UNFINISHED: &[&str] = &[
-    "bad-0-empty-truncated.xz",
-    "bad-1-lzma2-10.xz",
-    "bad-1-lzma2-9.xz",
+/// Bad files for which `xz -t` from XZ Utils 5.8.5 does not say that the data is corrupt. It does not
+/// have an error of its own for a wrong check.
+const OTHER_ERRORS: &[(&str, Error)] = &[
+    ("bad-0-empty-truncated.xz", Error::InputEof),
+    ("bad-0-header_magic.xz", Error::NoArchive),
+    ("bad-1-check-crc32-2.xz", Error::Crc),
+    ("bad-1-check-crc32.xz", Error::Crc),
+    ("bad-1-check-crc64.xz", Error::Crc),
+    ("bad-1-check-sha256.xz", Error::Crc),
+    ("bad-1-powerpc-1.xz", Error::Unsupported),
 ];
+
+fn expected_error(name: &str) -> Error {
+    if name.starts_with("unsupported-") {
+        return Error::Unsupported;
+    }
+    OTHER_ERRORS
+        .iter()
+        .find(|(other, _)| *other == name)
+        .map_or(Error::Data, |(_, error)| error.clone())
+}
 
 struct Decoded {
     output: Vec<u8>,
@@ -152,25 +162,28 @@ fn good_files_decode_to_the_end() {
 #[test]
 fn good_files_decode_into_a_small_buffer() {
     for (name, expected_sha256) in GOOD {
-        for action in [LzmaAction::Run, LzmaAction::Finish] {
+        for is_finish_early in [false, true] {
             let input = read_file(name);
             let mut decoder = Decoder::new().unwrap();
             let mut buffer = [0_u8; 7];
             let mut output = Vec::new();
             let mut offset = 0;
 
-            loop {
+            while !decoder.is_finished() {
+                let action = if is_finish_early || offset == input.len() {
+                    LzmaAction::Finish
+                } else {
+                    LzmaAction::Run
+                };
                 let (consumed, written) = decoder
                     .process(&input[offset..], &mut buffer, action)
                     .unwrap_or_else(|error| panic!("{name}: {error}"));
                 offset += consumed;
                 output.extend_from_slice(&buffer[..written]);
-                if consumed == 0 && written == 0 {
-                    break;
-                }
+                let progress = consumed != 0 || written != 0 || decoder.is_finished();
+                assert!(progress, "{name}: stopped before the end");
             }
 
-            assert!(decoder.is_finished(), "{name}: stopped before the end");
             assert_eq!(decoder.total_in(), input.len() as u64, "{name}");
             assert_eq!(decoder.total_out(), output.len() as u64, "{name}");
             assert_eq!(sha256_hex(&output), *expected_sha256, "{name}");
@@ -226,55 +239,50 @@ fn arm64_files_are_unsupported_before_sdk_23_01() {
 }
 
 #[test]
-fn bad_files_fail() {
-    let names = file_names("bad-");
+fn bad_and_unsupported_files_fail_like_in_xz_utils() {
+    let mut names = file_names("bad-");
     assert_eq!(names.len(), 45);
+    names.extend(file_names("unsupported-"));
+    // `xz` decodes this file and warns about the check.
+    names.retain(|name| name != "unsupported-check.xz");
+    assert_eq!(names.len(), 49);
 
     for name in &names {
         for result in decode_both_ways(name) {
-            let error = result
-                .err()
-                .unwrap_or_else(|| panic!("{name}: no error from the decoder"));
-            assert_eq!(
-                error == Error::InputEof,
-                BAD_UNFINISHED.contains(&name.as_str()),
-                "{name}: {error}"
-            );
+            assert_eq!(result.err(), Some(expected_error(name)), "{name}");
         }
     }
 }
 
-/// SDK 9.20 returns less of a damaged block, and so does 16.04 if the block has a filter.
+/// SDK 9.20 returns less of a damaged block.
 #[test]
 #[cfg(not(feature = "sdk-9-20"))]
 fn damaged_files_give_the_same_output_as_xz_utils() {
     // The damaged byte, the error, and the size and SHA-256 of the output of `xz -dc` from XZ Utils 5.8.5.
-    let mut cases = vec![(
-        "good-1-lzma2-1.xz",
-        212,
-        Error::Data,
-        227,
-        "87c425c7e6cea375425c05079f262f9d678d4428b5c2786d7b9295c58a8f28d6",
-    )];
-    if cfg!(not(feature = "sdk-16-04")) {
-        cases.extend([
-            (
-                "good-1-delta-lzma2.tiff.xz",
-                25_658,
-                Error::Data,
-                357_160,
-                "80055cd3d6e8db267c8bf6d2e643a5b2a257cd64ddbca2a8daaf0cc8b5ca8cb3",
-            ),
-            (
-                "good-1-3delta-lzma2.xz",
-                264,
-                // The data is stored without compression, so only the check is wrong.
-                Error::Crc,
-                457,
-                "3df98f567370157b4520e26dc3d6d8723263298350f826a8dfe5a4bf9e322bda",
-            ),
-        ]);
-    }
+    let cases = [
+        (
+            "good-1-lzma2-1.xz",
+            212,
+            Error::Data,
+            227,
+            "87c425c7e6cea375425c05079f262f9d678d4428b5c2786d7b9295c58a8f28d6",
+        ),
+        (
+            "good-1-delta-lzma2.tiff.xz",
+            25_658,
+            Error::Data,
+            357_160,
+            "80055cd3d6e8db267c8bf6d2e643a5b2a257cd64ddbca2a8daaf0cc8b5ca8cb3",
+        ),
+        (
+            "good-1-3delta-lzma2.xz",
+            264,
+            // The data is stored without compression, so only the check is wrong.
+            Error::Crc,
+            457,
+            "3df98f567370157b4520e26dc3d6d8723263298350f826a8dfe5a4bf9e322bda",
+        ),
+    ];
 
     for (name, position, expected, expected_len, expected_sha256) in cases {
         let mut input = read_file(name);
@@ -322,46 +330,6 @@ fn output_size_does_not_change_the_error() {
                 expected,
                 "{name}: input by {input_len}, output by {output_len}"
             );
-        }
-    }
-}
-
-#[test]
-fn wrong_checks_are_reported_as_crc_errors() {
-    let names = file_names("bad-1-check-");
-    assert_eq!(names.len(), 4);
-
-    for name in &names {
-        for result in decode_both_ways(name) {
-            assert_eq!(result.err(), Some(Error::Crc), "{name}");
-        }
-    }
-}
-
-#[test]
-fn partial_padding_at_the_end_is_a_data_error() {
-    for result in decode_both_ways("bad-0pad-empty.xz") {
-        assert_eq!(result.err(), Some(Error::Data));
-    }
-}
-
-#[test]
-fn unsupported_headers_fail() {
-    // This file has two LZMA2 filters. SDK 9.20 and 16.04 set up both and fail on the data.
-    let filter_flags_3 = if cfg!(any(feature = "sdk-9-20", feature = "sdk-16-04")) {
-        Error::Data
-    } else {
-        Error::Unsupported
-    };
-
-    for (name, expected) in [
-        ("unsupported-block_header.xz", Error::Archive),
-        ("unsupported-filter_flags-1.xz", Error::Unsupported),
-        ("unsupported-filter_flags-2.xz", Error::Unsupported),
-        ("unsupported-filter_flags-3.xz", filter_flags_3),
-    ] {
-        for result in decode_both_ways(name) {
-            assert_eq!(result.err().as_ref(), Some(&expected), "{name}");
         }
     }
 }

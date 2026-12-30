@@ -2,10 +2,14 @@
 //!
 //! It has the options, the streaming encoders and decoder, and [`compress`] for data in memory.
 
+mod block;
 mod container;
 mod decoder;
+mod decoder_options;
 mod encoder;
+mod index;
 mod options;
+mod parse;
 mod threaded;
 
 pub use options::Check;
@@ -14,7 +18,8 @@ pub use options::OptionsBuilder as XzOptionsBuilder;
 
 pub use crate::filter::Filter;
 
-pub use decoder::Decoder;
+pub use decoder::{CheckNotice, Decoder};
+pub use decoder_options::DecoderOptions;
 
 pub use encoder::compress;
 pub use encoder::CompressedData as XzCompressedData;

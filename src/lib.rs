@@ -77,6 +77,8 @@
 //!   its memory use.
 //! - [`XzOptions::memory_usage`], [`Lzma2Options::memory_usage`] and [`LzmaOptions::memory_usage`] return
 //!   how much memory an encoder needs.
+//! - [`Decoder`] reads `.xz` files in the same way with every SDK version. [`DecoderOptions`] sets a
+//!   memory limit, how many streams to read and what to do with integrity checks.
 //! - The vendored SDK itself is built in single-thread mode, so options such as
 //!   [`XzOptions::with_num_total_threads`] have no effect.
 #![deny(unsafe_op_in_unsafe_fn)]
@@ -110,8 +112,8 @@ pub use lzma::{
 pub use lzma2::{Lzma2Decoder, Lzma2Encoder, Lzma2Options, Lzma2OptionsBuilder, Lzma2Property};
 pub use stream::Stream;
 pub use xz::{
-    Decoder, Encoder, ThreadedEncoder, ThreadedOptions, XzCompressedData, XzOptions,
-    XzOptionsBuilder,
+    CheckNotice, Decoder, DecoderOptions, Encoder, ThreadedEncoder, ThreadedOptions,
+    XzCompressedData, XzOptions, XzOptionsBuilder,
 };
 
 #[cfg(test)]

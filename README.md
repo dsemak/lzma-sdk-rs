@@ -271,6 +271,58 @@ assert_eq!(restored, payload);
 # Ok::<(), lzma_sdk::Error>(())
 ```
 
+`Decoder` reads the container itself, so it behaves in the same way with every SDK version. By default
+it accepts several streams with padding after them, as `xz` does. It is finished when the caller passes
+`LzmaAction::Finish` and the input ends after a stream. `DecoderOptions` can change this:
+
+```rust
+use lzma_sdk::{CheckNotice, DecoderOptions, Error, LzmaAction, Stream, XzOptions};
+
+let compressed = lzma_sdk::xz::compress(b"xz payload", &XzOptions::default())?.compressed;
+
+let options = DecoderOptions::new()
+    .with_memory_limit(1 << 20)
+    .with_concatenated(false)
+    .with_tell_any_check(true);
+let mut decoder = Stream::new().decoder_with_options(options)?;
+let mut decoded = [0_u8; 64];
+let mut offset = 0;
+let mut decoded_len = 0;
+
+while !decoder.is_finished() {
+    match decoder.process(&compressed[offset..], &mut decoded[decoded_len..], LzmaAction::Finish) {
+        Ok((consumed, written)) => {
+            offset += consumed;
+            decoded_len += written;
+        }
+        // The decoder goes on at the same place after the limit was raised.
+        Err(Error::MemoryLimit { required, .. }) => decoder.set_memory_limit(required)?,
+        Err(error) => return Err(error),
+    }
+    // The call stops after the stream header. 1 is the ID of CRC32.
+    if let Some(notice) = decoder.check_notice() {
+        assert_eq!(notice, CheckNotice::Check(1));
+    }
+}
+
+assert_eq!(&decoded[..decoded_len], b"xz payload");
+# Ok::<(), lzma_sdk::Error>(())
+```
+
+The memory limit is compared with what the block header asks for, before the memory is allocated.
+`memory_usage()` of the decoder returns this number. `with_ignore_check(true)` skips the integrity checks
+of the blocks. A stream with a reserved check ID is decoded without verification, and
+`with_tell_unsupported_check(true)` makes the decoder tell about it.
+
+These errors of `Decoder::process` say what is wrong with a file:
+
+- `Error::NoArchive`: it is not an `.xz` file
+- `Error::Data`: it is damaged
+- `Error::Crc`: the integrity check of a block is wrong
+- `Error::Unsupported`: it uses an option or a filter that is not known, or a filter that the selected
+  SDK version does not have
+- `Error::InputEof`: it is truncated
+
 ### Several Threads
 
 `ThreadedEncoder` cuts the input into blocks and compresses them in several threads. The output is the

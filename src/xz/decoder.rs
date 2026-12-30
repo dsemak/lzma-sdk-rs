@@ -1,54 +1,72 @@
 //! Incremental `XZ` decoder.
 //!
-//! It reads the container and checks the integrity of the decoded data.
+//! It reads the container. The parts of a stream have their own modules.
 
 use std::fmt;
-use std::mem::MaybeUninit;
 
-use crate::checksum::initialize_sha256;
 use crate::decode::{Progress, Step, StepState};
-use crate::error::{map_status, Error, Result};
-use crate::{alloc, fmt_coder, initialize_xz_crc_tables, LzmaAction};
+use crate::error::{Error, Result};
+use crate::{fmt_coder, LzmaAction};
 
-/// Outcome reported by the `XZ` decoder.
+use super::block::{BlockDecoder, DataDecoder};
+use super::container::{MAX_BLOCK_HEADER_SIZE, STREAM_HEADER_SIZE};
+use super::decoder_options::DecoderOptions;
+use super::index::IndexCheck;
+use super::parse::{
+    block_header_size, parse_block_header, parse_stream_footer, parse_stream_header, BlockHeader,
+    FieldBuffer, StreamFlags,
+};
+use super::Check;
+
+/// Memory that the decoder uses without a block. It is enough for the decoder itself, if it is on the
+/// heap, and for the list of filters in a block header.
+const BASE_MEMORY: u64 = 1 << 12;
+
+/// Why [`Decoder::process`] has stopped after a stream header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DecodeStatus {
-    /// The SDK did not provide a more specific status value.
-    NotSpecified,
-    /// The stream finished with an end marker.
-    FinishedWithMark,
-    /// The stream is still in progress.
-    NotFinished,
-    /// More input is required to continue decoding.
-    NeedsMoreInput,
+pub enum CheckNotice {
+    /// The stream has no integrity check.
+    NoCheck,
+    /// The stream has a check with this reserved ID. The data is decoded, but not verified.
+    UnsupportedCheck(u8),
+    /// The stream has a check with this ID.
+    Check(u8),
 }
 
-impl DecodeStatus {
-    fn from_raw(status: lzma_sdk_c_sys::ECoderStatus) -> Self {
-        match status {
-            value if value == lzma_sdk_c_sys::ECoderStatus_CODER_STATUS_FINISHED_WITH_MARK => {
-                Self::FinishedWithMark
-            }
-            value if value == lzma_sdk_c_sys::ECoderStatus_CODER_STATUS_NOT_FINISHED => {
-                Self::NotFinished
-            }
-            value if value == lzma_sdk_c_sys::ECoderStatus_CODER_STATUS_NEEDS_MORE_INPUT => {
-                Self::NeedsMoreInput
-            }
-            _ => Self::NotSpecified,
-        }
-    }
+/// The part of the input that comes next.
+// A decoder has only one stage, so its size does not matter.
+#[allow(clippy::large_enum_variant)]
+enum Stage {
+    StreamHeader {
+        is_first: bool,
+    },
+    /// A block or the index, which differ in the first byte.
+    BlockOrIndex,
+    BlockHeader {
+        size: usize,
+    },
+    /// A block whose header was read, but which needs memory.
+    BlockStart(BlockHeader),
+    Block(BlockDecoder),
+    Index,
+    StreamFooter,
+    /// Holds the number of padding bytes so far, modulo four.
+    StreamPadding(usize),
+    End,
 }
 
 /// Stateful `XZ` decoder for incremental processing.
+///
+/// It behaves in the same way with every SDK version, which only decodes the `LZMA2` data and the
+/// filters.
 pub struct Decoder {
-    state: lzma_sdk_c_sys::CXzUnpacker,
-    initialized: bool,
+    options: DecoderOptions,
     progress: Progress,
+    container: Container,
 }
 
 impl Decoder {
-    /// Creates a new `XZ` decoder.
+    /// Creates a new `XZ` decoder with the default options. It accepts several streams.
     ///
     /// # Returns
     ///
@@ -56,39 +74,38 @@ impl Decoder {
     ///
     /// # Errors
     ///
-    /// Returns an [`Error`](crate::error::Error) if the decoder failed to initialize.
+    /// Returns the errors of [`Self::with_options`].
     pub fn new() -> Result<Self> {
-        initialize_xz_crc_tables();
-        initialize_sha256();
-
-        let mut state = MaybeUninit::<lzma_sdk_c_sys::CXzUnpacker>::zeroed();
-
-        init_unpacker(state.as_mut_ptr())?;
-
-        // SAFETY: The storage was zeroed, zero is valid for every field, and `init_unpacker` returned
-        // success.
-        let state = unsafe { state.assume_init() };
-
-        let mut decoder = Self {
-            state,
-            initialized: true,
-            progress: Progress::default(),
-        };
-
-        decoder.reset();
-
-        Ok(decoder)
+        Self::with_options(DecoderOptions::default())
     }
 
-    /// Resets the decoder so it can process a new `XZ` stream.
-    pub fn reset(&mut self) {
-        let result = if self.progress.has_failed() {
-            recreate_unpacker(&mut self.state)
-        } else {
-            reset_unpacker(&mut self.state)
-        };
+    /// Creates a new `XZ` decoder.
+    ///
+    /// The memory for a block is allocated when its header is read.
+    ///
+    /// # Arguments
+    ///
+    /// * `options` - The memory limit and what to do with several streams and with integrity checks.
+    ///
+    /// # Errors
+    ///
+    /// At present this does not fail. If an allocation for a block fails, [`Self::process`] returns
+    /// [`Error::Mem`].
+    pub fn with_options(options: DecoderOptions) -> Result<Self> {
+        Ok(Self {
+            options,
+            progress: Progress::default(),
+            container: Container::new(),
+        })
+    }
 
-        self.progress.reset(result.err());
+    /// Resets the decoder so it can process a new `XZ` stream, also after an error.
+    ///
+    /// The options and the last memory limit stay. The memory of the last block is kept for the next
+    /// one.
+    pub fn reset(&mut self) {
+        self.container.reset();
+        self.progress.reset(None);
     }
 
     /// Decodes a chunk of raw `XZ`-encoded input into the provided output buffer.
@@ -112,44 +129,103 @@ impl Decoder {
     /// `input`. The output may be of any size: repeat the call with the input that is left until
     /// [`Self::is_finished`] returns `true`.
     ///
-    /// The input may hold several streams, so [`Self::is_finished`] is also `true` between them.
+    /// If the options ask for it, the call stops after a stream header, and [`Self::check_notice`]
+    /// tells why. The next call goes on.
     ///
     /// # Errors
     ///
-    /// Returns an error if the decode operation cannot proceed or the stream is corrupted.
+    /// Errors in the input are:
     ///
-    /// With [`LzmaAction::Finish`](crate::LzmaAction::Finish) a call that can neither consume input
-    /// nor write output before the end of the stream fails with
-    /// [`Error::InputEof`](crate::error::Error::InputEof) if the stream is truncated, or with
-    /// [`Error::OutputEof`](crate::error::Error::OutputEof) if `output` is empty and there is more
-    /// to write. These two errors do not change the decoder. If the input ends in padding after a
-    /// stream and the padding is not a multiple of four bytes, the error is
-    /// [`Error::Data`](crate::error::Error::Data).
+    /// - [`Error::NoArchive`] if the first stream does not start like an `.xz` file
+    /// - [`Error::Data`] if the input is damaged. This includes other data after the first stream, and
+    ///   stream padding that is not a multiple of four bytes
+    /// - [`Error::Crc`] if the integrity check of a block is wrong
+    /// - [`Error::Unsupported`] if the file uses an option or a filter that is not known, or a filter
+    ///   that the selected SDK version does not have
+    /// - [`Error::Mem`] if an allocation for a block has failed
     ///
-    /// After any other error every call returns the same error until [`Self::reset`] is called. If
-    /// a call uses input or writes output before it finds the error, it returns `Ok` with the
-    /// counts, and the next call returns the error.
+    /// After one of them every call returns the same error until [`Self::reset`] is called.
     ///
-    /// If a block with a delta or branch filter is damaged, SDK 9.20 and 16.04 may drop data that has
-    /// not passed the filter yet. How much of the block is decoded then depends on the buffer sizes.
-    /// With SDK 9.20 this is so for any damaged block. Before SDK 23.01 the input count may leave out
-    /// the input used just before damaged data.
+    /// The errors that follow do not change the decoder:
+    ///
+    /// - [`Error::MemoryLimit`] if the next block needs more memory than the limit. Go on after
+    ///   [`Self::set_memory_limit`]
+    /// - [`Error::InputEof`] with [`LzmaAction::Finish`](crate::LzmaAction::Finish) if the input is
+    ///   truncated
+    /// - [`Error::OutputEof`] with [`LzmaAction::Finish`](crate::LzmaAction::Finish) if `output` is empty
+    ///   and there is more to write
+    /// - [`Error::Param`] for an action that only encoders have
+    ///
+    /// If a call uses input or writes output before it finds an error, it returns `Ok` with the counts,
+    /// and the next call returns the error.
+    ///
+    /// With SDK 9.20 the number of bytes decoded before damaged `LZMA2` data depends on the buffer
+    /// sizes. Before SDK 23.01 the input count may leave out the input used just before such data.
     pub fn process(
         &mut self,
         input: &[u8],
         output: &mut [u8],
         action: LzmaAction,
     ) -> Result<(usize, usize)> {
-        let state = &mut self.state;
+        let container = &mut self.container;
+        let options = &self.options;
+        container.notice = None;
         self.progress
             .process(input, output, action, |input, output| {
-                decode(state, input, output, action.is_finish())
+                container.decode(options, input, output, action.is_finish())
             })
     }
 
-    /// Returns `true` once the decoder has finished the current stream.
+    /// Returns `true` once the decoder has finished.
+    ///
+    /// If it accepts several streams, this needs [`LzmaAction::Finish`](crate::LzmaAction::Finish) and
+    /// the end of the input after a stream or its padding. Otherwise the decoder is finished after the
+    /// first stream. A finished decoder does not consume more input.
     pub fn is_finished(&self) -> bool {
         self.progress.is_finished()
+    }
+
+    /// Returns why the last call of [`Self::process`] has stopped after a stream header, or `None` if it
+    /// has not.
+    pub fn check_notice(&self) -> Option<CheckNotice> {
+        self.container.notice
+    }
+
+    /// Returns the check ID of the current stream, or `None` before the end of the first stream header.
+    ///
+    /// After the end of a stream this is its check ID until the next header is read. See
+    /// [`Check::from_id`].
+    pub fn check_id(&self) -> Option<u8> {
+        self.container.flags.map(|flags| flags.check_id)
+    }
+
+    /// Returns the memory limit in bytes. `u64::MAX` means no limit.
+    pub fn memory_limit(&self) -> u64 {
+        self.options.memory_limit
+    }
+
+    /// Changes the memory limit, at any time. `u64::MAX` means no limit.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::MemoryLimit`] if `limit` is less than [`Self::memory_usage`]. The old limit
+    /// stays then.
+    pub fn set_memory_limit(&mut self, limit: u64) -> Result<()> {
+        let required = self.memory_usage();
+        if limit < required {
+            return Err(Error::MemoryLimit { required, limit });
+        }
+        self.options.memory_limit = limit;
+        Ok(())
+    }
+
+    /// Returns how much memory in bytes the decoder uses for the current block or keeps from the last
+    /// one.
+    ///
+    /// After [`Error::MemoryLimit`] this is the memory that the next block needs. The number is the most
+    /// that the decoder requests. It does not include the overhead of the system allocator.
+    pub fn memory_usage(&self) -> u64 {
+        self.container.memory_usage()
     }
 
     /// Returns the total number of compressed bytes consumed so far.
@@ -170,235 +246,201 @@ impl fmt::Debug for Decoder {
     }
 }
 
-// SAFETY: The decoder owns the buffers that `state` points to. They come from `malloc`, which lets
-// any thread free them. The allocator is static. The LZMA2 state on the heap may keep a pointer to
-// old input or into itself, but the SDK sets it again before it reads it. The SDK has no
-// thread-local data.
-unsafe impl Send for Decoder {}
+/// The parser of the streams.
+struct Container {
+    stage: Stage,
+    /// The header or footer that is being read.
+    field: FieldBuffer<MAX_BLOCK_HEADER_SIZE>,
+    /// The flags of the last stream header.
+    flags: Option<StreamFlags>,
+    index: IndexCheck,
+    data: DataDecoder,
+    notice: Option<CheckNotice>,
+}
 
-impl Drop for Decoder {
-    fn drop(&mut self) {
-        if self.initialized {
-            // SAFETY: `self.state` was initialized by the SDK and is freed exactly once here.
-            unsafe {
-                lzma_sdk_c_sys::XzUnpacker_Free(&mut self.state);
+impl Container {
+    fn new() -> Self {
+        Self {
+            stage: Stage::StreamHeader { is_first: true },
+            field: FieldBuffer::new(),
+            flags: None,
+            index: IndexCheck::new(),
+            data: DataDecoder::new(),
+            notice: None,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.stage = Stage::StreamHeader { is_first: true };
+        self.field.clear();
+        self.flags = None;
+        self.notice = None;
+    }
+
+    fn memory_usage(&self) -> u64 {
+        let data = match &self.stage {
+            Stage::BlockStart(header) => DataDecoder::required_memory(header),
+            _ => self.data.memory_usage(),
+        };
+        BASE_MEMORY + data
+    }
+
+    /// Decodes until the input or the output ends or the caller must know something.
+    fn decode(
+        &mut self,
+        options: &DecoderOptions,
+        input: &[u8],
+        output: &mut [u8],
+        is_last_input: bool,
+    ) -> Step {
+        let mut rest = input;
+        let mut written = 0;
+        let state = loop {
+            if let Stage::Block(block) = &mut self.stage {
+                let step = block.decode(&mut self.data, rest, &mut output[written..]);
+                rest = &rest[step.consumed..];
+                written += step.written;
+                if step.state != StepState::Finished {
+                    break step.state;
+                }
+                if let Err(error) = self.index.add_block(block.record()) {
+                    break StepState::Failed(error);
+                }
+                self.stage = Stage::BlockOrIndex;
             }
+            match self.read_field(options, &mut rest, is_last_input) {
+                Ok(None) => {}
+                Ok(Some(state)) => break state,
+                Err(error) => break StepState::Failed(error),
+            }
+        };
+        Step {
+            consumed: input.len() - rest.len(),
+            written,
+            state,
         }
     }
-}
 
-/// Performs a single raw `XZ` decode operation into the provided output buffer.
-///
-/// This function advances the decoder state by consuming bytes from the input and producing
-/// decoded output. It handles incremental decoding and may be called repeatedly for streaming.
-///
-/// # Arguments
-///
-/// - `state`: Mutable reference to the decoder state allocated by the LZMA SDK.
-/// - `input`: Slice of input (compressed) bytes to decode from.
-/// - `output`: Mutable slice to receive decoded bytes.
-/// - `src_finished`: Whether `input` holds the last bytes of the stream. SDK 9.20 and 16.04
-///   ignore it.
-///
-/// # Returns
-///
-/// Returns a [`Step`] with details on how many bytes were consumed from the input and written to the
-/// output, as well as the operation status. The SDK sets both numbers even if it fails, but
-/// before 23.01 the first one leaves out the input of the step that failed.
-fn decode(
-    state: &mut lzma_sdk_c_sys::CXzUnpacker,
-    input: &[u8],
-    output: &mut [u8],
-    src_finished: bool,
-) -> Step {
-    let mut input_consumed = input.len();
-    let mut output_written = output.len();
-    let mut status = lzma_sdk_c_sys::ECoderStatus_CODER_STATUS_NOT_SPECIFIED;
-
-    // `CODER_FINISH_END` fails if the block does not end within `output`.
-    let finish_mode = lzma_sdk_c_sys::ECoderFinishMode_CODER_FINISH_ANY;
-    // `XzUnpacker_Code` declares this parameter as `int` in SDK 9.20.
-    #[cfg(feature = "sdk-9-20")]
-    let finish_mode = finish_mode as std::ffi::c_int;
-
-    // `XzUnpacker_Code` has no `srcFinished` parameter before SDK 19.00.
-    #[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04"))]
-    let _ = src_finished;
-
-    // SAFETY: `state` is an initialized unpacker, both buffers are valid for the lengths
-    // passed with them, and `status` is a live out-parameter.
-    #[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04"))]
-    let code = unsafe {
-        lzma_sdk_c_sys::XzUnpacker_Code(
-            state,
-            output.as_mut_ptr(),
-            &mut output_written,
-            input.as_ptr(),
-            &mut input_consumed,
-            finish_mode,
-            &mut status,
-        )
-    };
-
-    // SAFETY: `state` is an initialized unpacker, both buffers are valid for the lengths
-    // passed with them, and `status` is a live out-parameter.
-    #[cfg(any(feature = "sdk-19-00", feature = "sdk-23-01", feature = "sdk-26-00"))]
-    let code = unsafe {
-        lzma_sdk_c_sys::XzUnpacker_Code(
-            state,
-            output.as_mut_ptr(),
-            &mut output_written,
-            input.as_ptr(),
-            &mut input_consumed,
-            i32::from(src_finished),
-            finish_mode,
-            &mut status,
-        )
-    };
-
-    let is_finished = stream_finished(state)
-        || matches!(
-            DecodeStatus::from_raw(status),
-            DecodeStatus::FinishedWithMark
-        );
-
-    let state = if code != lzma_sdk_c_sys::SZ_OK as i32 {
-        if can_continue_after_error(state) {
-            StepState::FailedWithOutput(map_status(code))
-        } else {
-            StepState::Failed(map_status(code))
-        }
-    } else if src_finished && input.is_empty() && has_partial_padding(state) {
-        StepState::Failed(Error::Data)
-    } else if is_finished {
-        StepState::Finished
-    } else {
-        StepState::InProgress
-    };
-
-    Step {
-        consumed: input_consumed,
-        written: output_written,
-        state,
+    /// Reads the field of the current stage, which has no output. Returns `None` if the next stage can
+    /// start.
+    fn read_field(
+        &mut self,
+        options: &DecoderOptions,
+        input: &mut &[u8],
+        is_last_input: bool,
+    ) -> Result<Option<StepState>> {
+        // All stages after the stream header have the flags.
+        let check_id = self.flags.map_or(0, |flags| flags.check_id);
+        self.stage = match &mut self.stage {
+            Stage::StreamHeader { is_first } => {
+                let header = self.field.fill(input, STREAM_HEADER_SIZE);
+                let Some(header) = header.and_then(|header| header.first_chunk()) else {
+                    return Ok(Some(StepState::InProgress));
+                };
+                let flags = parse_stream_header(header).map_err(|error| match error {
+                    // The file is an `.xz` file, but something else follows after a stream.
+                    Error::NoArchive if !*is_first => Error::Data,
+                    error => error,
+                })?;
+                self.flags = Some(flags);
+                self.index = IndexCheck::new();
+                self.stage = Stage::BlockOrIndex;
+                self.notice = check_notice(options, flags.check_id);
+                return Ok(self.notice.map(|_| StepState::Paused));
+            }
+            Stage::BlockOrIndex => {
+                let Some(first) = input.first() else {
+                    return Ok(Some(StepState::InProgress));
+                };
+                match block_header_size(*first) {
+                    Some(size) => Stage::BlockHeader { size },
+                    None => Stage::Index,
+                }
+            }
+            Stage::BlockHeader { size } => {
+                let Some(header) = self.field.fill(input, *size) else {
+                    return Ok(Some(StepState::InProgress));
+                };
+                Stage::BlockStart(parse_block_header(header, check_id)?)
+            }
+            Stage::BlockStart(header) => {
+                let required = BASE_MEMORY + DataDecoder::required_memory(header);
+                let limit = options.memory_limit;
+                if required > limit {
+                    let error = Error::MemoryLimit { required, limit };
+                    return Ok(Some(StepState::Blocked(error)));
+                }
+                let block =
+                    BlockDecoder::new(header, check_id, options.ignore_check, &mut self.data)?;
+                Stage::Block(block)
+            }
+            Stage::Block(_) => return Ok(None),
+            Stage::Index => {
+                if !self.index.read(input)? {
+                    return Ok(Some(StepState::InProgress));
+                }
+                Stage::StreamFooter
+            }
+            Stage::StreamFooter => {
+                let footer = self.field.fill(input, STREAM_HEADER_SIZE);
+                let Some(footer) = footer.and_then(|footer| footer.first_chunk()) else {
+                    return Ok(Some(StepState::InProgress));
+                };
+                let footer = parse_stream_footer(footer)?;
+                if footer.index_size != self.index.index_size() || Some(footer.flags) != self.flags
+                {
+                    return Err(Error::Data);
+                }
+                if options.concatenated {
+                    Stage::StreamPadding(0)
+                } else {
+                    Stage::End
+                }
+            }
+            Stage::StreamPadding(len) => {
+                let zeros = input.iter().take_while(|byte| **byte == 0).count();
+                *input = input.split_at(zeros).1;
+                *len = (*len + zeros % 4) % 4;
+                let is_complete = *len == 0;
+                match (input.is_empty(), is_last_input) {
+                    (true, false) => return Ok(Some(StepState::InProgress)),
+                    _ if !is_complete => return Err(Error::Data),
+                    (true, true) => Stage::End,
+                    (false, _) => Stage::StreamHeader { is_first: false },
+                }
+            }
+            Stage::End => return Ok(Some(StepState::Finished)),
+        };
+        Ok(None)
     }
 }
 
-/// Initializes the `XZ` unpacker state.
-#[cfg(any(
-    feature = "sdk-16-04",
-    feature = "sdk-19-00",
-    feature = "sdk-23-01",
-    feature = "sdk-26-00"
-))]
-fn init_unpacker(state: *mut lzma_sdk_c_sys::CXzUnpacker) -> Result<()> {
-    // SAFETY: `state` points to valid storage for the unpacker and the allocator remains valid.
-    unsafe {
-        lzma_sdk_c_sys::XzUnpacker_Construct(state, alloc());
-        lzma_sdk_c_sys::XzUnpacker_Init(state);
+/// Returns the notice for a stream with this check, if the caller wants to know about it.
+fn check_notice(options: &DecoderOptions, check_id: u8) -> Option<CheckNotice> {
+    match Check::from_id(check_id) {
+        Some(Check::None) if options.tell_no_check => Some(CheckNotice::NoCheck),
+        None if options.tell_unsupported_check => Some(CheckNotice::UnsupportedCheck(check_id)),
+        _ => options
+            .tell_any_check
+            .then_some(CheckNotice::Check(check_id)),
     }
-    Ok(())
-}
-
-/// Initializes the legacy `XZ` unpacker state.
-#[cfg(feature = "sdk-9-20")]
-fn init_unpacker(state: *mut lzma_sdk_c_sys::CXzUnpacker) -> Result<()> {
-    // SAFETY: `state` points to valid storage for the legacy unpacker create routine.
-    let code = unsafe { lzma_sdk_c_sys::XzUnpacker_Create(state, alloc()) };
-
-    if code != lzma_sdk_c_sys::SZ_OK as i32 {
-        return Err(map_status(code));
-    }
-    Ok(())
-}
-
-/// Resets the `XZ` unpacker state.
-#[cfg(any(
-    feature = "sdk-16-04",
-    feature = "sdk-19-00",
-    feature = "sdk-23-01",
-    feature = "sdk-26-00"
-))]
-fn reset_unpacker(state: &mut lzma_sdk_c_sys::CXzUnpacker) -> Result<()> {
-    // SAFETY: `state` is an initialized unpacker owned by the caller.
-    unsafe {
-        lzma_sdk_c_sys::XzUnpacker_Init(state);
-    }
-    Ok(())
-}
-
-/// Resets the legacy `XZ` unpacker state. SDK 9.20 has no `XzUnpacker_Init`.
-#[cfg(feature = "sdk-9-20")]
-fn reset_unpacker(state: &mut lzma_sdk_c_sys::CXzUnpacker) -> Result<()> {
-    recreate_unpacker(state)
-}
-
-/// Frees the unpacker and initializes it again.
-///
-/// This is needed after an error: `XzUnpacker_Init` keeps the filter chain, and SDK 16.04 would
-/// reuse a chain that was only partly set up and call a null function pointer.
-fn recreate_unpacker(state: &mut lzma_sdk_c_sys::CXzUnpacker) -> Result<()> {
-    // SAFETY: `state` is an initialized unpacker owned by the caller, and `init_unpacker` clears
-    // the freed pointers before anything else uses it.
-    unsafe {
-        lzma_sdk_c_sys::XzUnpacker_Free(state);
-    }
-
-    // The SDK clears the old results only after it has set up the filter chain of a block.
-    // `can_continue_after_error` must not see them if that setup fails.
-    #[cfg(any(feature = "sdk-19-00", feature = "sdk-23-01", feature = "sdk-26-00"))]
-    {
-        state.decoder.results = Default::default();
-    }
-
-    init_unpacker(state)
-}
-
-/// Checks if the `XZ` stream has finished.
-///
-/// # Arguments
-///
-/// - `state`: Reference to the decoder state allocated by the LZMA SDK.
-///
-/// # Returns
-///
-/// Returns `true` if the stream has finished, otherwise `false`.
-fn stream_finished(state: &lzma_sdk_c_sys::CXzUnpacker) -> bool {
-    // SAFETY: `state` points to a live unpacker owned by the caller.
-    unsafe {
-        lzma_sdk_c_sys::XzUnpacker_IsStreamWasFinished(
-            state as *const lzma_sdk_c_sys::CXzUnpacker as *mut lzma_sdk_c_sys::CXzUnpacker,
-        ) != 0
-    }
-}
-
-/// Returns `true` if the filters may still hold output after a failed call.
-///
-/// The SDK stores the error of the LZMA2 decoder in `results`. In later calls it skips that decoder
-/// and only runs the filters.
-#[cfg(any(feature = "sdk-19-00", feature = "sdk-23-01", feature = "sdk-26-00"))]
-fn can_continue_after_error(state: &lzma_sdk_c_sys::CXzUnpacker) -> bool {
-    state.state == lzma_sdk_c_sys::EXzState_XZ_STATE_BLOCK
-        && state.decoder.numCoders > 1
-        && state.decoder.results[0] != lzma_sdk_c_sys::SZ_OK as i32
-}
-
-/// SDK 9.20 and 16.04 do not store the error and would run the failed decoder again.
-#[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04"))]
-fn can_continue_after_error(_: &lzma_sdk_c_sys::CXzUnpacker) -> bool {
-    false
-}
-
-/// Returns `true` after stream padding whose size is not a multiple of four bytes.
-fn has_partial_padding(state: &lzma_sdk_c_sys::CXzUnpacker) -> bool {
-    state.state == lzma_sdk_c_sys::EXzState_XZ_STATE_STREAM_PADDING && state.padSize % 4 != 0
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::{Error, LzmaAction, XzOptions};
+    use std::mem::size_of;
+
+    use crate::stream::OutputQueue;
+    use crate::test_alloc::{allocated_size, measure_memory, with_allocations};
+    use crate::xz::container::{block_header, stream_header, BlockSizes, FilterFlags, Index};
+    use crate::xz::Check;
+    use crate::{
+        BranchFilter, DecoderOptions, Error, Filter, Lzma2Options, LzmaAction, LzmaOptions,
+        XzOptions,
+    };
 
     use super::super::encoder::compress;
-    use super::Decoder;
+    use super::{block_header_size, Decoder, BASE_MEMORY};
 
     const HELLO: &[u8] = b"hello hello hello hello\n";
 
@@ -545,42 +587,248 @@ mod tests {
         assert!(decoder.is_finished());
     }
 
-    /// The setup of the second stream fails before the SDK clears the result of the first one.
-    #[cfg(not(any(feature = "sdk-9-20", feature = "sdk-16-04")))]
+    const CHAINS: [&[Filter]; 3] = [
+        &[],
+        &[Filter::Delta { distance: 4 }],
+        &[
+            Filter::Branch {
+                filter: BranchFilter::X86,
+                start_offset: 0,
+            },
+            Filter::Branch {
+                filter: BranchFilter::Ia64,
+                start_offset: 16,
+            },
+            Filter::Delta { distance: 256 },
+        ],
+    ];
+
+    fn compress_with(data: &[u8], dict_size: u32, filters: &[Filter]) -> Vec<u8> {
+        let lzma = LzmaOptions::default().with_dict_size(dict_size).unwrap();
+        let options = XzOptions::default()
+            .with_lzma2_options(Lzma2Options::default().with_lzma_options(lzma))
+            .with_filters(filters);
+        compress(data, &options).unwrap().compressed
+    }
+
+    /// Decodes into `buffer` and drops the output, so that only the decoder needs memory.
+    fn decode_without_output(
+        decoder: &mut Decoder,
+        input: &[u8],
+        buffer: &mut [u8],
+    ) -> Result<u64, Error> {
+        let mut offset = 0;
+        while !decoder.is_finished() {
+            offset += decoder
+                .process(&input[offset..], buffer, LzmaAction::Finish)?
+                .0;
+        }
+        Ok(decoder.total_out())
+    }
+
     #[test]
-    fn old_error_does_not_allow_calls_after_a_failed_filter_setup() {
-        let options = XzOptions::default().with_filter(crate::BranchFilter::X86);
-        let good = compress(&sample_payload(), &options).unwrap().compressed;
-        let mut decoder = Decoder::new().unwrap();
-        let mut output = [0_u8; 1];
+    fn the_memory_usage_is_the_most_that_the_decoder_requests() {
+        assert!(size_of::<Decoder>() as u64 + 256 <= BASE_MEMORY);
 
-        let mut bad_data = good.clone();
-        // First byte of LZMA data: 12 bytes of stream header, 12 of block header, 6 of chunk header.
-        bad_data[30] = 1;
-        let error = loop {
-            match decoder.process(
-                &bad_data[decoder.total_in() as usize..],
-                &mut output,
-                LzmaAction::Run,
-            ) {
-                Ok(_) => {}
-                Err(error) => break error,
+        let data = sample_payload().repeat(100);
+        for filters in CHAINS {
+            for dict_size in [1 << 12, 3 << 11, 1 << 20, 3 << 21, 1 << 24] {
+                let input = compress_with(&data, dict_size, filters);
+                for buffer_len in [100, data.len()] {
+                    let context = format!("{filters:?}, {dict_size} bytes of dictionary");
+                    let mut buffer = vec![0; buffer_len];
+                    let (usage, used) = measure_memory(|| {
+                        let mut decoder = Box::new(Decoder::new().unwrap());
+                        let result = decode_without_output(&mut decoder, &input, &mut buffer);
+                        assert_eq!(result, Ok(data.len() as u64));
+                        decoder.memory_usage()
+                    });
+                    assert!(used <= usage, "{context}: {used} is more than {usage}");
+                    // The rest is for buffers that not every chain fills.
+                    let spare = if filters.is_empty() { 1 << 13 } else { 1 << 17 };
+                    assert!(used + spare >= usage, "{context}: {used} of {usage}");
+
+                    let options = DecoderOptions::new().with_memory_limit(usage - 1);
+                    let mut decoder = Decoder::with_options(options).unwrap();
+                    let (result, used) =
+                        measure_memory(|| decode_without_output(&mut decoder, &input, &mut buffer));
+                    let error = Error::MemoryLimit {
+                        required: usage,
+                        limit: usage - 1,
+                    };
+                    assert_eq!(result, Err(error), "{context}");
+                    assert!(used < 256, "{context}: {used} bytes over the limit");
+                }
             }
+        }
+    }
+
+    #[test]
+    fn blocks_never_need_memory_for_two_decoders() {
+        let data = sample_payload();
+        let mut input = Vec::new();
+        let sizes = [1 << 20, 1 << 22, 1 << 12, 1 << 22, 1 << 21];
+        for dict_size in sizes {
+            for filters in CHAINS {
+                input.extend(compress_with(&data, dict_size, filters));
+            }
+        }
+        let largest = compress_with(&data, 1 << 22, CHAINS[2]);
+        let mut buffer = [0; 1000];
+        let mut decoder = Decoder::new().unwrap();
+        decode_without_output(&mut decoder, &largest, &mut buffer).unwrap();
+        let limit = decoder.memory_usage();
+
+        let options = DecoderOptions::new().with_memory_limit(limit);
+        let (result, used) = measure_memory(|| {
+            let mut decoder = Decoder::with_options(options).unwrap();
+            decode_without_output(&mut decoder, &input, &mut buffer)
+        });
+        assert_eq!(result, Ok((sizes.len() * CHAINS.len() * data.len()) as u64));
+        assert!(used <= limit, "{used} is more than {limit}");
+    }
+
+    #[test]
+    fn a_dictionary_of_the_same_size_is_kept() {
+        let data = sample_payload();
+        let mut buffer = [0; 1000];
+        let mut decoder = Decoder::new().unwrap();
+        let input = compress_with(&data, 1 << 16, &[]);
+        decode_without_output(&mut decoder, &input, &mut buffer).unwrap();
+
+        for filters in CHAINS {
+            decoder.reset();
+            let input = compress_with(&data, 1 << 16, filters).repeat(3);
+            let old_size = allocated_size();
+            let result = decode_without_output(&mut decoder, &input, &mut buffer);
+            assert_eq!(result, Ok(3 * data.len() as u64));
+            assert_eq!(allocated_size(), old_size);
+        }
+    }
+
+    /// Returns a stream without a check. Every block has 5 bytes of compressed data and the output `x`,
+    /// and `sizes` in its header.
+    fn stream_of_small_blocks(block_count: usize, sizes: Option<BlockSizes>) -> Vec<u8> {
+        let mut filters = FilterFlags::new();
+        filters.push(0x21, &[0]);
+        let header = block_header(&filters, sizes);
+        // One stored byte, the end of the LZMA2 data and three bytes of padding.
+        let block = [&header[..], &[1, 0, 0, b'x', 0, 0, 0, 0]].concat();
+        let mut index = Index::new();
+        for _ in 0..block_count {
+            index.push(header.len() as u64 + 5, 1).unwrap();
+        }
+        let mut end = OutputQueue::new();
+        index.write(Check::None, &mut end).unwrap();
+        let mut end_bytes = vec![0; end.len()];
+        end.drain(&mut end_bytes);
+        [
+            stream_header(Check::None),
+            block.repeat(block_count),
+            end_bytes,
+        ]
+        .concat()
+    }
+
+    #[test]
+    fn sizes_in_the_block_header_must_be_the_real_ones() {
+        let decode = |sizes: (u64, u64), piece_len: usize| {
+            let sizes = BlockSizes {
+                compressed: sizes.0,
+                uncompressed: sizes.1,
+            };
+            let input = stream_of_small_blocks(1, Some(sizes));
+            let mut decoder = Decoder::new().unwrap();
+            let mut buffer = vec![0; piece_len];
+            for piece in input.chunks(piece_len) {
+                let mut rest = piece;
+                while !rest.is_empty() {
+                    let (consumed, _) = decoder.process(rest, &mut buffer, LzmaAction::Run)?;
+                    rest = &rest[consumed..];
+                }
+            }
+            decode_without_output(&mut decoder, &[], &mut buffer)
         };
-        assert_eq!(error, Error::Data);
-        assert_ne!(decoder.state.decoder.results[0], 0);
 
-        // A block header with a PowerPC filter. Its start offset must be a multiple of four, but is 1.
-        let mut header = vec![3, 1, 0x05, 4, 1, 0, 0, 0, 0x21, 1, 0, 0];
-        header.extend_from_slice(&crate::crc32(&header).to_le_bytes());
-        let bad_props = [&good[..12], &header, &[0]].concat();
+        for piece_len in [1, 100] {
+            assert_eq!(decode((5, 1), piece_len), Ok(1));
+            // In the first two only one size is wrong, and it is too large.
+            for sizes in [(6, 1), (5, 2), (9, 9), (4, 1), (5, 0)] {
+                let result = decode(sizes, piece_len);
+                assert_eq!(result, Err(Error::Data), "{sizes:?} by {piece_len}");
+            }
+        }
+    }
 
-        decoder.reset();
-        let result = decoder.process(&bad_props, &mut output, LzmaAction::Run);
-        assert_eq!(result, Ok((28, 0)));
-        assert_eq!(decoder.state.decoder.numCoders, 2);
-        assert!(!super::can_continue_after_error(&decoder.state));
-        let result = decoder.process(&bad_props[28..], &mut output, LzmaAction::Run);
-        assert_eq!(result, Err(Error::Unsupported));
+    #[test]
+    fn data_that_goes_on_after_the_compressed_size_is_an_error_at_once() {
+        let sizes = BlockSizes {
+            compressed: 4,
+            uncompressed: 1,
+        };
+        let mut input = stream_of_small_blocks(1, Some(sizes));
+        let block_start = stream_header(Check::None).len();
+        let header_size = block_header_size(input[block_start]).unwrap();
+        input.truncate(block_start + header_size + 4);
+
+        let mut decoder = Decoder::new().unwrap();
+        let result = decode_without_output(&mut decoder, &input, &mut [0; 100]);
+        assert_eq!(result, Err(Error::Data));
+    }
+
+    #[test]
+    fn a_stream_with_many_blocks_needs_no_more_memory() {
+        const BLOCK_COUNT: usize = 100_000;
+
+        let input = stream_of_small_blocks(BLOCK_COUNT, None);
+
+        let mut buffer = [0; 1000];
+        let (usage, used) = measure_memory(|| {
+            let mut decoder = Decoder::new().unwrap();
+            let result = decode_without_output(&mut decoder, &input, &mut buffer);
+            assert_eq!(result, Ok(BLOCK_COUNT as u64));
+            decoder.memory_usage()
+        });
+        assert!(used <= usage, "{used} is more than {usage}");
+    }
+
+    #[test]
+    fn a_failed_allocation_is_reported_until_reset() {
+        let data = sample_payload();
+        for filters in CHAINS {
+            let small = compress_with(&data, 1 << 12, &[]);
+            let large = compress_with(&data, 1 << 16, filters);
+            let mut buffer = [0; 1000];
+            let mut decoder = Decoder::new().unwrap();
+            let mut count = 0;
+            loop {
+                // The decoder has the memory of another block when the allocation fails.
+                decoder.reset();
+                decode_without_output(&mut decoder, &small, &mut buffer).unwrap();
+                decoder.reset();
+                let result = with_allocations(count, || {
+                    decode_without_output(&mut decoder, &large, &mut buffer)
+                });
+                let Err(error) = result else {
+                    break;
+                };
+                assert_eq!(error, Error::Mem);
+                let again = decoder.process(&large, &mut buffer, LzmaAction::Run);
+                assert_eq!(again, Err(Error::Mem));
+
+                decoder.reset();
+                assert_eq!(decoder.memory_usage(), BASE_MEMORY);
+                let result = decode_without_output(&mut decoder, &large, &mut buffer);
+                assert_eq!(result, Ok(data.len() as u64));
+                count += 1;
+            }
+            // The dictionary, and with filters one buffer more than there are filters.
+            let buffers = if filters.is_empty() {
+                0
+            } else {
+                filters.len() + 1
+            };
+            assert_eq!(count, 1 + buffers);
+        }
     }
 }

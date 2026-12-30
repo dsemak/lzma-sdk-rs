@@ -26,13 +26,24 @@ pub enum Check {
 }
 
 impl Check {
-    /// Returns the number of the check in the stream flags.
-    pub(crate) fn id(self) -> u8 {
+    /// Returns the check ID that the `.xz` format uses for this check.
+    pub fn id(self) -> u8 {
         match self {
             Self::None => 0,
             Self::Crc32 => 1,
             Self::Crc64 => 4,
             Self::Sha256 => 10,
+        }
+    }
+
+    /// Returns the check with this ID, or `None` for the reserved IDs, which the crate cannot verify.
+    pub fn from_id(id: u8) -> Option<Self> {
+        match id {
+            0 => Some(Self::None),
+            1 => Some(Self::Crc32),
+            4 => Some(Self::Crc64),
+            10 => Some(Self::Sha256),
+            _ => None,
         }
     }
 }

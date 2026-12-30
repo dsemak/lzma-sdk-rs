@@ -98,14 +98,9 @@ impl Sample {
 
     /// Whether the output before an error is the same for all buffer sizes.
     ///
-    /// SDK 9.20 does not count the bytes that `LzmaDec_DecodeToDic` has decoded before bad data. SDK
-    /// 9.20 and 16.04 drop decoded data that still waits in the buffer before a filter.
-    fn has_stable_output_on_error(&self) -> bool {
-        let has_filter = self.name.starts_with(".xz with ")
-            && ["delta", "x86", "a chain"]
-                .iter()
-                .any(|filter| self.name.contains(filter));
-        cfg!(not(feature = "sdk-9-20")) && !(cfg!(feature = "sdk-16-04") && has_filter)
+    /// SDK 9.20 does not count the bytes that `LzmaDec_DecodeToDic` has decoded before bad data.
+    fn has_stable_output_on_error() -> bool {
+        cfg!(not(feature = "sdk-9-20"))
     }
 
     fn decoder(&self) -> AnyDecoder {
@@ -539,7 +534,7 @@ fn corrupted_streams_end_the_same_way_with_any_buffer_sizes() {
             let context = format!("{}: byte {position}", sample.name);
             assert_eq!(whole.result, by_bytes.result, "{context}");
             assert_eq!(whole.result, small.result, "{context}");
-            if whole.result.is_ok() || sample.has_stable_output_on_error() {
+            if whole.result.is_ok() || Sample::has_stable_output_on_error() {
                 assert!(whole.output == by_bytes.output, "{context}: wrong output");
                 assert!(whole.output == small.output, "{context}: wrong output");
             }
@@ -715,7 +710,7 @@ fn an_error_after_the_last_byte_does_not_lose_the_output() {
 
     for action in [LzmaAction::Finish, LzmaAction::Run] {
         let result = decoder.process(&[], &mut output, action);
-        assert_eq!(result, Err(Error::Crc));
+        assert_eq!(result, Err(Error::Data));
     }
 }
 
@@ -741,14 +736,14 @@ fn output_before_a_wrong_check_is_returned_with_any_buffer_sizes() {
     }
 }
 
-#[cfg(not(any(feature = "sdk-9-20", feature = "sdk-16-04")))]
+#[cfg(not(feature = "sdk-9-20"))]
 #[test]
 fn output_waiting_before_a_filter_is_returned_before_the_error() {
     let files = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/xz");
     let read = |name: &str| fs::read(files.join(name)).unwrap();
     let x86 = XzOptions::default().with_filter(BranchFilter::X86);
 
-    // The buffer of a filter has 16 KiB, and the one before it has 128 KiB.
+    // The buffer of a filter has 16 KiB.
     for (name, good) in [
         ("delta", read("good-1-delta-lzma2.tiff.xz")),
         ("three delta filters", read("good-1-3delta-lzma2.xz")),
@@ -786,7 +781,7 @@ fn output_waiting_before_a_filter_is_returned_before_the_error() {
     }
 }
 
-#[cfg(not(any(feature = "sdk-9-20", feature = "sdk-16-04")))]
+#[cfg(not(feature = "sdk-9-20"))]
 #[test]
 fn output_left_before_an_error_can_be_read_or_dropped_by_reset() {
     let path =

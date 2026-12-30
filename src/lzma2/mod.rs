@@ -17,6 +17,7 @@ pub(crate) use encoder::{
 };
 
 pub use decoder::Decoder as Lzma2Decoder;
+pub(crate) use decoder::{decoder_memory, SdkDecoder};
 
 pub use Property as Lzma2Property;
 
@@ -33,5 +34,14 @@ impl Property {
     /// Returns the raw SDK property byte.
     pub fn raw(self) -> u8 {
         self.0
+    }
+
+    /// Returns the dictionary size, or `None` if the byte is not valid.
+    pub(crate) fn dict_size(self) -> Option<u32> {
+        match self.0 {
+            0..=39 => Some((2 | u32::from(self.0 & 1)) << (self.0 / 2 + 11)),
+            40 => Some(u32::MAX),
+            _ => None,
+        }
     }
 }

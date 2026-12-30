@@ -15,7 +15,7 @@ pub enum Error {
     /// There was not enough memory to complete the operation, or an archive is over one of its
     /// [`ArchiveLimits`](crate::ArchiveLimits).
     Mem,
-    /// The options need more memory than the limit that the caller has set allows.
+    /// An encoder or a decoder needs more memory than the limit that the caller has set allows.
     MemoryLimit {
         /// Smallest limit in bytes that would be enough.
         required: u64,
@@ -44,7 +44,7 @@ pub enum Error {
     Thread,
     /// The SDK detected an archive-level error while decoding container data.
     Archive,
-    /// The input did not contain a recognized archive.
+    /// The input is not a recognized archive or not an `.xz` file.
     NoArchive,
     /// A buffer size overflowed `usize`, or a stream would be larger than its format allows.
     SizeOverflow,
@@ -88,7 +88,7 @@ impl fmt::Display for Error {
             Self::Fail => formatter.write_str("LZMA internal failure"),
             Self::Thread => formatter.write_str("LZMA threading error"),
             Self::Archive => formatter.write_str("LZMA archive error"),
-            Self::NoArchive => formatter.write_str("LZMA archive not found"),
+            Self::NoArchive => formatter.write_str("LZMA file format not recognized"),
             Self::SizeOverflow => formatter.write_str("LZMA size overflow"),
             Self::Io { kind, context } => write!(formatter, "{context} I/O error: {kind}"),
             Self::InvalidOption { name, details } => {
@@ -118,9 +118,8 @@ impl Error {
             Self::OutputEof => "Output buffer is too small",
             Self::Read => "Read error",
             Self::Write => "Write error",
-            Self::Progress | Self::Fail | Self::Thread | Self::Archive | Self::NoArchive => {
-                "Internal error (bug)"
-            }
+            Self::NoArchive => "File format not recognized",
+            Self::Progress | Self::Fail | Self::Thread | Self::Archive => "Internal error (bug)",
             Self::SizeOverflow => "Size overflow",
             Self::Io { .. } => "I/O error",
             Self::Unknown(_) => "Unknown error",
