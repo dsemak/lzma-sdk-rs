@@ -1,7 +1,4 @@
-//! Factory object for the new high-level encoder and decoder surface.
-//!
-//! The type mirrors the entrypoint style used by `lzma-safe`: callers start from an owned
-//! `Stream` value and turn it into a format-specific encoder or decoder.
+//! [`Stream`], which creates the encoders and decoders of all formats.
 
 mod ffi;
 #[cfg(not(feature = "sdk-9-20"))]

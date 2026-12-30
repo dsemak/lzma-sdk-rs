@@ -306,7 +306,10 @@ fn every_encoder_refuses_options_that_the_sdk_does_not_have() {
                 "lzma2::compress",
                 lzma_sdk::lzma2::compress(b"a", &lzma2).err(),
             ),
-            ("xz", Encoder::new(xz).err()),
+            ("xz", Encoder::new(xz.clone()).err()),
+            ("lzma memory", options.memory_usage().err()),
+            ("lzma2 memory", lzma2.memory_usage().err()),
+            ("xz memory", xz.memory_usage().err()),
         ] {
             let is_expected = match error {
                 None => is_supported,
@@ -316,4 +319,34 @@ fn every_encoder_refuses_options_that_the_sdk_does_not_have() {
             assert!(is_expected, "{name}, {options:?}");
         }
     }
+}
+
+#[test]
+fn only_raw_lzma_uses_the_end_marker_option() {
+    let data = sample(1000);
+    let encode = |end_marker| {
+        let lzma = LzmaOptions::default().with_end_marker(end_marker);
+        let lzma2 = Lzma2Options::default().with_lzma_options(lzma.clone());
+        let xz = XzOptions::default().with_lzma2_options(lzma2.clone());
+        [
+            run!(RawEncoder::new(lzma.clone()), &data),
+            run!(AloneEncoder::new(lzma), &data),
+            run!(Lzma2Encoder::new(lzma2), &data),
+            run!(Encoder::new(xz), &data),
+        ]
+    };
+    let [raw, others @ ..] = encode(EndMarkerMode::Disabled);
+    let [raw_with_marker, others_with_marker @ ..] = encode(EndMarkerMode::Enabled);
+    assert!(raw != raw_with_marker);
+    assert!(others == others_with_marker);
+}
+
+#[test]
+fn old_sdk_versions_ignore_the_lzma2_block_size() {
+    let is_ignored = cfg!(any(feature = "sdk-9-20", feature = "sdk-16-04"));
+    let data = sample(10_000);
+    let options = Lzma2Options::default();
+    let one_block = run!(Lzma2Encoder::new(options.clone()), &data);
+    let small_blocks = run!(Lzma2Encoder::new(options.with_block_size(1000)), &data);
+    assert_eq!(one_block == small_blocks, is_ignored);
 }

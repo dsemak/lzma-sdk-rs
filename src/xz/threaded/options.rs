@@ -9,7 +9,7 @@ use crate::lzma2::{check_props, encoder_memory};
 use crate::XzOptions;
 
 use super::queue::{max_blocks, SEGMENT_SIZE};
-use crate::xz::encoder::max_queued_input;
+use crate::xz::encoder::{max_encoded_block, max_queued_input};
 
 /// Smallest automatic block size.
 const MIN_AUTO_BLOCK_SIZE: u64 = 1 << 20;
@@ -88,30 +88,26 @@ impl ThreadedOptions {
     /// Returns the errors of [`Self::block_size`], or [`Error::UnsupportedFeature`] if the selected SDK
     /// version does not have an option.
     pub fn memory_usage(&self) -> Result<u64> {
-        Ok(memory_usage(
-            thread_memory(&self.resolved_xz()?)?,
-            self.threads.get(),
-        ))
+        Ok(ThreadMemory::new(&self.resolved_xz()?)?.total(self.threads.get()))
     }
 
     /// Returns the largest number of threads that fits in the memory limit.
-    pub(super) fn allowed_threads(&self) -> Result<u32> {
+    pub(super) fn allowed_threads(&self, memory: ThreadMemory) -> Result<u32> {
         let threads = self.threads.get();
         let Some(limit) = self.memory_limit else {
             return Ok(threads);
         };
-        let thread_memory = thread_memory(&self.resolved_xz()?)?;
+        self.check_memory(memory, 1)?;
+        let thread_memory = memory.blocks.saturating_add(memory.encoder);
         let allowed = limit.saturating_sub(BASE_MEMORY) / thread_memory;
-        match u32::try_from(allowed).unwrap_or(u32::MAX).min(threads) {
-            0 => Err(Error::Mem),
-            threads => Ok(threads),
-        }
+        Ok(u32::try_from(allowed).unwrap_or(u32::MAX).min(threads))
     }
 
-    /// Checks that `threads` threads can use `xz` within the memory limit.
-    pub(super) fn check_memory(&self, xz: &XzOptions, threads: u32) -> Result<()> {
+    /// Checks that `threads` threads with `memory` each fit in the memory limit.
+    pub(super) fn check_memory(&self, memory: ThreadMemory, threads: u32) -> Result<()> {
+        let required = memory.total(threads);
         match self.memory_limit {
-            Some(limit) if memory_usage(thread_memory(xz)?, threads) > limit => Err(Error::Mem),
+            Some(limit) if required > limit => Err(Error::MemoryLimit { required, limit }),
             _ => Ok(()),
         }
     }
@@ -133,44 +129,46 @@ pub(super) fn check_options(options: &XzOptions) -> Result<()> {
     check_props(props.lzma2)
 }
 
-fn memory_usage(thread_memory: u64, threads: u32) -> u64 {
-    thread_memory
-        .saturating_mul(threads.into())
-        .saturating_add(BASE_MEMORY)
+/// Most memory that one thread needs.
+#[derive(Clone, Copy, Default)]
+pub(super) struct ThreadMemory {
+    /// The share of the blocks.
+    blocks: u64,
+    encoder: u64,
 }
 
-/// Returns the growth of a block whose LZMA2 blocks are smaller than a usual chunk. Each of them needs
-/// a chunk of its own.
-#[cfg(not(any(feature = "sdk-9-20", feature = "sdk-16-04")))]
-fn small_blocks_growth(options: &XzOptions, block_size: u64) -> u64 {
-    match options.lzma2().block_size() {
-        Some(size) if (1..1 << 15).contains(&size) => block_size.div_ceil(size).saturating_mul(3),
-        _ => 0,
+impl ThreadMemory {
+    pub(super) fn new(options: &XzOptions) -> Result<Self> {
+        let props = options.to_encoder_props()?;
+
+        // The input of a block is freed while its output grows, so a block never needs memory for both.
+        // The first and the last segment of a block may be almost empty.
+        let block =
+            max_encoded_block(options, props.block_size).saturating_add(3 * SEGMENT_SIZE as u64);
+        Ok(Self {
+            blocks: block.saturating_mul(max_blocks(1) as u64),
+            encoder: encoder_memory(props.lzma2) + max_queued_input(props.block_size),
+        })
     }
-}
 
-/// These versions do not split the stream into LZMA2 blocks.
-#[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04"))]
-fn small_blocks_growth(_options: &XzOptions, _block_size: u64) -> u64 {
-    0
-}
+    /// Returns what is enough if the encoder and the blocks can come from different options.
+    pub(super) fn max(self, other: Self) -> Self {
+        Self {
+            blocks: self.blocks.max(other.blocks),
+            encoder: self.encoder.max(other.encoder),
+        }
+    }
 
-/// Returns the memory for one thread: its encoder and its share of the blocks.
-fn thread_memory(options: &XzOptions) -> Result<u64> {
-    let props = options.to_encoder_props()?;
+    /// Leaves out the blocks.
+    pub(super) fn without_blocks(self) -> Self {
+        Self { blocks: 0, ..self }
+    }
 
-    // Data that does not compress grows by 3 bytes for a chunk. No chunk but the last ones is smaller
-    // than 32 KiB, unless the LZMA2 blocks are. The input of a block is freed while its output grows,
-    // so a block never needs memory for both. The first and the last segment of a block may be almost
-    // empty.
-    let growth = (props.block_size >> 12) + 1024 + small_blocks_growth(options, props.block_size);
-    let segments = 3 * SEGMENT_SIZE as u64;
-    let block = props
-        .block_size
-        .saturating_add(growth.saturating_add(segments));
-
-    let encoder = encoder_memory(props.lzma2) + max_queued_input(props.block_size);
-    Ok(block
-        .saturating_mul(max_blocks(1) as u64)
-        .saturating_add(encoder))
+    /// Returns the memory for `threads` threads and everything around them.
+    fn total(self, threads: u32) -> u64 {
+        self.blocks
+            .saturating_add(self.encoder)
+            .saturating_mul(threads.into())
+            .saturating_add(BASE_MEMORY)
+    }
 }

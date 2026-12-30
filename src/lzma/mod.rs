@@ -1,7 +1,7 @@
 //! Safe, idiomatic wrappers for raw `LZMA` streams.
 //!
-//! This module provides a typed, high-level interface to the low-level LZMA encoder/decoder core,
-//! suitable for use in streaming, one-shot, and fine-tuned compression scenarios.
+//! It has the options, the properties and the streaming encoder and decoder. The properties are not a
+//! part of the stream, so a decoder needs them from somewhere else.
 
 mod decoder;
 mod encoder;
@@ -45,9 +45,9 @@ pub enum Action {
     /// last bytes before the flush, up to the number of fast bytes. Later input can still refer to
     /// these bytes.
     ///
-    /// The `LZMA2` and the `XZ` encoder support this action, but not with branch filters.
-    /// [`ThreadedEncoder`](crate::ThreadedEncoder) does not support it. Decoders refuse this and the
-    /// other flushing actions.
+    /// The `LZMA2` and the `XZ` encoder support this action, but not with branch filters or with sizes in
+    /// the block headers. [`ThreadedEncoder`](crate::ThreadedEncoder) does not support it. Decoders
+    /// refuse this and the other flushing actions.
     SyncFlush,
     /// End the current block of an `XZ` encoder. The next input starts a new block.
     ///
@@ -74,7 +74,7 @@ impl Action {
 
 /// Finish mode used by decode operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FinishMode {
+pub(crate) enum FinishMode {
     /// Decode as much as possible without requiring the stream to end.
     Any,
     /// Require the current call to finish the stream.

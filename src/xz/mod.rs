@@ -1,7 +1,6 @@
 //! Safe, idiomatic wrappers for raw `XZ` streams.
 //!
-//! This module provides a typed, high-level interface to the low-level XZ encoder/decoder core,
-//! suitable for use in streaming, one-shot, and fine-tuned compression scenarios.
+//! It has the options, the streaming encoders and decoder, and [`compress`] for data in memory.
 
 mod container;
 mod decoder;

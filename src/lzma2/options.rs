@@ -5,8 +5,10 @@
 //! change the output.
 
 use std::mem::MaybeUninit;
+use std::num::NonZeroU32;
 
-use crate::error::{invalid_option, Error};
+use crate::error::Error;
+use crate::lzma2::encoder::memory_usage;
 use crate::{LzmaOptions, Preset};
 
 /// High-level `LZMA2` compression options.
@@ -18,7 +20,7 @@ pub struct Options {
     block_size: Option<u64>,
     num_block_threads_reduced: Option<u32>,
     num_block_threads_max: Option<u32>,
-    num_total_threads: u32,
+    num_total_threads: NonZeroU32,
     num_thread_groups: Option<u32>,
 }
 
@@ -36,12 +38,9 @@ impl Default for Options {
 }
 
 impl Options {
-    /// Smallest total number of threads of the SDK. The number has no effect, see
-    /// [`Self::with_num_total_threads`].
-    pub const MIN_NUM_TOTAL_THREADS: u32 = 1;
     /// Default total number of threads of the SDK. The number has no effect, see
     /// [`Self::with_num_total_threads`].
-    pub const DEFAULT_NUM_TOTAL_THREADS: u32 = 1;
+    pub const DEFAULT_NUM_TOTAL_THREADS: NonZeroU32 = NonZeroU32::MIN;
 
     /// Creates options with the values that `xz` uses for `preset`, see [`LzmaOptions::from_preset`].
     pub fn from_preset(preset: Preset) -> Self {
@@ -56,14 +55,9 @@ impl Options {
     }
 
     /// Replaces the nested raw `LZMA` options.
-    pub fn lzma_options(mut self, lzma: LzmaOptions) -> Self {
+    pub fn with_lzma_options(mut self, lzma: LzmaOptions) -> Self {
         self.lzma = lzma;
         self
-    }
-
-    /// Replaces the nested raw `LZMA` options.
-    pub fn with_lzma_options(self, lzma: LzmaOptions) -> Self {
-        self.lzma_options(lzma)
     }
 
     /// Sets the optional block size in bytes.
@@ -92,17 +86,9 @@ impl Options {
 
     /// Sets the total number of threads of the SDK. It has no effect, because the SDK is built in
     /// single-thread mode. Use [`ThreadedEncoder`](crate::ThreadedEncoder) for several threads.
-    ///
-    /// Returns an error when `value` is smaller than [`Options::MIN_NUM_TOTAL_THREADS`].
-    pub fn with_num_total_threads(mut self, value: u32) -> Result<Self, Error> {
-        if value < Self::MIN_NUM_TOTAL_THREADS {
-            return Err(invalid_option(
-                "num_total_threads".into(),
-                "expected a positive value".into(),
-            ));
-        }
-        self.num_total_threads = value;
-        Ok(self)
+    pub fn with_num_total_threads(mut self, threads: NonZeroU32) -> Self {
+        self.num_total_threads = threads;
+        self
     }
 
     /// Sets the number of thread groups of the SDK. It has no effect, because the SDK is built in
@@ -112,6 +98,18 @@ impl Options {
     pub fn with_num_thread_groups(mut self, value: u32) -> Self {
         self.num_thread_groups = Some(value);
         self
+    }
+
+    /// Returns the most memory in bytes that [`Lzma2Encoder`](crate::Lzma2Encoder) requests with these
+    /// options and any filters.
+    ///
+    /// The overhead of the system allocator is not included.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::UnsupportedFeature`] if the selected SDK version does not have an option.
+    pub fn memory_usage(&self) -> Result<u64, Error> {
+        Ok(memory_usage(self.to_raw_props()?))
     }
 
     /// Returns the nested raw `LZMA` options.
@@ -183,7 +181,7 @@ impl Options {
             props.numBlockThreads = num_block_threads as i32;
         }
 
-        props.numTotalThreads = self.num_total_threads as i32;
+        props.numTotalThreads = self.num_total_threads.get() as i32;
 
         #[cfg(feature = "sdk-26-00")]
         if let Some(num_thread_groups) = self.num_thread_groups {
@@ -195,6 +193,7 @@ impl Options {
 }
 
 /// Builder for [`Options`].
+#[derive(Debug, Clone)]
 pub struct OptionsBuilder {
     options: Options,
 }
@@ -232,17 +231,9 @@ impl OptionsBuilder {
 
     /// Sets the total number of threads of the SDK. It has no effect, because the SDK is built in
     /// single-thread mode. Use [`ThreadedEncoder`](crate::ThreadedEncoder) for several threads.
-    ///
-    /// Returns an error when `value` is smaller than [`Options::MIN_NUM_TOTAL_THREADS`].
-    pub fn num_total_threads(mut self, value: u32) -> Result<Self, Error> {
-        if value < Options::MIN_NUM_TOTAL_THREADS {
-            return Err(invalid_option(
-                "num_total_threads".into(),
-                "expected a positive value".into(),
-            ));
-        }
-        self.options.num_total_threads = value;
-        Ok(self)
+    pub fn num_total_threads(mut self, threads: NonZeroU32) -> Self {
+        self.options.num_total_threads = threads;
+        self
     }
 
     /// Sets the number of thread groups of the SDK. It has no effect, because the SDK is built in
@@ -262,6 +253,8 @@ impl OptionsBuilder {
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroU32;
+
     use crate::lzma::EndMarkerMode;
     use crate::LzmaOptions;
 
@@ -290,8 +283,7 @@ mod tests {
             .block_size(1 << 20)
             .num_block_threads_reduced(2)
             .num_block_threads_max(4)
-            .num_total_threads(3)
-            .unwrap()
+            .num_total_threads(NonZeroU32::new(3).unwrap())
             .build();
 
         let props = options.to_raw_props().unwrap();
@@ -317,11 +309,5 @@ mod tests {
             result.err(),
             Some(crate::Error::UnsupportedFeature(_))
         ));
-    }
-
-    #[test]
-    fn rejects_zero_total_threads() {
-        assert!(Options::default().with_num_total_threads(0).is_err());
-        assert!(Options::builder().num_total_threads(0).is_err());
     }
 }

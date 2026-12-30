@@ -7,6 +7,7 @@ use crate::error::{Error, Result};
 /// Owned archive handle to a read-only `.7z` archive.
 ///
 /// Archives need `sdk-16-04` or newer, so with `sdk-9-20` a value of this type cannot be created.
+#[derive(Debug)]
 pub struct Archive {
     never: Infallible,
 }

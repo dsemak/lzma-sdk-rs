@@ -1,17 +1,15 @@
 //! Safe, high-level wrappers around the official `LZMA SDK`.
 //!
-//! The crate exposes two complementary surfaces:
-//!
-//! - A new owned API built around [`Stream`], [`Encoder`], and [`Decoder`].
-//! - Compatibility helpers in [`lzma`], [`lzma2`], and [`xz`] for direct access to the existing
-//!   format-specific wrappers.
+//! Every format has a streaming encoder and a decoder with the same methods. [`Stream`] creates all of
+//! them. The modules [`lzma`], [`lzma2`], [`xz`] and [`alone`] have the types of one format with their
+//! options.
 //!
 //! # Highlights
 //!
 //! - safe wrappers over the vendored SDK FFI
 //! - typed raw-`LZMA`, `LZMA2`, and `XZ` option models
 //! - owned encoder and decoder types with consistent `process()` methods
-//! - compatibility helpers for one-shot memory-oriented workflows
+//! - [`lzma2::compress`] and [`xz::compress`] for data in memory
 //!
 //! # Example
 //!
@@ -77,9 +75,13 @@
 //! - [`Archive`] needs `sdk-16-04` or newer.
 //! - [`ThreadedEncoder`] compresses the blocks of an `XZ` stream with several threads and can limit
 //!   its memory use.
+//! - [`XzOptions::memory_usage`], [`Lzma2Options::memory_usage`] and [`LzmaOptions::memory_usage`] return
+//!   how much memory an encoder needs.
 //! - The vendored SDK itself is built in single-thread mode, so options such as
 //!   [`XzOptions::with_num_total_threads`] have no effect.
 #![deny(unsafe_op_in_unsafe_fn)]
+
+use std::fmt;
 
 pub mod alone;
 pub mod archive;
@@ -102,8 +104,8 @@ pub use checksum::{crc64, sha256, Crc64, Sha256};
 pub use error::{Error, Result};
 pub use filter::{BranchConverter, BranchFilter, BranchMode, DeltaFilter, Filter};
 pub use lzma::{
-    FinishMode, LzmaAction, LzmaOptions, LzmaOptionsBuilder, LzmaProps, Preset, RawDecoder,
-    RawEncoder, LZMA_PROPS_SIZE,
+    LzmaAction, LzmaOptions, LzmaOptionsBuilder, LzmaProps, Preset, RawDecoder, RawEncoder,
+    LZMA_PROPS_SIZE,
 };
 pub use lzma2::{Lzma2Decoder, Lzma2Encoder, Lzma2Options, Lzma2OptionsBuilder, Lzma2Property};
 pub use stream::Stream;
@@ -114,6 +116,11 @@ pub use xz::{
 
 #[cfg(test)]
 pub(crate) use test_alloc::alloc;
+
+/// Compiles and runs the examples in the README.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
 
 /// Drains pending bytes from the input buffer into the output buffer.
 ///
@@ -134,6 +141,21 @@ pub(crate) fn drain_pending(pending: &[u8], offset: &mut usize, output: &mut [u8
         *offset += to_write;
     }
     to_write
+}
+
+/// Writes the state of an encoder or a decoder for `Debug`, without its buffers.
+pub(crate) fn fmt_coder(
+    formatter: &mut fmt::Formatter<'_>,
+    name: &str,
+    (total_in, total_out): (u64, u64),
+    is_finished: bool,
+) -> fmt::Result {
+    formatter
+        .debug_struct(name)
+        .field("total_in", &total_in)
+        .field("total_out", &total_out)
+        .field("is_finished", &is_finished)
+        .finish_non_exhaustive()
 }
 
 /// Returns a pointer to the SDK's default memory allocator.

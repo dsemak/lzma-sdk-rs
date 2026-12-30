@@ -1,14 +1,14 @@
-//! Incremental raw `LZMA` decoder wrapper.
-//
-//! This module provides a low-level, efficient, and incremental decoder for raw LZMA streams.
+//! Incremental raw `LZMA` decoder.
 
+use std::fmt;
 use std::mem::MaybeUninit;
 
 use crate::alloc;
 use crate::chain::FilterDecoder;
 use crate::decode::{Progress, Step, StepState};
 use crate::error::{map_status, Error, Result};
-use crate::{Filter, FinishMode, LzmaAction, LzmaProps};
+use crate::lzma::FinishMode;
+use crate::{fmt_coder, Filter, LzmaAction, LzmaProps};
 
 /// Outcome reported by raw `LZMA` decoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -254,6 +254,13 @@ impl Decoder {
     /// Returns the total number of decoded bytes produced so far.
     pub fn total_out(&self) -> u64 {
         self.progress.total_out()
+    }
+}
+
+impl fmt::Debug for Decoder {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let totals = (self.total_in(), self.total_out());
+        fmt_coder(formatter, "RawDecoder", totals, self.is_finished())
     }
 }
 

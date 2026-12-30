@@ -5,6 +5,7 @@ use std::io::{self, Cursor, ErrorKind, Read, Seek, SeekFrom};
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::thread;
 
 use lzma_sdk::{Archive, ArchiveLimits, Error};
 
@@ -194,6 +195,35 @@ fn stored_file_is_listed_and_extracted() {
     assert_eq!(archive.entries()[0].unpacked_size, DATA.len() as u64);
     assert_eq!(archive.read_file(0).unwrap(), DATA);
     assert_eq!(archive.read_file(0).unwrap(), DATA);
+}
+
+#[test]
+fn debug_output_has_no_names_or_data() {
+    let data = blocks_archive(&[(COPY, DATA, DATA.len() as u64)], &name("secret"));
+    let limits = ArchiveLimits::new().max_entries(5);
+    let mut archive = Archive::open_with_limits(&data, limits).unwrap();
+    assert_eq!(archive.read_file(0).unwrap(), DATA);
+    assert_eq!(
+        format!("{archive:?}"),
+        format!("Archive {{ entry_count: 1, limits: {limits:?}, .. }}")
+    );
+}
+
+#[test]
+fn archive_can_change_threads() {
+    let coder: [&[u8]; 2] = [COPY, COPY];
+    let blocks = coder.map(|coder| (coder, DATA, DATA.len() as u64));
+    let mut archive = Archive::open(&blocks_archive(&blocks, &[])).unwrap();
+    assert_eq!(archive.read_file(0).unwrap(), DATA);
+
+    // The other thread uses the cached block, replaces it and frees everything.
+    thread::spawn(move || {
+        for index in [0, 1] {
+            assert_eq!(archive.read_file(index).unwrap(), DATA);
+        }
+    })
+    .join()
+    .unwrap();
 }
 
 #[test]

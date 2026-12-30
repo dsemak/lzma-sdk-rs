@@ -1057,19 +1057,189 @@ fn the_memory_limit_lowers_the_number_of_threads() {
     }
     for limit in [0, usage(1) - 1] {
         let options = options.clone().with_memory_limit(limit);
-        assert_eq!(ThreadedEncoder::new(options).err(), Some(Error::Mem));
+        let required = usage(1);
+        assert_eq!(
+            ThreadedEncoder::new(options).err(),
+            Some(Error::MemoryLimit { required, limit })
+        );
     }
 
     let options = options.with_memory_limit(usage(2));
     let mut encoder = ThreadedEncoder::new(options).unwrap();
     let larger = lzma2_from(fast_lzma().dict_size(1 << 26).unwrap());
-    assert_eq!(encoder.update(&larger, &[]), Err(Error::Mem));
     let tree = lzma2_from(fast_lzma().match_finder(MatchFinder::BinaryTree4));
-    assert_eq!(encoder.update(&tree, &[]), Err(Error::Mem));
+    for lzma2 in [larger, tree] {
+        let required = threaded(&options_with(100_000).with_lzma2_options(lzma2.clone()), 2)
+            .memory_usage()
+            .unwrap();
+        let limit = usage(2);
+        assert_eq!(
+            encoder.update(&lzma2, &[]),
+            Err(Error::MemoryLimit { required, limit })
+        );
+    }
     encoder.update(&lzma2_from(fast_lzma()), &[]).unwrap();
 
     let huge = threaded(&options_with(1 << 49), u32::MAX);
     assert_eq!(huge.memory_usage(), Ok(u64::MAX));
+}
+
+/// Returns options with large blocks and a small encoder, and options with small blocks and a large
+/// encoder. The LZMA2 blocks of 8 bytes make the blocks larger.
+#[cfg(not(any(feature = "sdk-9-20", feature = "sdk-16-04")))]
+fn large_blocks_and_large_encoder() -> [Lzma2Options; 2] {
+    let large_encoder = fast_lzma()
+        .match_finder(MatchFinder::BinaryTree4)
+        .dict_size(1 << 18)
+        .unwrap();
+    [
+        lzma2_from(fast_lzma().dict_size(1 << 12).unwrap()).with_block_size(8),
+        lzma2_from(large_encoder),
+    ]
+}
+
+/// Returns the memory for one thread with the options that need more.
+#[cfg(not(any(feature = "sdk-9-20", feature = "sdk-16-04")))]
+fn larger_usage(first: &XzOptions, second: &XzOptions) -> u64 {
+    let usage = |options| threaded(options, 1).memory_usage().unwrap();
+    usage(first).max(usage(second))
+}
+
+#[cfg(not(any(feature = "sdk-9-20", feature = "sdk-16-04")))]
+#[test]
+fn an_update_counts_the_memory_of_the_old_options() {
+    const BLOCK_SIZE: usize = 1 << 17;
+    let [large_blocks, large_encoder] = large_blocks_and_large_encoder();
+    let data = noise(BLOCK_SIZE);
+
+    for (old, new) in [
+        (&large_blocks, &large_encoder),
+        (&large_encoder, &large_blocks),
+    ] {
+        let options = |lzma2: &Lzma2Options| {
+            threaded(
+                &options_with(BLOCK_SIZE as u64).with_lzma2_options(lzma2.clone()),
+                1,
+            )
+        };
+        let usage = |lzma2| options(lzma2).memory_usage().unwrap();
+        let limit = usage(old).max(usage(new));
+
+        // Nothing is in memory before the first block.
+        let mut encoder = ThreadedEncoder::new(options(old).with_memory_limit(limit)).unwrap();
+        encoder.update(new, &[]).unwrap();
+        encoder.update(old, &[]).unwrap();
+
+        let mut encoded = Vec::new();
+        write(
+            &mut encoder,
+            &data,
+            LzmaAction::FullBarrier,
+            0,
+            &mut encoded,
+        );
+        let result = encoder.update(new, &[]);
+        let Err(Error::MemoryLimit { required, .. }) = result else {
+            panic!("the old block and the new encoder do not fit: {result:?}");
+        };
+        assert!(required > limit && required < usage(old) + usage(new));
+
+        // The same limit is enough for `required`, and the old options still work.
+        let mut roomy = ThreadedEncoder::new(options(old).with_memory_limit(required)).unwrap();
+        write(
+            &mut roomy,
+            &data,
+            LzmaAction::FullBarrier,
+            0,
+            &mut Vec::new(),
+        );
+        roomy.update(new, &[]).unwrap();
+        encoder.update(old, &[]).unwrap();
+    }
+}
+
+#[cfg(not(any(feature = "sdk-9-20", feature = "sdk-16-04")))]
+#[test]
+fn an_update_can_use_the_memory_of_written_blocks() {
+    const BLOCK_SIZE: usize = 1 << 17;
+    let [large_blocks, large_encoder] = large_blocks_and_large_encoder();
+    let data = noise(BLOCK_SIZE);
+    let old = options_with(BLOCK_SIZE as u64).with_lzma2_options(large_blocks);
+    let new = old.clone().with_lzma2_options(large_encoder.clone());
+    let limit = larger_usage(&old, &new);
+    let mut encoder = ThreadedEncoder::new(threaded(&old, 1).with_memory_limit(limit)).unwrap();
+
+    let mut encoded = Vec::new();
+    write(
+        &mut encoder,
+        &data,
+        LzmaAction::FullBarrier,
+        0,
+        &mut encoded,
+    );
+    encoder.shared.wait_until_finished();
+    // The block has left the queue, but not all of it is written.
+    let (_, written) = encoder
+        .process(&[], &mut [0; 100], LzmaAction::Run)
+        .unwrap();
+    assert_eq!(written, 100);
+    assert!(!encoder.shared.has_blocks().unwrap());
+    let result = encoder.update(&large_encoder, &[]);
+    assert!(matches!(result, Err(Error::MemoryLimit { .. })));
+
+    write(
+        &mut encoder,
+        &[],
+        LzmaAction::FullFlush,
+        1 << 16,
+        &mut encoded,
+    );
+    encoder.update(&large_encoder, &[]).unwrap();
+}
+
+#[cfg(not(any(feature = "sdk-9-20", feature = "sdk-16-04")))]
+#[test]
+fn an_update_counts_the_old_encoder_after_a_full_flush() {
+    const BLOCK_SIZE: usize = 1 << 17;
+    let [large_blocks, large_encoder] = large_blocks_and_large_encoder();
+    let old = options_with(BLOCK_SIZE as u64).with_lzma2_options(large_encoder);
+    let new = old.clone().with_lzma2_options(large_blocks.clone());
+    let limit = larger_usage(&old, &new);
+    let mut encoder = ThreadedEncoder::new(threaded(&old, 1).with_memory_limit(limit)).unwrap();
+
+    write(
+        &mut encoder,
+        &noise(BLOCK_SIZE),
+        LzmaAction::FullFlush,
+        1 << 16,
+        &mut Vec::new(),
+    );
+    let result = encoder.update(&large_blocks, &[]);
+    assert!(matches!(result, Err(Error::MemoryLimit { .. })));
+}
+
+#[cfg(not(any(feature = "sdk-9-20", feature = "sdk-16-04")))]
+#[test]
+fn a_second_update_counts_the_blocks_of_the_first() {
+    const BLOCK_SIZE: usize = 1 << 17;
+    let [large_blocks, large_encoder] = large_blocks_and_large_encoder();
+    let small = lzma2_from(fast_lzma().dict_size(1 << 12).unwrap());
+    let first = options_with(BLOCK_SIZE as u64).with_lzma2_options(large_blocks.clone());
+    let second = first.clone().with_lzma2_options(large_encoder.clone());
+    let limit = larger_usage(&first, &second);
+    let options = threaded(&first.with_lzma2_options(small), 1).with_memory_limit(limit);
+    let mut encoder = ThreadedEncoder::new(options).unwrap();
+
+    encoder.update(&large_blocks, &[]).unwrap();
+    write(
+        &mut encoder,
+        &noise(BLOCK_SIZE),
+        LzmaAction::FullBarrier,
+        0,
+        &mut Vec::new(),
+    );
+    let result = encoder.update(&large_encoder, &[]);
+    assert!(matches!(result, Err(Error::MemoryLimit { .. })));
 }
 
 #[test]
@@ -1119,7 +1289,16 @@ fn the_memory_estimate_covers_large_dictionaries() {
         MatchFinder::BinaryTree3,
         MatchFinder::BinaryTree4,
     ] {
-        for dict_size in [1 << 24, (1 << 25) + 1, 1 << 26, 1 << 28, 1 << 30] {
+        for dict_size in [
+            1 << 24,
+            (1 << 25) + 1,
+            1 << 26,
+            1 << 28,
+            // The SDK reserves less for the window from about here on.
+            (1 << 30) - 5120,
+            (1 << 30) - 3000,
+            1 << 30,
+        ] {
             let options = LzmaOptions::builder()
                 .match_finder(finder)
                 .dict_size(dict_size)

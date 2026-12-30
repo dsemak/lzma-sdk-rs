@@ -1,13 +1,18 @@
 //! Legacy `.lzma` (`LZMA_Alone`) container helpers.
 
+use std::fmt;
+
 use crate::error::{invalid_option, Error, Result};
 use crate::lzma::StreamEnd;
-use crate::{LzmaAction, LzmaOptions, LzmaProps, RawDecoder, RawEncoder};
+use crate::{fmt_coder, LzmaAction, LzmaOptions, LzmaProps, RawDecoder, RawEncoder};
 
 /// Size of the legacy `.lzma` header in bytes.
 pub const LZMA_ALONE_HEADER_SIZE: usize = 1 + 4 + 8;
 
 const UNKNOWN_UNCOMPRESSED_SIZE: u64 = u64::MAX;
+
+/// Largest sum of `lc` and `lp` that `xz` accepts.
+const MAX_LC_LP: u32 = 4;
 
 /// Streaming `.lzma` encoder built on top of the raw-LZMA encoder.
 ///
@@ -26,10 +31,17 @@ impl Encoder {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::UnsupportedFeature`] if the selected SDK version does not have an option,
+    /// Returns [`Error::InvalidOption`] if `lc` and `lp` together are more than 4, because `xz` refuses
+    /// such files, [`Error::UnsupportedFeature`] if the selected SDK version does not have an option,
     /// [`Error::Param`] if the SDK does not accept the options, or [`Error::Mem`] if there is not
     /// enough memory.
     pub fn new(options: LzmaOptions) -> Result<Self> {
+        if options.lc().get() + options.lp().get() > MAX_LC_LP {
+            return Err(invalid_option(
+                "lc".into(),
+                format!("expected a sum of lc and lp of at most {MAX_LC_LP} for .lzma"),
+            ));
+        }
         let options = options.with_end_marker(crate::lzma::EndMarkerMode::Enabled);
         Ok(Self {
             inner: RawEncoder::with_header(options, encode_header)?,
@@ -64,6 +76,13 @@ impl Encoder {
     }
 }
 
+impl fmt::Debug for Encoder {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let totals = (self.total_in(), self.total_out());
+        fmt_coder(formatter, "AloneEncoder", totals, self.is_finished())
+    }
+}
+
 /// Incremental `.lzma` decoder.
 pub struct Decoder {
     header: Vec<u8>,
@@ -86,12 +105,12 @@ impl Decoder {
     ///
     /// [`LzmaAction::Finish`] only says that no input follows after `input`. The output may be of
     /// any size: repeat the call with the input that is left until [`Self::is_finished`] returns
-    /// `true`.
+    /// `true`. After that every call returns `Ok((0, 0))` and uses no input.
     ///
     /// # Errors
     ///
-    /// Returns an error if the header or the data is corrupted, or [`Error::Param`] if the stream
-    /// is already finished or `action` is a flushing action.
+    /// Returns an error if the header or the data is corrupted, or [`Error::Param`] if `action` is a
+    /// flushing action.
     ///
     /// With [`LzmaAction::Finish`] a call that can neither consume input nor write output before
     /// the end of the stream fails with [`Error::InputEof`] if the stream is truncated, or with
@@ -111,7 +130,7 @@ impl Decoder {
         output: &mut [u8],
         action: LzmaAction,
     ) -> Result<(usize, usize)> {
-        if self.is_finished() || action.is_flush() {
+        if action.is_flush() {
             return Err(Error::Param);
         }
 
@@ -163,6 +182,13 @@ impl Decoder {
     /// Returns the total number of decoded bytes produced so far.
     pub fn total_out(&self) -> u64 {
         self.inner.as_ref().map_or(0, RawDecoder::total_out)
+    }
+}
+
+impl fmt::Debug for Decoder {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let totals = (self.total_in(), self.total_out());
+        fmt_coder(formatter, "AloneDecoder", totals, self.is_finished())
     }
 }
 
@@ -256,7 +282,7 @@ mod tests {
     use crate::chain::FilterChain;
     use crate::encode::testing::{mixed, run_stream};
     use crate::encode::LzmaEnc;
-    use crate::lzma::EndMarkerMode;
+    use crate::lzma::{EndMarkerMode, LiteralContextBits, LiteralPosBits};
     use crate::test_alloc::without_memory;
     use crate::{LzmaAction, LzmaOptions, Preset, RawEncoder};
 
@@ -443,6 +469,89 @@ mod tests {
             .process(&encoded[..written], &mut output, LzmaAction::Finish)
             .unwrap();
         assert_eq!(&output[..restored], b"abc");
+    }
+
+    #[test]
+    fn the_encoder_refuses_literal_bits_that_xz_refuses() {
+        for (lc, lp, is_valid) in [
+            (4, 0, true),
+            (0, 4, true),
+            (4, 1, false),
+            (3, 2, false),
+            (8, 4, false),
+        ] {
+            let options = LzmaOptions::builder()
+                .dict_size(1 << 16)
+                .unwrap()
+                .literal_context_bits(LiteralContextBits::new(lc).unwrap())
+                .literal_pos_bits(LiteralPosBits::new(lp).unwrap())
+                .build();
+            let error = Encoder::new(options).err();
+            let is_expected = match error {
+                None => is_valid,
+                Some(crate::Error::InvalidOption { .. }) => !is_valid,
+                Some(_) => false,
+            };
+            assert!(is_expected, "lc {lc}, lp {lp}");
+        }
+    }
+
+    #[test]
+    fn the_decoder_reads_literal_bits_that_the_encoder_refuses() {
+        let options = LzmaOptions::builder()
+            .dict_size(1 << 16)
+            .unwrap()
+            .literal_context_bits(LiteralContextBits::new(4).unwrap())
+            .literal_pos_bits(LiteralPosBits::new(1).unwrap())
+            .end_marker(EndMarkerMode::Enabled)
+            .build();
+        let mut encoder = RawEncoder::with_header(options, encode_header).unwrap();
+        let mut encoded = [0_u8; 64];
+        let (_, written) = encoder
+            .process(b"abc", &mut encoded, LzmaAction::Finish)
+            .unwrap();
+
+        let mut output = [0_u8; 8];
+        let (_, restored) = Decoder::new()
+            .unwrap()
+            .process(&encoded[..written], &mut output, LzmaAction::Finish)
+            .unwrap();
+        assert_eq!(&output[..restored], b"abc");
+    }
+
+    #[test]
+    fn calls_after_the_end_of_a_stream_do_nothing() {
+        let with_size = [
+            93, 0, 16, 0, 0, 13, 0, 0, 0, 0, 0, 0, 0, 0, 36, 25, 73, 152, 111, 5, 21, 39, 39, 13,
+            118, 120, 208, 41, 29, 32, 0,
+        ];
+        let mut with_marker = [0_u8; 64];
+        let (_, len) = Encoder::new(LzmaOptions::default())
+            .unwrap()
+            .process(b"abc", &mut with_marker, LzmaAction::Finish)
+            .unwrap();
+
+        for encoded in [&with_size[..], &with_marker[..len]] {
+            let mut decoder = Decoder::new().unwrap();
+            let mut output = [0_u8; 64];
+            decoder
+                .process(encoded, &mut output, LzmaAction::Finish)
+                .unwrap();
+            assert!(decoder.is_finished());
+            let totals = (decoder.total_in(), decoder.total_out());
+
+            for input in [&[][..], &[0], b"more", encoded] {
+                for action in [LzmaAction::Run, LzmaAction::Finish] {
+                    for output in [&mut output[..], &mut []] {
+                        assert_eq!(decoder.process(input, output, action), Ok((0, 0)));
+                        assert!(decoder.is_finished());
+                    }
+                }
+            }
+            let result = decoder.process(&[], &mut output, LzmaAction::SyncFlush);
+            assert_eq!(result, Err(crate::Error::Param));
+            assert_eq!((decoder.total_in(), decoder.total_out()), totals);
+        }
     }
 
     #[test]

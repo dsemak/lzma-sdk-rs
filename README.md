@@ -81,10 +81,12 @@ values.
 use std::num::NonZeroU32;
 
 use lzma_sdk::lzma::{FastBytes, MatchFinder};
+use lzma_sdk::xz::Check;
 use lzma_sdk::{Decoder, Lzma2Options, LzmaAction, LzmaOptions, Preset, XzOptions};
 
 // Like `xz -1e`.
-let options = XzOptions::from_preset(Preset::new(1)?.with_extreme(true));
+let options =
+    XzOptions::from_preset(Preset::new(1)?.with_extreme(true)).with_check(Check::Crc64);
 let compressed = lzma_sdk::xz::compress(b"payload", &options)?.compressed;
 
 let mut decoder = Decoder::new()?;
@@ -109,14 +111,22 @@ let options = XzOptions::default()
 The options differ from those of liblzma in these points:
 
 - The SDK has no `hc3` match finder. Level 0 uses `MatchFinder::HashChain4` instead.
+- The default check of `XzOptions`, also with a preset, is CRC32. `xz` uses CRC64.
 - The nice length, here `FastBytes`, is at least 5. liblzma also accepts 2 to 4.
 - The largest dictionary is 1 GiB with `sdk-9-20`, 1.5 GiB with `sdk-16-04` and `sdk-19-00`, and
   3.75 GiB with newer versions.
+- `RawEncoder` accepts `lc` and `lp` with a sum of more than 4. liblzma cannot decode such data, so
+  `AloneEncoder` refuses these options.
 
 An option that the selected SDK version does not have is an error when the encoder is created. This is
 `Error::UnsupportedFeature`. `LzmaOptions::with_reduce_size` needs `sdk-16-04`, `with_hash_out_bits` and
 `with_affinity` need `sdk-23-01`, and the other affinity options need `sdk-26-00`.
-`XzOptions::with_reduce_size` needs `sdk-19-00`.
+`XzOptions::with_reduce_size` needs `sdk-19-00`. `Lzma2Options` has two exceptions with `sdk-9-20` and
+`sdk-16-04`: the block size has no effect, and the two options for block threads set the same field of
+the SDK.
+
+`memory_usage` of `XzOptions`, `Lzma2Options` and `LzmaOptions` returns the most memory that an encoder
+with one thread requests. The index of an `XZ` stream, a few bytes for every block, is not included.
 
 ## Format-Specific Examples
 
@@ -265,7 +275,8 @@ assert_eq!(restored, payload);
 
 `ThreadedEncoder` cuts the input into blocks and compresses them in several threads. The output is the
 same for any number of threads. With a memory limit it uses fewer threads if the limit is too low for all
-of them, and `threads()` returns how many are left.
+of them, and `threads()` returns how many are left. If the limit is too low for one thread, the error is
+`Error::MemoryLimit` with the memory that is needed.
 
 ```rust
 use std::num::NonZeroU32;

@@ -1,3 +1,4 @@
+use std::fmt;
 use std::io::{Cursor, Read, Seek};
 use std::mem::MaybeUninit;
 use std::panic;
@@ -293,6 +294,21 @@ impl Archive {
         self.cached_block_buffer_size = 0;
     }
 }
+
+impl fmt::Debug for Archive {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Archive")
+            .field("entry_count", &self.entries.len())
+            .field("limits", &self.limits)
+            .finish_non_exhaustive()
+    }
+}
+
+// SAFETY: The archive owns everything that its pointers refer to. `db` and the cached block come from
+// `malloc`, which lets any thread free them. The state of `stream` is on the heap and has pointers only
+// to itself, the reader in it is `Send`, and so is a caught panic. The SDK has no thread-local data.
+unsafe impl Send for Archive {}
 
 impl Drop for Archive {
     fn drop(&mut self) {

@@ -1,15 +1,16 @@
 //! Streaming `LZMA2` encoder and one-shot compression.
 
+use std::fmt;
 use std::ptr;
 use std::slice;
 
 use crate::chain::FilterChain;
-use crate::encode::{Chunk, ChunkCoder, ChunkEncoder, LzmaEnc, LOOKAHEAD};
+use crate::encode::{self, max_queued_input, Chunk, ChunkCoder, ChunkEncoder, LzmaEnc, LOOKAHEAD};
 use crate::error::{invalid_option, map_status, Error, Result};
 #[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04"))]
 use crate::stream::SliceInStream;
 use crate::stream::VecOutStream;
-use crate::{alloc, Filter, Lzma2Options, Lzma2Property, LzmaAction, LzmaOptions};
+use crate::{alloc, fmt_coder, Filter, Lzma2Options, Lzma2Property, LzmaAction, LzmaOptions};
 
 /// Slack added to the input length to allocate the output buffer.
 const ENCODE_OUTPUT_CAPACITY_SLACK: usize = 1024;
@@ -108,52 +109,14 @@ pub(crate) fn check_props(mut props: lzma_sdk_c_sys::CLzma2EncProps) -> Result<(
 }
 
 /// Returns the most memory that an encoder uses with `props`, without the input queue.
-///
-/// This follows `LzmaEnc_Alloc` and `MatchFinder_Create`.
 pub(crate) fn encoder_memory(mut props: lzma_sdk_c_sys::CLzma2EncProps) -> u64 {
-    /// The encoder structure, the literal probabilities, the output queue, the buffers for one chunk
-    /// and for the filters.
-    const FIXED_SIZE: u64 = 1 << 20;
-    /// Spare room of the window that does not depend on its size.
-    const WINDOW_RESERVE: u64 = 1 << 19;
-    /// Size of the smallest table for the main hash, and of the tables for 2 and 3 bytes together.
-    const MIN_HASH_SIZE: u64 = 1 << 16;
-    const SMALL_HASHES_SIZE: u64 = (1 << 10) + (1 << 16);
-    const REF_SIZE: u64 = 4;
-
     normalize(&mut props);
-    let lzma = &props.lzmaProps;
-    let dict_size = u64::from(lzma.dictSize);
+    encode::encoder_memory(&props.lzmaProps, MAX_CHUNK_SIZE as u64)
+}
 
-    // The window keeps `kNumOpts` bytes, or the bytes of a chunk, before the dictionary.
-    let kept = (dict_size + 4096).max(MAX_CHUNK_SIZE as u64) + 1024;
-    let is_large = cfg!(not(any(
-        feature = "sdk-9-20",
-        feature = "sdk-16-04",
-        feature = "sdk-19-00"
-    ))) && kept >= 1 << 30;
-    let window_size = kept + (kept >> if is_large { 2 } else { 1 }) + WINDOW_RESERVE;
-
-    let max_hash_size = dict_size.next_power_of_two().max(MIN_HASH_SIZE);
-    let mut hash_size = max_hash_size / 2;
-    if hash_size > 1 << 24 {
-        hash_size /= 2;
-    }
-    #[cfg(any(feature = "sdk-23-01", feature = "sdk-26-00"))]
-    if lzma.numHashOutBits != 0 {
-        let max_bits = if lzma.numHashBytes == 3 { 24 } else { 32 };
-        hash_size = max_hash_size.min(1 << lzma.numHashOutBits.min(max_bits));
-    }
-    // The table for 2 bytes has a fixed size.
-    let hash_size = if lzma.btMode != 0 && lzma.numHashBytes <= 2 {
-        MIN_HASH_SIZE
-    } else {
-        hash_size.max(MIN_HASH_SIZE) + SMALL_HASHES_SIZE
-    };
-    let links_per_byte = if lzma.btMode != 0 { 2 } else { 1 };
-    let ref_count = hash_size + (dict_size + 1) * links_per_byte;
-
-    window_size + ref_count * REF_SIZE + FIXED_SIZE
+/// Returns the most memory that [`Encoder`] uses with `props`.
+pub(super) fn memory_usage(props: lzma_sdk_c_sys::CLzma2EncProps) -> u64 {
+    encoder_memory(props) + max_queued_input(MAX_CHUNK_INPUT as u64)
 }
 
 /// How the SDK encoder has got ready for a flush.
@@ -503,7 +466,8 @@ impl Encoder {
     /// selected SDK version does not have a filter.
     pub fn with_filters(options: Lzma2Options, filters: &[Filter]) -> Result<Self> {
         let filters = FilterChain::encoder(filters)?;
-        let (enc, coder, property) = Lzma2ChunkCoder::create(options.to_raw_props()?, filters)?;
+        let (mut enc, coder, property) = Lzma2ChunkCoder::create(options.to_raw_props()?, filters)?;
+        enc.reserve_input(MAX_CHUNK_INPUT as u64)?;
         Ok(Self {
             inner: ChunkEncoder::new(enc, coder),
             options,
@@ -607,6 +571,13 @@ impl Encoder {
     }
 }
 
+impl fmt::Debug for Encoder {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let totals = (self.total_in(), self.total_out());
+        fmt_coder(formatter, "Lzma2Encoder", totals, self.is_finished())
+    }
+}
+
 /// Checks that `new` can replace `old` in the middle of an `LZMA2` stream.
 pub(crate) fn check_only_lc_lp_pb_differ(old: &Lzma2Options, new: &Lzma2Options) -> Result<()> {
     if new.differs_only_in_lc_lp_pb(old) {
@@ -620,8 +591,8 @@ pub(crate) fn check_only_lc_lp_pb_differ(old: &Lzma2Options, new: &Lzma2Options)
 
 /// Compresses a slice of raw input data with the specified `LZMA2` compression options.
 ///
-/// Returns the complete compressed data, including the LZMA2 properties header and final output
-/// buffer, or an error if compression fails.
+/// The property byte, which a decoder needs, is in [`CompressedData::property`]. It is not a part of
+/// [`CompressedData::compressed`].
 ///
 /// # Arguments
 ///
@@ -630,11 +601,12 @@ pub(crate) fn check_only_lc_lp_pb_differ(old: &Lzma2Options, new: &Lzma2Options)
 ///
 /// # Errors
 ///
-/// Returns an [`Error`](crate::error::Error) if the underlying encoder fails or memory allocation fails.
+/// Returns the errors of [`Encoder::new`], or [`Error::Mem`] if there is not enough memory for the
+/// output.
 ///
 /// # Returns
 ///
-/// [`CompressedData`] containing the properties, the encoded output, and uncompressed input length.
+/// [`CompressedData`] with the property byte, the encoded output and the length of the input.
 pub fn compress(input: &[u8], options: &Lzma2Options) -> Result<CompressedData> {
     let encoder = EncoderHandle::new(&options.to_raw_props()?)?;
 
@@ -646,8 +618,10 @@ pub fn compress(input: &[u8], options: &Lzma2Options) -> Result<CompressedData> 
 
     let property = encoder.property();
 
-    let mut compressed =
-        Vec::with_capacity(input.len().saturating_add(ENCODE_OUTPUT_CAPACITY_SLACK));
+    let mut compressed = Vec::new();
+    compressed
+        .try_reserve_exact(input.len().saturating_add(ENCODE_OUTPUT_CAPACITY_SLACK))
+        .map_err(|_| Error::Mem)?;
 
     let mut out_stream = VecOutStream::new(&mut compressed);
 
@@ -682,6 +656,9 @@ pub fn compress(input: &[u8], options: &Lzma2Options) -> Result<CompressedData> 
         )
     };
 
+    if out_stream.is_out_of_memory() {
+        return Err(Error::Mem);
+    }
     if code != lzma_sdk_c_sys::SZ_OK as i32 {
         return Err(map_status(code));
     }
@@ -697,6 +674,7 @@ pub fn compress(input: &[u8], options: &Lzma2Options) -> Result<CompressedData> 
 mod tests {
     use std::cell::Cell;
     use std::ffi::{c_int, c_void};
+    use std::num::NonZeroU32;
     use std::ptr;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
@@ -709,7 +687,7 @@ mod tests {
     use crate::encode::{ChunkCoder, LzmaEnc};
     use crate::lzma::{Algorithm, LiteralContextBits, LiteralPosBits, MatchFinder};
     use crate::stream::{SliceInStream, VecOutStream};
-    use crate::test_alloc::{with_allocations, without_memory};
+    use crate::test_alloc::{allocated_size, with_allocations, without_memory};
     use crate::{Error, Lzma2Decoder, Lzma2Options, LzmaAction, LzmaOptions, Preset};
 
     /// Encodes `input` from a stream of unknown size with one call of the SDK.
@@ -872,8 +850,7 @@ mod tests {
         let threads = options
             .clone()
             .with_num_block_threads_max(4)
-            .with_num_total_threads(8)
-            .unwrap();
+            .with_num_total_threads(NonZeroU32::new(8).unwrap());
         let data = text(100_000);
         assert!(
             encode_in_pieces(&data, &options, 5000, 5000)
@@ -1108,6 +1085,37 @@ mod tests {
             count += 1;
         }
         assert!(count > 3);
+    }
+
+    #[test]
+    fn failed_allocations_are_reported_by_compress() {
+        let options = normal_options(1 << 16);
+        let mut count = 0;
+        while let Err(error) = with_allocations(count, || compress(b"abc", &options)) {
+            assert_eq!(error, Error::Mem);
+            count += 1;
+        }
+        assert!(count > 3);
+    }
+
+    #[test]
+    fn the_memory_estimate_covers_an_encoder() {
+        let data = noise(MAX_CHUNK_INPUT + 100_000);
+        for options in [fast_options(), normal_options(1 << 12)] {
+            let estimate = options.memory_usage().unwrap();
+            let old_size = allocated_size();
+            let mut encoder = Encoder::new(options.clone()).unwrap();
+            let mut queued = 0;
+            run_stream(&data, usize::MAX, 1 << 16, |input, output, action| {
+                let result = encoder.process(input, output, action);
+                queued = queued.max(encoder.inner.queued_memory());
+                (result, encoder.is_finished())
+            });
+            let size = (allocated_size() - old_size + queued) as u64;
+            let context = format!("{options:?}: {size} of {estimate}");
+            assert!(size <= estimate, "{context}");
+            assert!(estimate <= size + size / 4 + (1 << 20), "{context}");
+        }
     }
 
     #[test]

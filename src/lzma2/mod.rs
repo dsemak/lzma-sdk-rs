@@ -1,7 +1,6 @@
 //! Safe, idiomatic wrappers for raw `LZMA2` streams.
 //!
-//! This module provides a typed, high-level interface to the low-level LZMA2 encoder/decoder core,
-//! suitable for use in streaming, one-shot, and fine-tuned compression scenarios.
+//! It has the options, the streaming encoder and decoder, and [`compress`] for data in memory.
 
 mod decoder;
 mod encoder;

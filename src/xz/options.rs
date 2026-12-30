@@ -5,8 +5,12 @@
 
 use std::num::NonZeroU32;
 
+#[cfg(any(test, not(feature = "sdk-26-00")))]
+use crate::error::Error;
 use crate::error::Result;
-use crate::{Error, Filter, Lzma2Options, Preset};
+use crate::{Filter, Lzma2Options, Preset};
+
+use super::encoder;
 
 /// Integrity check used by the `XZ` container.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,10 +47,10 @@ pub(crate) struct EncoderProps {
     pub(crate) has_sizes_in_header: bool,
 }
 
-#[cfg(feature = "sdk-16-04")]
+/// Options for `Xz_Encode`.
+#[cfg(all(test, feature = "sdk-16-04"))]
 #[derive(Debug)]
-#[cfg_attr(not(test), allow(dead_code))]
-pub struct RawProps {
+pub(crate) struct RawProps {
     lzma2_props: lzma_sdk_c_sys::CLzma2EncProps,
     filter_props: Option<lzma_sdk_c_sys::CXzFilterProps>,
     check_id: u32,
@@ -220,6 +224,23 @@ impl Options {
         self
     }
 
+    /// Returns the most memory in bytes that [`Encoder`](crate::Encoder) requests with these options.
+    ///
+    /// With sizes in the block headers this counts a whole compressed block, so with large blocks it is
+    /// much more than small input needs. The index, which has a few bytes for every block, and the
+    /// overhead of the system allocator are not included. While
+    /// [`Encoder::update_filters`](crate::Encoder::update_filters) replaces the encoder, the old and the
+    /// new one are both in memory. For several threads see
+    /// [`ThreadedOptions::memory_usage`](crate::ThreadedOptions::memory_usage).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::UnsupportedFeature`](crate::Error::UnsupportedFeature) if the selected SDK version
+    /// does not have an option.
+    pub fn memory_usage(&self) -> Result<u64> {
+        encoder::memory_usage(self)
+    }
+
     /// Returns the nested `LZMA2` options.
     pub(crate) fn lzma2(&self) -> &Lzma2Options {
         &self.lzma2
@@ -305,8 +326,8 @@ impl Options {
     ///
     /// Fails if `Xz_Encode` of this SDK version does not have an option, even if
     /// [`Encoder`](crate::Encoder) supports it.
-    #[cfg(feature = "sdk-9-20")]
-    pub fn to_raw_props(&self) -> Result<lzma_sdk_c_sys::CLzma2EncProps> {
+    #[cfg(all(test, feature = "sdk-9-20"))]
+    pub(crate) fn to_raw_props(&self) -> Result<lzma_sdk_c_sys::CLzma2EncProps> {
         if self.check != Check::Crc32 {
             return Err(Error::UnsupportedFeature(
                 "custom XZ checks require sdk-16-04 or newer".into(),
@@ -339,8 +360,8 @@ impl Options {
     ///
     /// Fails if `Xz_Encode` of this SDK version does not have an option, even if
     /// [`Encoder`](crate::Encoder) supports it.
-    #[cfg(feature = "sdk-16-04")]
-    pub fn to_raw_props(&self) -> Result<RawProps> {
+    #[cfg(all(test, feature = "sdk-16-04"))]
+    pub(crate) fn to_raw_props(&self) -> Result<RawProps> {
         if self.block_size.is_some()
             || self.num_thread_groups.is_some()
             || self.num_total_threads.is_some()
@@ -364,8 +385,11 @@ impl Options {
     /// Converts these options into the raw SDK encoder properties structure.
     ///
     /// Fails if there is more than one filter, even though [`Encoder`](crate::Encoder) supports it.
-    #[cfg(any(feature = "sdk-19-00", feature = "sdk-23-01", feature = "sdk-26-00"))]
-    pub fn to_raw_props(&self) -> Result<lzma_sdk_c_sys::CXzProps> {
+    #[cfg(all(
+        test,
+        any(feature = "sdk-19-00", feature = "sdk-23-01", feature = "sdk-26-00")
+    ))]
+    pub(crate) fn to_raw_props(&self) -> Result<lzma_sdk_c_sys::CXzProps> {
         let mut props = self.to_raw_props_without_filters()?;
         if let Some(filter_props) = self.to_filter_props()? {
             props.filterProps = filter_props;
@@ -430,7 +454,7 @@ impl Options {
     }
 
     /// Returns the filter for `Xz_Encode`, which takes only one.
-    #[cfg(not(feature = "sdk-9-20"))]
+    #[cfg(all(test, not(feature = "sdk-9-20")))]
     fn to_filter_props(&self) -> Result<Option<lzma_sdk_c_sys::CXzFilterProps>> {
         let filter = match self.filters.as_slice() {
             [] => return Ok(None),
@@ -457,6 +481,7 @@ impl Options {
 }
 
 /// Builder for [`Options`].
+#[derive(Debug, Clone)]
 pub struct OptionsBuilder {
     options: Options,
 }

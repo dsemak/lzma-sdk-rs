@@ -1,5 +1,6 @@
 //! Checksum and digest utilities backed by the upstream LZMA SDK implementations.
 
+use std::fmt;
 use std::mem::MaybeUninit;
 
 /// Helper function to initialize SHA-256.
@@ -127,6 +128,12 @@ pub struct Sha256 {
 // alignment has a pointer type, and the function pointer refers to a static function.
 #[cfg(feature = "sdk-26-00")]
 unsafe impl Send for Sha256 {}
+
+impl fmt::Debug for Sha256 {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("Sha256").finish_non_exhaustive()
+    }
+}
 
 impl Sha256 {
     /// Creates a new SHA-256 hasher and initializes its internal state.

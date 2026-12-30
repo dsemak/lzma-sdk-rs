@@ -144,6 +144,7 @@ pub(crate) struct VecOutStream {
     vtable: ISeqOutStream,
     /// Pointer to a Vec<u8> that receives the written bytes
     output: *mut Vec<u8>,
+    is_out_of_memory: bool,
 }
 
 impl VecOutStream {
@@ -162,12 +163,19 @@ impl VecOutStream {
                 Write: Some(vec_out_stream_write),
             },
             output,
+            is_out_of_memory: false,
         }
+    }
+
+    /// Whether a write has failed because there was no memory for it. The SDK only reports that the
+    /// write has failed.
+    pub(crate) fn is_out_of_memory(&self) -> bool {
+        self.is_out_of_memory
     }
 
     /// Return the vtable pointer as needed for FFI, applying type alias for SDK version.
     ///
-    /// The callback reads the whole struct through this pointer, not only the vtable.
+    /// The callback uses the whole struct through this pointer, not only the vtable.
     pub(crate) fn as_ptr(&mut self) -> OutStreamApiPtr {
         (&raw mut *self).cast()
     }
@@ -183,7 +191,7 @@ impl VecOutStream {
 ///
 /// # Returns
 ///
-/// Returns the number of bytes written.
+/// Returns the number of bytes written, which is 0 if there is not enough memory.
 ///
 /// # Safety
 ///
@@ -207,9 +215,39 @@ unsafe extern "C" fn vec_out_stream_write(
     // Turn the (void*, size) buffer into a Rust slice view.
     let bytes = unsafe { slice::from_raw_parts(buf.cast::<u8>(), size) };
 
-    // Extend the output Vec<u8> with the received bytes.
-    unsafe {
-        (*(*stream).output).extend_from_slice(bytes);
+    // SAFETY: `stream` points to a whole `VecOutStream`, and its vector outlives it. Rust code uses
+    // neither of them while the SDK runs.
+    let (output, is_out_of_memory) =
+        unsafe { (&mut *(*stream).output, &mut (*stream).is_out_of_memory) };
+    let is_reserved = output.try_reserve(size).is_ok();
+    #[cfg(test)]
+    let is_reserved = is_reserved && crate::test_alloc::take_allocation();
+    if !is_reserved {
+        *is_out_of_memory = true;
+        return 0;
     }
+    output.extend_from_slice(bytes);
     size
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{vec_out_stream_write, VecOutStream};
+    use crate::test_alloc::without_memory;
+
+    #[test]
+    fn a_write_without_memory_is_remembered() {
+        let mut output = Vec::new();
+        let mut stream = VecOutStream::new(&mut output);
+        let raw = stream.as_ptr();
+        // SAFETY: `raw` points to a live `VecOutStream`, and the bytes are live too.
+        let write = |bytes: &[u8]| unsafe {
+            vec_out_stream_write(raw as _, bytes.as_ptr().cast(), bytes.len())
+        };
+
+        assert_eq!(write(b"abc"), 3);
+        assert_eq!(without_memory(|| write(b"def")), 0);
+        assert!(stream.is_out_of_memory());
+        assert_eq!(output, b"abc");
+    }
 }

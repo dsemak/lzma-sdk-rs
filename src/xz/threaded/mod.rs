@@ -10,6 +10,7 @@ mod queue;
 mod tests;
 mod worker;
 
+use std::fmt;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Instant;
@@ -17,13 +18,13 @@ use std::time::Instant;
 use crate::encode::{Call, CallState};
 use crate::error::{Error, Result};
 use crate::stream::OutputQueue;
-use crate::{Filter, Lzma2Options, LzmaAction, XzOptions};
+use crate::{fmt_coder, Filter, Lzma2Options, LzmaAction, XzOptions};
 
 use super::container::{stream_header, Index};
 
 pub use options::ThreadedOptions;
 
-use options::check_options;
+use options::{check_options, ThreadMemory};
 use queue::{new_segment, Input, Segments, Shared, Waited, Wanted, SEGMENT_SIZE};
 
 /// The block that takes input. It is the last one in the queue.
@@ -79,6 +80,10 @@ pub struct ThreadedEncoder {
     /// Options for the next block, with the block size filled in.
     block_options: Arc<XzOptions>,
     block_size: u64,
+    /// Memory for the options of the next block.
+    block_memory: ThreadMemory,
+    /// Memory for the options of the blocks started so far. A worker keeps its encoder between blocks.
+    used_memory: ThreadMemory,
     open_block: Option<OpenBlock>,
     /// The finished block that the caller is getting.
     draining: Segments,
@@ -104,13 +109,14 @@ impl ThreadedEncoder {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Mem`] if not even one thread fits in the memory limit,
+    /// Returns [`Error::MemoryLimit`] if not even one thread fits in the memory limit,
     /// [`Error::InvalidOption`] if the block size is too large, or the errors of
     /// [`Encoder::new`](crate::Encoder::new).
     pub fn new(options: ThreadedOptions) -> Result<Self> {
         let block_options = options.resolved_xz()?;
         check_options(&block_options)?;
-        let threads = options.allowed_threads()?;
+        let block_memory = ThreadMemory::new(&block_options)?;
+        let threads = options.allowed_threads(block_memory)?;
 
         let mut container = OutputQueue::new();
         container.push(&stream_header(block_options.check()))?;
@@ -121,6 +127,8 @@ impl ThreadedEncoder {
             block_size: options.block_size()?,
             options,
             block_options: Arc::new(block_options),
+            block_memory,
+            used_memory: ThreadMemory::default(),
             open_block: None,
             draining: Segments::new(),
             container_size: container.len() as u64,
@@ -337,6 +345,7 @@ impl ThreadedEncoder {
         let Some(needed_workers) = self.shared.add_block(&self.block_options, draining)? else {
             return Ok(false);
         };
+        self.used_memory = self.used_memory.max(self.block_memory);
         self.open_block = Some(OpenBlock {
             left: self.block_size,
             segment: Vec::new(),
@@ -389,9 +398,13 @@ impl ThreadedEncoder {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Param`] at any other time, [`Error::Mem`] if the options need more memory than
-    /// the limit allows for [`Self::threads`] threads, or the errors of [`Self::new`]. After an error
-    /// the encoder goes on with the old options and filters.
+    /// Returns [`Error::Param`] at any other time, [`Error::MemoryLimit`] if the limit does not allow the
+    /// options for [`Self::threads`] threads, or the errors of [`Self::new`]. After an error the encoder
+    /// goes on with the old options and filters.
+    ///
+    /// The threads keep their old encoders until they get a new block, and blocks with the old options can
+    /// still be in memory, so the memory limit counts them too. After a complete
+    /// [`LzmaAction::FullFlush`] no block is left, and options that did not fit before may fit then.
     pub fn update_filters(&mut self, lzma2: Lzma2Options, filters: &[Filter]) -> Result<()> {
         self.calls.check_update()?;
         if self.open_block.is_some() {
@@ -401,7 +414,16 @@ impl ThreadedEncoder {
             .with_lzma2_options(lzma2)
             .with_filters(filters);
         check_options(&options)?;
-        self.options.check_memory(&options, self.threads)?;
+
+        // After an error of a thread the queue is empty, and the next call of `process` returns the error.
+        let has_blocks = self.shared.has_blocks().unwrap_or(false) || !self.draining.is_empty();
+        if !has_blocks {
+            self.used_memory = self.used_memory.without_blocks();
+        }
+        let block_memory = ThreadMemory::new(&options)?;
+        self.options
+            .check_memory(self.used_memory.max(block_memory), self.threads)?;
+        self.block_memory = block_memory;
         self.block_options = Arc::new(options);
         Ok(())
     }
@@ -430,6 +452,13 @@ impl ThreadedEncoder {
     /// Returns the total number of encoded bytes written through [`Self::process`].
     pub fn total_out(&self) -> u64 {
         self.calls.total_out()
+    }
+}
+
+impl fmt::Debug for ThreadedEncoder {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let totals = (self.total_in(), self.total_out());
+        fmt_coder(formatter, "ThreadedEncoder", totals, self.is_finished())
     }
 }
 

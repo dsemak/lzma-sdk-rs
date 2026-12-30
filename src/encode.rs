@@ -24,6 +24,66 @@ use crate::LzmaAction;
 /// 273 (up to SDK 19.00) or 274. `MatchFinder_ReadBlock` reads until it has one byte more than that.
 pub(crate) const LOOKAHEAD: usize = 273 + 274 + 1;
 
+/// Largest number of bytes that the filters add to a full input queue. Each of them can keep back up to
+/// 15 bytes.
+const MAX_KEPT_INPUT: u64 = 64;
+
+/// Returns the size of the input queue of an encoder that reads up to `max_input` bytes for a chunk.
+pub(crate) fn max_queued_input(max_input: u64) -> u64 {
+    max_input.saturating_add(MAX_KEPT_INPUT)
+}
+
+/// Returns the most memory that an encoder uses with `props`, without the input queue.
+///
+/// `props` must have no automatic values. `min_window` is the number of bytes that the window keeps at
+/// least. This follows `LzmaEnc_Alloc` and `MatchFinder_Create`.
+pub(crate) fn encoder_memory(props: &CLzmaEncProps, min_window: u64) -> u64 {
+    /// The encoder structure, the output queue, the buffers for one chunk and for the filters.
+    const FIXED_SIZE: u64 = 1 << 20;
+    /// Size of the two tables of literal probabilities if `lc` and `lp` are 0.
+    const LITERALS_SIZE: u64 = 2 * 0x300 * mem::size_of::<u16>() as u64;
+    /// Spare room of the window that does not depend on its size.
+    const WINDOW_RESERVE: u64 = 1 << 19;
+    /// Size of the smallest table for the main hash, and of the tables for 2 and 3 bytes together.
+    const MIN_HASH_SIZE: u64 = 1 << 16;
+    const SMALL_HASHES_SIZE: u64 = (1 << 10) + (1 << 16);
+    const REF_SIZE: u64 = 4;
+
+    let dict_size = u64::from(props.dictSize);
+
+    // The window keeps `kNumOpts` bytes, or `min_window`, before the dictionary.
+    let kept = (dict_size + 4096).max(min_window) + 1024;
+    // `GetBlockSize` compares its own sum, which is smaller than `kept` but not than the dictionary.
+    let is_large = cfg!(not(any(
+        feature = "sdk-9-20",
+        feature = "sdk-16-04",
+        feature = "sdk-19-00"
+    ))) && dict_size >= 1 << 30;
+    let window_size = kept + (kept >> if is_large { 2 } else { 1 }) + WINDOW_RESERVE;
+
+    let max_hash_size = dict_size.next_power_of_two().max(MIN_HASH_SIZE);
+    let mut hash_size = max_hash_size / 2;
+    if hash_size > 1 << 24 {
+        hash_size /= 2;
+    }
+    #[cfg(any(feature = "sdk-23-01", feature = "sdk-26-00"))]
+    if props.numHashOutBits != 0 {
+        let max_bits = if props.numHashBytes == 3 { 24 } else { 32 };
+        hash_size = max_hash_size.min(1 << props.numHashOutBits.min(max_bits));
+    }
+    // The table for 2 bytes has a fixed size.
+    let hash_size = if props.btMode != 0 && props.numHashBytes <= 2 {
+        MIN_HASH_SIZE
+    } else {
+        hash_size.max(MIN_HASH_SIZE) + SMALL_HASHES_SIZE
+    };
+    let links_per_byte = if props.btMode != 0 { 2 } else { 1 };
+    let ref_count = hash_size + (dict_size + 1) * links_per_byte;
+
+    let literals_size = LITERALS_SIZE << (props.lc + props.lp);
+    window_size + ref_count * REF_SIZE + literals_size + FIXED_SIZE
+}
+
 /// An SDK encoder with the queues that it reads from and writes to.
 pub(crate) struct LzmaEnc {
     handle: CLzmaEncHandle,
@@ -112,6 +172,12 @@ impl LzmaEnc {
         // SAFETY: The pointer comes from a `Box` that is freed on drop. The SDK uses its copy only
         // during calls, and no call runs while `self` is borrowed.
         unsafe { self.input.as_mut() }
+    }
+
+    /// Allocates the input queue for chunks that read up to `max_input` bytes, so that it does not grow.
+    pub(crate) fn reserve_input(&mut self, max_input: u64) -> Result<()> {
+        let size = usize::try_from(max_queued_input(max_input)).unwrap_or(usize::MAX);
+        self.input().reserve(size)
     }
 
     /// Passes `bytes` through the filters to the input queue. Returns the number of bytes added to the

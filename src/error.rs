@@ -12,9 +12,16 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub enum Error {
     /// Input data is structurally invalid or corrupt.
     Data,
-    /// There was not enough memory to complete the operation, or it would exceed a limit set by the
-    /// caller.
+    /// There was not enough memory to complete the operation, or an archive is over one of its
+    /// [`ArchiveLimits`](crate::ArchiveLimits).
     Mem,
+    /// The options need more memory than the limit that the caller has set allows.
+    MemoryLimit {
+        /// Smallest limit in bytes that would be enough.
+        required: u64,
+        /// The limit in bytes.
+        limit: u64,
+    },
     /// A checksum embedded in the payload did not match the decoded contents.
     Crc,
     /// The requested SDK operation or encoded feature is not supported.
@@ -66,6 +73,10 @@ impl fmt::Display for Error {
         match self {
             Self::Data => formatter.write_str("LZMA data error"),
             Self::Mem => formatter.write_str("LZMA memory allocation error"),
+            Self::MemoryLimit { required, limit } => write!(
+                formatter,
+                "LZMA memory limit of {limit} bytes is too low, {required} bytes are needed"
+            ),
             Self::Crc => formatter.write_str("LZMA CRC error"),
             Self::Unsupported => formatter.write_str("LZMA unsupported feature"),
             Self::Param => formatter.write_str("LZMA invalid parameter"),
@@ -99,6 +110,7 @@ impl Error {
         match self {
             Self::Data => "Compressed data is corrupt",
             Self::Mem => "Memory allocation failed",
+            Self::MemoryLimit { .. } => "Memory usage limit reached",
             Self::Crc => "Integrity check failed",
             Self::Unsupported | Self::UnsupportedFeature(_) => "Unsupported options",
             Self::Param | Self::InvalidOption { .. } => "Invalid or unsupported options",
@@ -142,5 +154,23 @@ pub(crate) fn map_status(code: i32) -> Error {
         value if value == lzma_sdk_c_sys::SZ_ERROR_ARCHIVE as i32 => Error::Archive,
         value if value == lzma_sdk_c_sys::SZ_ERROR_NO_ARCHIVE as i32 => Error::NoArchive,
         value => Error::Unknown(value),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Error;
+
+    #[test]
+    fn a_memory_limit_has_its_own_messages() {
+        let error = Error::MemoryLimit {
+            required: 2000,
+            limit: 1000,
+        };
+        assert_eq!(
+            error.to_string(),
+            "LZMA memory limit of 1000 bytes is too low, 2000 bytes are needed"
+        );
+        assert_eq!(error.xz_message(), "Memory usage limit reached");
     }
 }

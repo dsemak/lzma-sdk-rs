@@ -4,6 +4,7 @@ use std::mem::MaybeUninit;
 use std::num::NonZeroU32;
 
 use crate::error::{invalid_option, Error};
+use crate::lzma::encoder::memory_usage;
 
 mod fb;
 mod lc;
@@ -244,6 +245,9 @@ impl Options {
     }
 
     /// Sets whether the encoded stream should include an end marker.
+    ///
+    /// Only [`RawEncoder`](crate::RawEncoder) uses this option. `LZMA2` and `XZ` have their own end of the
+    /// data, and a `.lzma` stream always has the marker.
     pub fn with_end_marker(mut self, end_marker: EndMarkerMode) -> Self {
         self.end_marker = end_marker;
         self
@@ -392,6 +396,18 @@ impl Options {
         self.affinity_in_group
     }
 
+    /// Returns the most memory in bytes that [`RawEncoder`](crate::RawEncoder) or
+    /// [`AloneEncoder`](crate::AloneEncoder) requests with these options and any filters.
+    ///
+    /// The overhead of the system allocator is not included.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::UnsupportedFeature`] if the selected SDK version does not have an option.
+    pub fn memory_usage(&self) -> Result<u64, Error> {
+        Ok(memory_usage(self.to_raw_encoder_props()?))
+    }
+
     /// Whether the options are the same except for `lc`, `lp` and `pb`.
     pub(crate) fn differs_only_in_lc_lp_pb(&self, other: &Self) -> bool {
         let with_same_bits = Self {
@@ -492,6 +508,7 @@ impl Options {
 }
 
 /// Builder for [`Options`].
+#[derive(Debug, Clone)]
 pub struct OptionsBuilder {
     options: Options,
 }
@@ -593,6 +610,8 @@ impl OptionsBuilder {
     }
 
     /// Sets whether the encoder should write an end marker.
+    ///
+    /// Only [`RawEncoder`](crate::RawEncoder) uses this option, see [`Options::with_end_marker`].
     pub fn end_marker(mut self, end_marker: EndMarkerMode) -> Self {
         self.options.end_marker = end_marker;
         self

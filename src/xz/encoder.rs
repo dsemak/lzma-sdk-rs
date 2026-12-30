@@ -3,15 +3,16 @@
 //! The SDK only codes the `LZMA2` data. Everything around it is written here, because `Xz_Encode`
 //! needs all of its input in one call.
 
+use std::fmt;
 use std::mem;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use crate::chain::FilterChain;
-use crate::encode::{Chunk, ChunkCoder, ChunkEncoder, LzmaEnc, Taken};
+use crate::encode::{self, Chunk, ChunkCoder, ChunkEncoder, LzmaEnc, Taken};
 use crate::error::{invalid_option, Error, Result};
-use crate::lzma2::{check_only_lc_lp_pb_differ, Lzma2ChunkCoder};
-use crate::{Filter, Lzma2Options, Lzma2Property, LzmaAction, XzOptions};
+use crate::lzma2::{check_only_lc_lp_pb_differ, encoder_memory, Lzma2ChunkCoder};
+use crate::{fmt_coder, Filter, Lzma2Options, Lzma2Property, LzmaAction, XzOptions};
 
 use super::container::{
     block_header, padding_size, stream_header, BlockCheck, BlockSizes, FilterFlags, Index,
@@ -22,10 +23,52 @@ use super::Check;
 /// Filter ID of LZMA2.
 const LZMA2_ID: u64 = 0x21;
 
+/// Returns the largest number of bytes that a chunk reads with blocks of `block_size` bytes.
+fn max_chunk_input(block_size: u64) -> u64 {
+    block_size.min(XzChunkCoder::MAX_INPUT as u64)
+}
+
 /// Returns the largest number of bytes that the input queue needs for blocks of `block_size` bytes.
 pub(super) fn max_queued_input(block_size: u64) -> u64 {
-    // The filters can add bytes that they have kept back to a full queue, at most 15 each.
-    block_size.min(XzChunkCoder::MAX_INPUT as u64) + 64
+    encode::max_queued_input(max_chunk_input(block_size))
+}
+
+/// Returns the largest size of a block with `block_size` bytes of input.
+pub(super) fn max_encoded_block(options: &XzOptions, block_size: u64) -> u64 {
+    // Data that does not compress grows by 3 bytes for a chunk. No chunk but the last ones is smaller
+    // than 32 KiB, unless the LZMA2 blocks are.
+    let growth = (block_size >> 12) + 1024;
+    block_size
+        .saturating_add(growth)
+        .saturating_add(small_blocks_growth(options, block_size))
+}
+
+/// Returns the growth of a block whose LZMA2 blocks are smaller than a usual chunk. Each of them needs
+/// a chunk of its own.
+#[cfg(not(any(feature = "sdk-9-20", feature = "sdk-16-04")))]
+fn small_blocks_growth(options: &XzOptions, block_size: u64) -> u64 {
+    match options.lzma2().block_size() {
+        Some(size) if (1..1 << 15).contains(&size) => block_size.div_ceil(size).saturating_mul(3),
+        _ => 0,
+    }
+}
+
+/// These versions do not split the stream into LZMA2 blocks.
+#[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04"))]
+fn small_blocks_growth(_options: &XzOptions, _block_size: u64) -> u64 {
+    0
+}
+
+/// Returns the most memory that [`Encoder`] uses with `options`, without the index.
+pub(super) fn memory_usage(options: &XzOptions) -> Result<u64> {
+    let props = options.to_encoder_props()?;
+    let memory = encoder_memory(props.lzma2) + max_queued_input(props.block_size);
+    if !props.has_sizes_in_header {
+        return Ok(memory);
+    }
+    // The output queue doubles its size when it is full, and needs the old memory until then.
+    let held_block = max_encoded_block(options, props.block_size).saturating_mul(3);
+    Ok(memory.saturating_add(held_block))
 }
 
 /// Output of an `XZ` encode operation.
@@ -314,15 +357,14 @@ impl Encoder {
         let (enc, coder) = encoder.inner.parts();
         coder.header_mode = HeaderMode::Separate;
         enc.set_stop_flag(stop);
-        let input_size = usize::try_from(max_queued_input(coder.block_size));
-        enc.input().reserve(input_size.unwrap_or(usize::MAX))?;
         Ok(encoder)
     }
 
     fn without_stream_header(options: XzOptions) -> Result<Self> {
         let props = options.to_encoder_props()?;
         let filters = FilterChain::encoder(&props.filters)?;
-        let (enc, lzma2, property) = Lzma2ChunkCoder::create(props.lzma2, filters)?;
+        let (mut enc, lzma2, property) = Lzma2ChunkCoder::create(props.lzma2, filters)?;
+        enc.reserve_input(max_chunk_input(props.block_size))?;
         let coder = XzChunkCoder {
             lzma2,
             property,
@@ -474,7 +516,8 @@ impl Encoder {
                 enc.set_filters(chain);
                 coder.filter_flags = block_filter_flags(&props.filters, coder.property);
             } else {
-                let (enc, lzma2, property) = Lzma2ChunkCoder::create(props.lzma2, chain)?;
+                let (mut enc, lzma2, property) = Lzma2ChunkCoder::create(props.lzma2, chain)?;
+                enc.reserve_input(max_chunk_input(props.block_size))?;
                 coder.lzma2 = lzma2;
                 coder.property = property;
                 coder.filter_flags = block_filter_flags(&props.filters, property);
@@ -500,6 +543,13 @@ impl Encoder {
     /// Returns the total number of encoded bytes written through [`Self::process`].
     pub fn total_out(&self) -> u64 {
         self.inner.total_out()
+    }
+}
+
+impl fmt::Debug for Encoder {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let totals = (self.total_in(), self.total_out());
+        fmt_coder(formatter, "Encoder", totals, self.is_finished())
     }
 }
 
@@ -547,7 +597,7 @@ mod tests {
     use crate::lzma::{Algorithm, LiteralContextBits, LiteralPosBits, MatchFinder};
     use crate::lzma2::Lzma2ChunkCoder;
     use crate::stream::{SliceInStream, VecOutStream};
-    use crate::test_alloc::{with_allocations, without_memory};
+    use crate::test_alloc::{allocated_size, with_allocations, without_memory};
     use crate::xz::Check;
     use crate::{
         crc32, crc64, sha256, BranchFilter, Decoder, Error, Filter, Lzma2Options, LzmaAction,
@@ -1259,6 +1309,39 @@ mod tests {
                     assert!(encoder.inner.queued_memory() <= 4 * BLOCK_SIZE);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_memory_estimate_covers_an_encoder() {
+        const BLOCK_SIZE: usize = 1 << 21;
+        let data = noise(BLOCK_SIZE + 1000);
+        let options = fast_options().with_block_size(BLOCK_SIZE as u64);
+        let with_filters = options.clone().with_filters(&[BranchFilter::X86.into(); 3]);
+        let with_sizes = options.clone().with_force_write_sizes_in_header(true);
+        for (options, held_size) in [
+            (fast_options(), 0),
+            (options, 0),
+            (with_filters, 0),
+            // The estimate has room for the time when the queue moves to a larger allocation.
+            (with_sizes, 3 * BLOCK_SIZE as u64),
+        ] {
+            let estimate = options.memory_usage().unwrap();
+            let old_size = allocated_size();
+            let mut encoder = Encoder::new(options.clone()).unwrap();
+            let mut queued = 0;
+            run_stream(&data, usize::MAX, 1 << 16, |input, output, action| {
+                let result = encoder.process(input, output, action);
+                queued = queued.max(encoder.inner.queued_memory());
+                (result, encoder.is_finished())
+            });
+            let size = (allocated_size() - old_size + queued) as u64;
+            let context = format!("{options:?}: {size} of {estimate}");
+            assert!(size <= estimate, "{context}");
+            assert!(
+                estimate <= size + size / 4 + held_size + (1 << 20),
+                "{context}"
+            );
         }
     }
 

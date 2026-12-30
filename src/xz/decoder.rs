@@ -1,13 +1,14 @@
-//! Incremental raw `LZMA2` decoder wrapper.
-//
-//! This module provides a low-level, efficient, and incremental decoder for raw XZ streams.
+//! Incremental `XZ` decoder.
+//!
+//! It reads the container and checks the integrity of the decoded data.
 
+use std::fmt;
 use std::mem::MaybeUninit;
 
 use crate::checksum::initialize_sha256;
 use crate::decode::{Progress, Step, StepState};
 use crate::error::{map_status, Error, Result};
-use crate::{alloc, initialize_xz_crc_tables, LzmaAction};
+use crate::{alloc, fmt_coder, initialize_xz_crc_tables, LzmaAction};
 
 /// Outcome reported by the `XZ` decoder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,6 +160,13 @@ impl Decoder {
     /// Returns the total number of decoded bytes produced so far.
     pub fn total_out(&self) -> u64 {
         self.progress.total_out()
+    }
+}
+
+impl fmt::Debug for Decoder {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let totals = (self.total_in(), self.total_out());
+        fmt_coder(formatter, "Decoder", totals, self.is_finished())
     }
 }
 

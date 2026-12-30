@@ -1,10 +1,14 @@
 //! Streaming raw `LZMA` encoder.
 
+use std::fmt;
+
 use crate::alloc;
 use crate::chain::FilterChain;
-use crate::encode::{Chunk, ChunkCoder, ChunkEncoder, LzmaEnc, LOOKAHEAD};
+use crate::encode::{
+    encoder_memory, max_queued_input, Chunk, ChunkCoder, ChunkEncoder, LzmaEnc, LOOKAHEAD,
+};
 use crate::error::{Error, Result};
-use crate::Filter;
+use crate::{fmt_coder, Filter};
 
 use super::{Action, LzmaOptions, LZMA_PROPS_SIZE};
 
@@ -15,6 +19,13 @@ use super::{Action, LzmaOptions, LZMA_PROPS_SIZE};
 /// 16.04 and 2048 later, and at one more match of up to 273 bytes. In the fast mode the match finder
 /// is ahead by one match at most, because `build.rs` makes the function return in a longer run too.
 const MAX_STEP_INPUT: usize = (1 << 17) + 4096 + 273 + LOOKAHEAD;
+
+/// Returns the most memory that [`Encoder`] uses with `props`.
+pub(super) fn memory_usage(mut props: lzma_sdk_c_sys::CLzmaEncProps) -> u64 {
+    // SAFETY: `props` is a valid props struct.
+    unsafe { lzma_sdk_c_sys::LzmaEncProps_Normalize(&mut props) };
+    encoder_memory(&props, 0) + max_queued_input(MAX_STEP_INPUT as u64)
+}
 
 struct StepCoder {
     /// Number of input bytes coded so far.
@@ -108,7 +119,8 @@ impl Encoder {
     /// not have a filter.
     pub fn with_filters(options: LzmaOptions, filters: &[Filter]) -> Result<Self> {
         let filters = FilterChain::encoder(filters)?;
-        let enc = LzmaEnc::new(&options.to_raw_encoder_props()?, filters)?;
+        let mut enc = LzmaEnc::new(&options.to_raw_encoder_props()?, filters)?;
+        enc.reserve_input(MAX_STEP_INPUT as u64)?;
         let props = enc.properties()?;
         let coder = StepCoder::new(&enc)?;
         Ok(Self {
@@ -188,6 +200,13 @@ impl Encoder {
     }
 }
 
+impl fmt::Debug for Encoder {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let totals = (self.total_in(), self.total_out());
+        fmt_coder(formatter, "RawEncoder", totals, self.is_finished())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroU32;
@@ -195,9 +214,11 @@ mod tests {
 
     use super::{Encoder, MAX_STEP_INPUT};
     use crate::encode::testing::{better_matches, mixed, noise, run_stream, text};
-    use crate::lzma::{Algorithm, EndMarkerMode, FastBytes, MatchFinder};
+    use crate::lzma::{
+        Algorithm, EndMarkerMode, FastBytes, LiteralContextBits, LiteralPosBits, MatchFinder,
+    };
     use crate::stream::{SliceInStream, VecOutStream};
-    use crate::test_alloc::with_allocations;
+    use crate::test_alloc::{allocated_size, with_allocations};
     use crate::{alloc, Error, LzmaAction, LzmaOptions, LzmaProps, RawDecoder};
 
     /// Encodes `input` with one call of `LzmaEnc_Encode`.
@@ -399,6 +420,32 @@ mod tests {
             count += 1;
         }
         assert!(count > 3);
+    }
+
+    #[test]
+    fn the_memory_estimate_covers_an_encoder() {
+        let data = noise(2 * MAX_STEP_INPUT);
+        let many_literals = LzmaOptions::builder()
+            .dict_size(1 << 16)
+            .unwrap()
+            .literal_context_bits(LiteralContextBits::MAX)
+            .literal_pos_bits(LiteralPosBits::MAX)
+            .build();
+        for options in [fast_options(), normal_options(), many_literals] {
+            let estimate = options.memory_usage().unwrap();
+            let old_size = allocated_size();
+            let mut encoder = Encoder::new(options.clone()).unwrap();
+            let mut queued = 0;
+            run_stream(&data, usize::MAX, 1 << 16, |input, output, action| {
+                let result = encoder.process(input, output, action);
+                queued = queued.max(encoder.inner.queued_memory());
+                (result, encoder.is_finished())
+            });
+            let size = (allocated_size() - old_size + queued) as u64;
+            let context = format!("{options:?}: {size} of {estimate}");
+            assert!(size <= estimate, "{context}");
+            assert!(estimate <= size + size / 4 + (1 << 20), "{context}");
+        }
     }
 
     #[test]
