@@ -7,9 +7,9 @@ mod queue;
 
 use crate::error::Result;
 use crate::{
-    AloneDecoder, AloneEncoder, Decoder, DecoderOptions, Encoder, FileInfoDecoder, IndexDecoder,
-    Lzma2Decoder, Lzma2Encoder, Lzma2Options, Lzma2Property, LzmaOptions, LzmaProps, RawDecoder,
-    RawEncoder, ThreadedEncoder, ThreadedOptions, XzOptions,
+    AloneDecoder, AloneEncoder, AutoDecoder, Decoder, DecoderOptions, Encoder, FileInfoDecoder,
+    IndexDecoder, LzipDecoder, Lzma2Decoder, Lzma2Encoder, Lzma2Options, Lzma2Property,
+    LzmaOptions, LzmaProps, RawDecoder, RawEncoder, ThreadedEncoder, ThreadedOptions, XzOptions,
 };
 
 #[cfg(any(test, feature = "sdk-9-20", feature = "sdk-16-04"))]
@@ -106,13 +106,43 @@ impl Stream {
         let _ = self;
         AloneDecoder::new()
     }
+
+    /// Creates a new `.lzma` decoder with a memory limit in bytes.
+    pub fn alone_decoder_with_memory_limit(self, limit: u64) -> Result<AloneDecoder> {
+        let _ = self;
+        AloneDecoder::with_memory_limit(limit)
+    }
+
+    /// Creates a new `.lz` decoder.
+    pub fn lzip_decoder(self) -> Result<LzipDecoder> {
+        let _ = self;
+        LzipDecoder::new()
+    }
+
+    /// Creates a new `.lz` decoder with a memory limit or other options.
+    pub fn lzip_decoder_with_options(self, options: DecoderOptions) -> Result<LzipDecoder> {
+        let _ = self;
+        LzipDecoder::with_options(options)
+    }
+
+    /// Creates a new decoder that detects if a file is an `.xz`, `.lz` or `.lzma` file.
+    pub fn auto_decoder(self) -> Result<AutoDecoder> {
+        let _ = self;
+        AutoDecoder::new()
+    }
+
+    /// Creates a new decoder that detects the format, with a memory limit or other options.
+    pub fn auto_decoder_with_options(self, options: DecoderOptions) -> Result<AutoDecoder> {
+        let _ = self;
+        AutoDecoder::with_options(options)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::Stream;
     use crate::lzma::{LiteralContextBits, LiteralPosBits, PosBits};
-    use crate::{Lzma2Options, Lzma2Property, LzmaOptions, LzmaProps, XzOptions};
+    use crate::{DecoderOptions, Lzma2Options, Lzma2Property, LzmaOptions, LzmaProps, XzOptions};
 
     #[test]
     fn constructs_all_wrapper_types() {
@@ -131,6 +161,13 @@ mod tests {
         let raw_decoder = stream.raw_decoder(&props).unwrap();
         let lzma2_decoder = stream.lzma2_decoder(Lzma2Property::new(0)).unwrap();
         let xz_decoder = stream.decoder().unwrap();
+        let alone_decoder = stream.alone_decoder().unwrap();
+        let limited_decoder = stream.alone_decoder_with_memory_limit(1 << 19).unwrap();
+        let options = DecoderOptions::new().with_memory_limit(1 << 18);
+        let lzip_decoder = stream.lzip_decoder().unwrap();
+        let limited_lzip_decoder = stream.lzip_decoder_with_options(options.clone()).unwrap();
+        let auto_decoder = stream.auto_decoder().unwrap();
+        let limited_auto_decoder = stream.auto_decoder_with_options(options).unwrap();
         let file_info_decoder = stream.file_info_decoder(1000, 1 << 20);
         let index_decoder = stream.index_decoder(1 << 21);
 
@@ -140,6 +177,12 @@ mod tests {
         assert_eq!(raw_decoder.total_in(), 0);
         assert_eq!(lzma2_decoder.total_in(), 0);
         assert_eq!(xz_decoder.total_in(), 0);
+        assert_eq!(alone_decoder.memory_limit(), u64::MAX);
+        assert_eq!(limited_decoder.memory_limit(), 1 << 19);
+        assert_eq!(lzip_decoder.memory_limit(), u64::MAX);
+        assert_eq!(limited_lzip_decoder.memory_limit(), 1 << 18);
+        assert_eq!(auto_decoder.memory_limit(), u64::MAX);
+        assert_eq!(limited_auto_decoder.memory_limit(), 1 << 18);
         assert_eq!(file_info_decoder.file_size(), 1000);
         assert_eq!(file_info_decoder.memory_limit(), 1 << 20);
         assert_eq!(index_decoder.memory_limit(), 1 << 21);

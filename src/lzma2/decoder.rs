@@ -7,18 +7,13 @@ use crate::alloc;
 use crate::chain::FilterDecoder;
 use crate::decode::{Progress, Step, StepState};
 use crate::error::{map_status, Result};
-use crate::lzma::FinishMode;
+use crate::lzma::{self, FinishMode};
 use crate::{fmt_coder, Filter, Lzma2Property, LzmaAction};
-
-/// The largest number of probabilities in all SDK versions, two bytes each. The SDK always allocates the
-/// ones for `lc + lp = 4`.
-const MAX_PROBS: u64 = 1984 + (0x300 << 4);
 
 /// Returns the most memory that [`SdkDecoder`] requests for a dictionary of `dict_size` bytes.
 pub(crate) fn decoder_memory(dict_size: u32) -> u64 {
-    // `LzmaDec_Allocate` rounds the size up since SDK 16.04. Of the sizes that an LZMA2 property can
-    // have, this changes only `u32::MAX`. The others are already multiples of the units of the SDK.
-    u64::from(dict_size).next_multiple_of(1 << 12) + 2 * MAX_PROBS
+    // The SDK always allocates the probabilities for the largest sum of `lc` and `lp` in LZMA2.
+    lzma::decoder_memory(4, dict_size)
 }
 
 /// The decoder of the SDK with its memory. It has none until the first stream starts.

@@ -13,7 +13,7 @@ pub use options::OptionsBuilder as LzmaOptionsBuilder;
 pub use options::{Algorithm, EndMarkerMode, MatchFinder};
 pub use options::{FastBytes, LiteralContextBits, LiteralPosBits, PosBits, Preset};
 
-pub(crate) use decoder::StreamEnd;
+pub(crate) use decoder::{decoder_memory, SdkDecoder, StreamEnd};
 
 pub use decoder::Decoder as RawDecoder;
 

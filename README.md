@@ -314,14 +314,52 @@ The memory limit is compared with what the block header asks for, before the mem
 of the blocks. A stream with a reserved check ID is decoded without verification, and
 `with_tell_unsupported_check(true)` makes the decoder tell about it.
 
-These errors of `Decoder::process` say what is wrong with a file:
+These errors of `Decoder::process` say what is wrong with a file. The decoders of the next section use
+the same ones:
 
-- `Error::NoArchive`: it is not an `.xz` file
+- `Error::NoArchive`: it does not have the format of the decoder
 - `Error::Data`: it is damaged
-- `Error::Crc`: the integrity check of a block is wrong
-- `Error::Unsupported`: it uses an option or a filter that is not known, or a filter that the selected
-  SDK version does not have
+- `Error::Crc`: the integrity check of a block or a member is wrong
+- `Error::Unsupported`: it uses a version, an option or a filter that is not known, or a filter that the
+  selected SDK version does not have
 - `Error::InputEof`: it is truncated
+
+### `.lz`, `.lzma` and Unknown Files
+
+`AutoDecoder` finds out if a file is an `.xz`, `.lz` or `.lzma` file. `LzipDecoder` and `AloneDecoder` read
+only `.lz` and `.lzma` files. There is no `.lz` encoder.
+
+```rust
+use lzma_sdk::{AloneEncoder, DecoderOptions, Format, LzmaAction, LzmaOptions, Stream};
+
+let mut encoder = AloneEncoder::new(LzmaOptions::default())?;
+let mut file = [0_u8; 100];
+let (_, file_len) = encoder.process(b"lzma payload", &mut file, LzmaAction::Finish)?;
+
+let options = DecoderOptions::new().with_memory_limit(64 << 20);
+let mut decoder = Stream::new().auto_decoder_with_options(options)?;
+let mut decoded = [0_u8; 64];
+let (_, decoded_len) = decoder.process(&file[..file_len], &mut decoded, LzmaAction::Finish)?;
+
+assert!(decoder.is_finished());
+assert_eq!(decoder.format(), Some(Format::Lzma));
+assert_eq!(&decoded[..decoded_len], b"lzma payload");
+# Ok::<(), lzma_sdk::Error>(())
+```
+
+`DecoderOptions` are the same for `Decoder`, `LzipDecoder` and `AutoDecoder`. `AloneDecoder` has only a
+memory limit. The formats differ in what may follow after the data:
+
+- `.xz`: padding and other streams.
+- `.lz`: other members, and then any data. The decoder is finished at the first byte that cannot be a part
+  of the magic bytes `LZIP` and does not consume it.
+- `.lzma`: `AloneDecoder` is finished after the stream and leaves the rest. For `AutoDecoder` other data is
+  an error.
+
+With `with_concatenated(false)` a decoder is finished after the first stream and leaves the rest.
+
+A `.lzma` file has no magic bytes, so `AutoDecoder` refuses files with an unlikely header, as
+`liblzma` does. `AloneDecoder` reads them.
 
 ### Listing `.xz` Files
 

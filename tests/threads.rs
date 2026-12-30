@@ -5,9 +5,9 @@ use std::thread;
 
 use lzma_sdk::lzma::EndMarkerMode;
 use lzma_sdk::{
-    AloneDecoder, AloneEncoder, Decoder, Encoder, Error, Lzma2Decoder, Lzma2Encoder, Lzma2Options,
-    LzmaAction, LzmaOptions, LzmaProps, RawDecoder, RawEncoder, Stream, ThreadedEncoder,
-    ThreadedOptions, XzOptions,
+    AloneDecoder, AloneEncoder, AutoDecoder, Decoder, Encoder, Error, Lzma2Decoder, Lzma2Encoder,
+    Lzma2Options, LzmaAction, LzmaOptions, LzmaProps, RawDecoder, RawEncoder, Stream,
+    ThreadedEncoder, ThreadedOptions, XzOptions,
 };
 
 /// The `process` method of an encoder or a decoder.
@@ -175,5 +175,9 @@ fn alone_encoder_and_decoder_can_change_threads() {
 
     let decoder = AloneDecoder::new().unwrap();
     let restored = decode_on_two_threads(decoder, AloneDecoder::process, &encoded);
+    assert!(restored == input);
+
+    let decoder = AutoDecoder::new().unwrap();
+    let restored = decode_on_two_threads(decoder, AutoDecoder::process, &encoded);
     assert!(restored == input);
 }

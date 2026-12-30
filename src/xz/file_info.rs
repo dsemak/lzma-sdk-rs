@@ -4,12 +4,13 @@ use std::fmt;
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::mem;
 
+use crate::decode::check_memory_limit;
 use crate::error::{Error, Result};
 use crate::{fmt_coder, LzmaAction};
 
 use super::container::{MAX_SIZE, STREAM_HEADER_SIZE};
 use super::file_index::{index_memory, FileIndex, StreamEntry};
-use super::index_decoder::{check_memory_limit, IndexReader};
+use super::index_decoder::IndexReader;
 use super::list::ChunkedList;
 use super::parse::{StreamFlags, StreamFooter};
 

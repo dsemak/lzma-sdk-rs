@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::decode::{Progress, Step, StepState};
+use crate::decode::{check_memory_limit, Progress, Step, StepState};
 use crate::error::{Error, Result};
 use crate::{fmt_coder, LzmaAction};
 
@@ -92,14 +92,6 @@ fn smallest_index_size(block_count: u64) -> u64 {
     block_count
         .saturating_mul(2)
         .saturating_add(1 + integer_len(block_count) + 4)
-}
-
-/// Returns an error if `required` is over the limit. `u64::MAX` means no limit.
-pub(super) fn check_memory_limit(required: u64, limit: u64) -> Result<()> {
-    if required > limit {
-        return Err(Error::MemoryLimit { required, limit });
-    }
-    Ok(())
 }
 
 /// Decoder of the index field of one stream, from its first byte to its CRC32.

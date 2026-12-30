@@ -8,7 +8,6 @@
 mod block;
 mod container;
 mod decoder;
-mod decoder_options;
 mod encoder;
 mod file_index;
 mod file_info;
@@ -23,10 +22,10 @@ pub use options::Check;
 pub use options::Options as XzOptions;
 pub use options::OptionsBuilder as XzOptionsBuilder;
 
+pub use crate::decoder_options::{CheckNotice, DecoderOptions};
 pub use crate::filter::Filter;
 
-pub use decoder::{CheckNotice, Decoder};
-pub use decoder_options::DecoderOptions;
+pub use decoder::Decoder;
 
 pub use container::{MAX_BLOCK_HEADER_SIZE, STREAM_HEADER_SIZE};
 pub use file_index::{BlockInfo, FileIndex, StreamInfo};

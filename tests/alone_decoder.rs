@@ -1,0 +1,186 @@
+//! The header and the memory limit of the `.lzma` decoder.
+
+mod common;
+
+use lzma_sdk::lzma::{EndMarkerMode, LiteralContextBits, LiteralPosBits, PosBits};
+use lzma_sdk::{AloneDecoder, AloneEncoder, Error, LzmaAction, LzmaOptions, Stream};
+
+use common::{
+    decode, lzma_file, lzma_header, raise_limit, raw_lzma, read_file, text, BUFFER_SIZES, HELLO,
+};
+
+/// Offset of the data in a `.lzma` file.
+const DATA_START: usize = 13;
+
+#[test]
+fn a_wrong_first_byte_means_another_format() {
+    for first in 0..=u8::MAX {
+        for buffer_sizes in BUFFER_SIZES {
+            let mut decoder = AloneDecoder::new().unwrap();
+            // The first byte is enough to know it.
+            let (_, result) = decode(&mut decoder, &[first], buffer_sizes);
+            // (4 * 5 + 4) * 9 + 8 is the largest valid value.
+            let expected = if first <= 224 {
+                Error::InputEof
+            } else {
+                Error::NoArchive
+            };
+            assert_eq!(result, Err(expected), "{first:#x}");
+            assert_eq!(decoder.total_in(), u64::from(first <= 224), "{first:#x}");
+        }
+    }
+}
+
+#[test]
+fn a_dictionary_of_any_size_is_accepted() {
+    let data = text(3000, 3000);
+    let compressed = lzma_file(&data, 1 << 12);
+    for dict_size in [0, 1, 4095, 4096, 4097, 5_000_000] {
+        for size in [None, Some(data.len() as u64)] {
+            let input = [&lzma_header(dict_size, size)[..], &compressed[DATA_START..]].concat();
+            for buffer_sizes in BUFFER_SIZES {
+                let mut decoder = AloneDecoder::new().unwrap();
+                let decoded = decode(&mut decoder, &input, buffer_sizes);
+                assert!(decoded == (data.clone(), Ok(())), "{dict_size}, {size:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn decoding_goes_on_after_the_memory_limit_was_raised() {
+    let data = text(100_000, 60_000);
+    let input = lzma_file(&data, 1 << 16);
+    for buffer_sizes in BUFFER_SIZES {
+        let stream = Stream::new();
+        let mut decoder = stream.alone_decoder_with_memory_limit(1).unwrap();
+        let (output, result) = decode(&mut decoder, &input, buffer_sizes);
+        assert_eq!(output, b"");
+        assert_eq!(decoder.total_in(), DATA_START as u64);
+        let required = raise_limit(&mut decoder, result.unwrap_err());
+        assert!((1 << 16..(1 << 16) + (1 << 15)).contains(&required));
+
+        let decoded = decode(&mut decoder, &input[DATA_START..], buffer_sizes);
+        assert!(decoded == (data.clone(), Ok(())));
+
+        // The limit and the memory stay after a reset, and the memory is used again.
+        decoder.reset();
+        assert_eq!(decoder.memory_limit(), required);
+        assert_eq!(decoder.memory_usage(), required);
+        assert!(decode(&mut decoder, &input, buffer_sizes) == (data.clone(), Ok(())));
+    }
+}
+
+#[test]
+fn the_largest_dictionary_needs_no_more_memory_than_the_data() {
+    for (size, max_required) in [(None, u64::MAX), (Some(HELLO.len() as u64), 1 << 16)] {
+        let name = match size {
+            Some(_) => "good-known_size-without_eopm.lzma",
+            None => "good-unknown_size-with_eopm.lzma",
+        };
+        let input = [&lzma_header(u32::MAX, size), &read_file(name)[DATA_START..]].concat();
+        let mut decoder = AloneDecoder::with_memory_limit(1).unwrap();
+        let error = decode(&mut decoder, &input, (100, 100)).1.unwrap_err();
+        let required = raise_limit(&mut decoder, error);
+        assert!(required <= max_required, "{required}");
+        if size.is_none() {
+            assert!(required > u64::from(u32::MAX));
+            continue;
+        }
+        let decoded = decode(&mut decoder, &input[DATA_START..], (100, 100));
+        assert_eq!(decoded, (HELLO.to_vec(), Ok(())));
+    }
+}
+
+#[test]
+fn sizes_of_4_gib_and_more_need_the_whole_dictionary() {
+    const DICT_SIZE: u32 = 1 << 20;
+    for size in [1 << 32, (1 << 32) + 1, u64::MAX - 1] {
+        let mut decoder = AloneDecoder::with_memory_limit(1).unwrap();
+        let header = lzma_header(DICT_SIZE, Some(size));
+        let error = decode(&mut decoder, &header, (100, 100)).1.unwrap_err();
+        let required = raise_limit(&mut decoder, error);
+        assert!(required > u64::from(DICT_SIZE), "{size}: {required}");
+    }
+}
+
+#[test]
+fn known_sizes_below_the_dictionary_size_decode() {
+    const DICT_SIZE: u32 = 1 << 20;
+    for len in [0, 1, 4095, 4096, 4097, 5000, 70_001] {
+        // The matches go back to the start of the data.
+        let data = text(len, len.max(1));
+        for end_marker in [EndMarkerMode::Enabled, EndMarkerMode::Disabled] {
+            let encoded = raw_lzma(&data, DICT_SIZE, end_marker);
+            let file =
+                |size: usize| [&lzma_header(DICT_SIZE, Some(size as u64))[..], &encoded].concat();
+            for buffer_sizes in BUFFER_SIZES.into_iter().chain([(1 << 20, len + 1)]) {
+                let context = format!("{len} bytes, {end_marker:?}, by {buffer_sizes:?}");
+                let mut decoder = AloneDecoder::new().unwrap();
+                let input = [file(len), b"other data".to_vec()].concat();
+                let decoded = decode(&mut decoder, &input, buffer_sizes);
+                assert!(decoded == (data.clone(), Ok(())), "{context}");
+                assert_eq!(decoder.total_in(), file(len).len() as u64, "{context}");
+
+                if len == 0 {
+                    continue;
+                }
+                let mut decoder = AloneDecoder::new().unwrap();
+                let (output, result) = decode(&mut decoder, &file(len - 1), buffer_sizes);
+                assert_eq!(result, Err(Error::Data), "{context}");
+                assert!(data.starts_with(&output), "{context}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_reset_at_any_place_starts_a_new_file() {
+    let first = read_file("good-unknown_size-with_eopm.lzma");
+    let second = read_file("good-known_size-without_eopm.lzma");
+    let mut decoder = AloneDecoder::new().unwrap();
+    for len in 0..=first.len() {
+        let mut offset = 0;
+        while offset < len {
+            let result = decoder.process(&first[offset..len], &mut [0; 40], LzmaAction::Run);
+            offset += result.unwrap().0;
+        }
+        decoder.reset();
+        assert_eq!((decoder.total_in(), decoder.total_out()), (0, 0));
+        let decoded = decode(&mut decoder, &second, (100, 100));
+        assert_eq!(decoded, (HELLO.to_vec(), Ok(())), "{len} bytes");
+        decoder.reset();
+    }
+}
+
+#[test]
+fn files_with_other_literal_and_position_bits_decode_after_a_reset() {
+    let data = text(3000, 3000);
+    // The dictionary has the same size in all files.
+    let files = [(0, 0, 0), (4, 0, 2), (0, 4, 2), (0, 4, 4), (3, 0, 2)].map(|(lc, lp, pb)| {
+        let options = LzmaOptions::builder()
+            .dict_size(1 << 12)
+            .unwrap()
+            .literal_context_bits(LiteralContextBits::new(lc).unwrap())
+            .literal_pos_bits(LiteralPosBits::new(lp).unwrap())
+            .pos_bits(PosBits::new(pb).unwrap())
+            .build();
+        let mut encoder = AloneEncoder::new(options).unwrap();
+        let mut file = vec![0; 1 << 14];
+        let result = encoder.process(&data, &mut file, LzmaAction::Finish);
+        assert!(encoder.is_finished());
+        file.truncate(result.unwrap().1);
+        file
+    });
+
+    let mut decoder = AloneDecoder::new().unwrap();
+    for first in &files {
+        for second in &files {
+            for file in [first, second] {
+                let decoded = decode(&mut decoder, file, (100, 100));
+                assert!(decoded == (data.clone(), Ok(())), "{}", file[0]);
+                decoder.reset();
+            }
+        }
+    }
+}

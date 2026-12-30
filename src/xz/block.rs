@@ -3,14 +3,14 @@
 use std::mem;
 
 use crate::chain::FilterDecoder;
-use crate::decode::{Step, StepState};
+use crate::decode::{FieldBuffer, Step, StepState};
 use crate::error::{Error, Result};
 use crate::lzma2::{decoder_memory, SdkDecoder};
 use crate::Filter;
 
 use super::container::{check_size, padding_size, BlockCheck, MAX_SIZE};
 use super::index::Record;
-use super::parse::{max_compressed_size, BlockHeader, FieldBuffer};
+use super::parse::{max_compressed_size, BlockHeader};
 use super::Check;
 
 /// Largest size of a check.

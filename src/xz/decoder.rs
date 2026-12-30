@@ -4,33 +4,14 @@
 
 use std::fmt;
 
-use crate::decode::{Progress, Step, StepState};
+use crate::decode::{check_memory_limit, FieldBuffer, Progress, Step, StepState, BASE_MEMORY};
 use crate::error::{Error, Result};
-use crate::{fmt_coder, LzmaAction};
+use crate::{fmt_coder, CheckNotice, DecoderOptions, LzmaAction};
 
 use super::block::{BlockDecoder, DataDecoder};
 use super::container::{MAX_BLOCK_HEADER_SIZE, STREAM_HEADER_SIZE};
-use super::decoder_options::DecoderOptions;
 use super::index::IndexCheck;
-use super::parse::{
-    block_header_size, parse_block_header, BlockHeader, FieldBuffer, StreamFlags, StreamFooter,
-};
-use super::Check;
-
-/// Memory that the decoder uses without a block. It is enough for the decoder itself, if it is on the
-/// heap, and for the list of filters in a block header.
-const BASE_MEMORY: u64 = 1 << 12;
-
-/// Why [`Decoder::process`] has stopped after a stream header.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CheckNotice {
-    /// The stream has no integrity check.
-    NoCheck,
-    /// The stream has a check with this reserved ID. The data is decoded, but not verified.
-    UnsupportedCheck(u8),
-    /// The stream has a check with this ID.
-    Check(u8),
-}
+use super::parse::{block_header_size, parse_block_header, BlockHeader, StreamFlags, StreamFooter};
 
 /// The part of the input that comes next.
 // A decoder has only one stage, so its size does not matter.
@@ -193,7 +174,7 @@ impl Decoder {
     /// Returns the check ID of the current stream, or `None` before the end of the first stream header.
     ///
     /// After the end of a stream this is its check ID until the next header is read. See
-    /// [`Check::from_id`].
+    /// [`Check::from_id`](super::Check::from_id).
     pub fn check_id(&self) -> Option<u8> {
         self.container.flags.map(|flags| flags.check_id)
     }
@@ -210,10 +191,7 @@ impl Decoder {
     /// Returns [`Error::MemoryLimit`] if `limit` is less than [`Self::memory_usage`]. The old limit
     /// stays then.
     pub fn set_memory_limit(&mut self, limit: u64) -> Result<()> {
-        let required = self.memory_usage();
-        if limit < required {
-            return Err(Error::MemoryLimit { required, limit });
-        }
+        check_memory_limit(self.memory_usage(), limit)?;
         self.options.memory_limit = limit;
         Ok(())
     }
@@ -221,8 +199,9 @@ impl Decoder {
     /// Returns how much memory in bytes the decoder uses for the current block or keeps from the last
     /// one.
     ///
-    /// After [`Error::MemoryLimit`] this is the memory that the next block needs. The number is the most
-    /// that the decoder requests. It does not include the overhead of the system allocator.
+    /// After [`Error::MemoryLimit`] this is the memory that the next block needs. The same is true after a
+    /// failed allocation for a block, until [`Self::reset`] is called. The number is the most that the
+    /// decoder requests. It does not include the overhead of the system allocator.
     pub fn memory_usage(&self) -> u64 {
         self.container.memory_usage()
     }
@@ -343,7 +322,7 @@ impl Container {
                 self.flags = Some(flags);
                 self.index = IndexCheck::new();
                 self.stage = Stage::BlockOrIndex;
-                self.notice = check_notice(options, flags.check_id);
+                self.notice = options.check_notice(flags.check_id);
                 return Ok(self.notice.map(|_| StepState::Paused));
             }
             Stage::BlockOrIndex => {
@@ -363,9 +342,7 @@ impl Container {
             }
             Stage::BlockStart(header) => {
                 let required = required_memory(header);
-                let limit = options.memory_limit;
-                if required > limit {
-                    let error = Error::MemoryLimit { required, limit };
+                if let Err(error) = check_memory_limit(required, options.memory_limit) {
                     return Ok(Some(StepState::Blocked(error)));
                 }
                 let block =
@@ -416,17 +393,6 @@ impl Container {
 /// Returns the memory that a decoder needs for a block with this header.
 pub(super) fn required_memory(header: &BlockHeader) -> u64 {
     BASE_MEMORY + DataDecoder::required_memory(header)
-}
-
-/// Returns the notice for a stream with this check, if the caller wants to know about it.
-fn check_notice(options: &DecoderOptions, check_id: u8) -> Option<CheckNotice> {
-    match Check::from_id(check_id) {
-        Some(Check::None) if options.tell_no_check => Some(CheckNotice::NoCheck),
-        None if options.tell_unsupported_check => Some(CheckNotice::UnsupportedCheck(check_id)),
-        _ => options
-            .tell_any_check
-            .then_some(CheckNotice::Check(check_id)),
-    }
 }
 
 #[cfg(test)]

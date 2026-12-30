@@ -1,8 +1,9 @@
 //! Safe, high-level wrappers around the official `LZMA SDK`.
 //!
-//! Every format has a streaming encoder and a decoder with the same methods. [`Stream`] creates all of
-//! them. The modules [`lzma`], [`lzma2`], [`xz`] and [`alone`] have the types of one format with their
-//! options.
+//! Every format has a streaming decoder, and every format except `.lz` has an encoder with the same
+//! methods. [`Stream`] creates all of them. The modules [`lzma`], [`lzma2`], [`xz`], [`alone`] and
+//! [`lzip`] have the types of one format with their options, and [`auto`] has a decoder that detects the
+//! format.
 //!
 //! # Highlights
 //!
@@ -79,6 +80,8 @@
 //!   how much memory an encoder needs.
 //! - [`Decoder`] reads `.xz` files in the same way with every SDK version. [`DecoderOptions`] sets a
 //!   memory limit, how many streams to read and what to do with integrity checks.
+//! - [`LzipDecoder`] reads `.lz` files, and [`AutoDecoder`] finds out if a file is an `.xz`, `.lz` or
+//!   `.lzma` file. They have the same options.
 //! - [`FileInfoDecoder`] reads the indexes of an `.xz` file without decoding the data, and
 //!   [`FileIndex`] lists its streams and blocks. [`xz::BlockHeader`] reads the header of a block.
 //! - The vendored SDK itself is built in single-thread mode, so options such as
@@ -89,12 +92,15 @@ use std::fmt;
 
 pub mod alone;
 pub mod archive;
+pub mod auto;
 mod chain;
 pub mod checksum;
 mod decode;
+mod decoder_options;
 mod encode;
 pub mod error;
 pub mod filter;
+pub mod lzip;
 pub mod lzma;
 pub mod lzma2;
 pub mod stream;
@@ -104,9 +110,12 @@ pub mod xz;
 
 pub use alone::{Decoder as AloneDecoder, Encoder as AloneEncoder, LZMA_ALONE_HEADER_SIZE};
 pub use archive::{Archive, ArchiveEntry, ArchiveLimits};
+pub use auto::{Decoder as AutoDecoder, Format};
 pub use checksum::{crc64, sha256, Crc64, Sha256};
+pub use decoder_options::{CheckNotice, DecoderOptions};
 pub use error::{Error, Result};
 pub use filter::{BranchConverter, BranchFilter, BranchMode, DeltaFilter, Filter};
+pub use lzip::Decoder as LzipDecoder;
 pub use lzma::{
     LzmaAction, LzmaOptions, LzmaOptionsBuilder, LzmaProps, Preset, RawDecoder, RawEncoder,
     LZMA_PROPS_SIZE,
@@ -114,8 +123,8 @@ pub use lzma::{
 pub use lzma2::{Lzma2Decoder, Lzma2Encoder, Lzma2Options, Lzma2OptionsBuilder, Lzma2Property};
 pub use stream::Stream;
 pub use xz::{
-    CheckNotice, Decoder, DecoderOptions, Encoder, FileIndex, FileInfoDecoder, FileInfoStatus,
-    IndexDecoder, ThreadedEncoder, ThreadedOptions, XzCompressedData, XzOptions, XzOptionsBuilder,
+    Decoder, Encoder, FileIndex, FileInfoDecoder, FileInfoStatus, IndexDecoder, ThreadedEncoder,
+    ThreadedOptions, XzCompressedData, XzOptions, XzOptionsBuilder,
 };
 
 #[cfg(test)]

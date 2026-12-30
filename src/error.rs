@@ -44,7 +44,7 @@ pub enum Error {
     Thread,
     /// The SDK detected an archive-level error while decoding container data.
     Archive,
-    /// The input is not a recognized archive or not an `.xz` file.
+    /// The input is not a recognized archive, or it is not a file of the format that the decoder reads.
     NoArchive,
     /// A buffer size overflowed `usize`, or a stream would be larger than its format allows.
     SizeOverflow,

@@ -2,9 +2,13 @@
 
 use std::fmt;
 
+use crate::decode::{check_memory_limit, FieldBuffer, Progress, Step, StepState, BASE_MEMORY};
 use crate::error::{invalid_option, Error, Result};
-use crate::lzma::StreamEnd;
-use crate::{fmt_coder, LzmaAction, LzmaOptions, LzmaProps, RawDecoder, RawEncoder};
+use crate::lzma::{SdkDecoder, StreamEnd};
+use crate::xz::Check;
+use crate::{
+    fmt_coder, CheckNotice, DecoderOptions, LzmaAction, LzmaOptions, LzmaProps, RawEncoder,
+};
 
 /// Size of the legacy `.lzma` header in bytes.
 pub const LZMA_ALONE_HEADER_SIZE: usize = 1 + 4 + 8;
@@ -13,6 +17,9 @@ const UNKNOWN_UNCOMPRESSED_SIZE: u64 = u64::MAX;
 
 /// Largest sum of `lc` and `lp` that `xz` accepts.
 const MAX_LC_LP: u32 = 4;
+
+/// Known sizes from here on are a sign that a file is not a `.lzma` file.
+const FIRST_UNLIKELY_SIZE: u64 = 1 << 38;
 
 /// Streaming `.lzma` encoder built on top of the raw-LZMA encoder.
 ///
@@ -83,22 +90,79 @@ impl fmt::Debug for Encoder {
     }
 }
 
+/// The part of the input that comes next.
+enum Stage {
+    /// The first byte of the header.
+    Properties,
+    DictSize(LzmaProps),
+    UncompressedSize(LzmaProps),
+    /// A stream whose header was read, but which needs memory.
+    Start(LzmaProps, StreamEnd),
+    Data,
+    /// The end of the input, where nothing may follow.
+    InputEnd,
+    End,
+}
+
 /// Incremental `.lzma` decoder.
+///
+/// It accepts any dictionary size, and `lc` and `lp` with a sum of more than 4, which `xz` refuses.
+///
+/// # Data after the stream
+///
+/// The decoder is finished at the end of the stream and does not consume what follows. If the header
+/// has the size of the data, an end marker after the data is a part of the stream.
 pub struct Decoder {
-    header: Vec<u8>,
-    inner: Option<RawDecoder>,
-    /// Error found before `inner` was set.
-    error: Option<Error>,
+    options: DecoderOptions,
+    progress: Progress,
+    container: Container,
 }
 
 impl Decoder {
-    /// Creates a new `.lzma` decoder.
+    /// Creates a new `.lzma` decoder without a memory limit.
     pub fn new() -> Result<Self> {
+        Self::with_memory_limit(u64::MAX)
+    }
+
+    /// Creates a new `.lzma` decoder that may request at most `limit` bytes of memory. `u64::MAX` means
+    /// no limit.
+    ///
+    /// The memory is allocated when the header is read. See [`Self::set_memory_limit`].
+    ///
+    /// # Errors
+    ///
+    /// At present this does not fail. If the allocation fails, [`Self::process`] returns
+    /// [`Error::Mem`].
+    pub fn with_memory_limit(limit: u64) -> Result<Self> {
+        let options = DecoderOptions::new()
+            .with_memory_limit(limit)
+            .with_concatenated(false);
         Ok(Self {
-            header: Vec::with_capacity(LZMA_ALONE_HEADER_SIZE),
-            inner: None,
-            error: None,
+            options,
+            progress: Progress::default(),
+            container: Container::new(false),
         })
+    }
+
+    /// Creates a decoder for a file that has no other known format.
+    ///
+    /// It refuses headers that `.lzma` files rarely have, and stops after the first byte if `options` ask
+    /// for a notice about the missing check. If they accept several streams, nothing may follow after the
+    /// stream.
+    pub(crate) fn for_unknown_file(options: DecoderOptions) -> Self {
+        Self {
+            options,
+            progress: Progress::default(),
+            container: Container::new(true),
+        }
+    }
+
+    /// Resets the decoder so it can process a new `.lzma` file, also after an error.
+    ///
+    /// The last memory limit stays. The memory of the last stream is kept for the next one.
+    pub fn reset(&mut self) {
+        self.container.reset();
+        self.progress.reset(None);
     }
 
     /// Decodes the next chunk of `.lzma` input into `output`.
@@ -109,79 +173,92 @@ impl Decoder {
     ///
     /// # Errors
     ///
-    /// Returns an error if the header or the data is corrupted, or [`Error::Param`] if `action` is a
-    /// flushing action.
+    /// Errors in the input are:
     ///
-    /// With [`LzmaAction::Finish`] a call that can neither consume input nor write output before
-    /// the end of the stream fails with [`Error::InputEof`] if the stream is truncated, or with
-    /// [`Error::OutputEof`] if `output` is empty and there is more to write. These two errors do not
-    /// change the decoder.
+    /// - [`Error::NoArchive`] if the first byte is not valid, so this is not a `.lzma` file
+    /// - [`Error::Data`] if the data is damaged
+    /// - [`Error::Mem`] if the allocation of the dictionary has failed
     ///
-    /// After any other error, including a failed allocation of the dictionary, every call returns
-    /// the same error. Create a new decoder to try again. If a call uses input after the header or
-    /// writes output before it finds the error, it returns `Ok` with the counts, and the next call
-    /// returns the error.
+    /// After one of them every call returns the same error until [`Self::reset`] is called.
+    ///
+    /// The errors that follow do not change the decoder:
+    ///
+    /// - [`Error::MemoryLimit`] if the stream needs more memory than the limit. Go on after
+    ///   [`Self::set_memory_limit`]
+    /// - [`Error::InputEof`] with [`LzmaAction::Finish`] if the input is truncated
+    /// - [`Error::OutputEof`] with [`LzmaAction::Finish`] if `output` is empty and there is more to
+    ///   write
+    /// - [`Error::Param`] for an action that only encoders have
+    ///
+    /// If a call uses input or writes output before it finds an error, it returns `Ok` with the counts,
+    /// and the next call returns the error.
     ///
     /// With SDK 9.20 the number of bytes decoded before damaged data depends on the buffer sizes.
     /// Before SDK 23.01 the input count may leave out the input used just before damaged data.
+    ///
+    /// If the input is truncated, the output may lack the last literal or match, which is at most 273
+    /// bytes. The SDK can ask for more input before it writes them.
     pub fn process(
         &mut self,
         input: &[u8],
         output: &mut [u8],
         action: LzmaAction,
     ) -> Result<(usize, usize)> {
-        if action.is_flush() {
-            return Err(Error::Param);
-        }
-
-        if let Some(error) = &self.error {
-            return Err(error.clone());
-        }
-
-        if let Some(inner) = &mut self.inner {
-            return inner.process(input, output, action);
-        }
-
-        let needed = LZMA_ALONE_HEADER_SIZE.saturating_sub(self.header.len());
-        if input.len() < needed {
-            if action.is_finish() {
-                return Err(Error::InputEof);
-            }
-            self.header.extend_from_slice(input);
-            return Ok((input.len(), 0));
-        }
-
-        let (header_part, payload) = input.split_at(needed);
-        let mut header = [0_u8; LZMA_ALONE_HEADER_SIZE];
-        header[..self.header.len()].copy_from_slice(&self.header);
-        header[self.header.len()..].copy_from_slice(header_part);
-
-        match start_decoding(&header, payload, output, action) {
-            Ok((inner, consumed, written)) => {
-                self.header.extend_from_slice(header_part);
-                self.inner = Some(inner);
-                Ok((needed + consumed, written))
-            }
-            Err(error) => {
-                self.error = Some(error.clone());
-                Err(error)
-            }
-        }
+        let container = &mut self.container;
+        let options = &self.options;
+        container.notice = None;
+        self.progress
+            .process(input, output, action, |input, output| {
+                container.decode(options, input, output, action)
+            })
     }
 
     /// Returns `true` once the decoder has finished the current stream.
     pub fn is_finished(&self) -> bool {
-        self.inner.as_ref().is_some_and(RawDecoder::is_finished)
+        self.progress.is_finished()
+    }
+
+    pub(crate) fn check_notice(&self) -> Option<CheckNotice> {
+        self.container.notice
+    }
+
+    /// Returns the memory limit in bytes. `u64::MAX` means no limit.
+    pub fn memory_limit(&self) -> u64 {
+        self.options.memory_limit
+    }
+
+    /// Changes the memory limit, at any time. `u64::MAX` means no limit.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::MemoryLimit`] if `limit` is less than [`Self::memory_usage`]. The old limit
+    /// stays then.
+    pub fn set_memory_limit(&mut self, limit: u64) -> Result<()> {
+        check_memory_limit(self.memory_usage(), limit)?;
+        self.options.memory_limit = limit;
+        Ok(())
+    }
+
+    /// Returns how much memory in bytes the decoder uses for the current stream or keeps from the last
+    /// one.
+    ///
+    /// After [`Error::MemoryLimit`] this is the memory that the stream needs. The same is true after a
+    /// failed allocation of the dictionary, until [`Self::reset`] is called. The number is the most that
+    /// the decoder requests. It does not include the overhead of the system allocator. If the header has
+    /// a size of the data that is smaller than the dictionary, the decoder uses a dictionary of this
+    /// size.
+    pub fn memory_usage(&self) -> u64 {
+        self.container.memory_usage()
     }
 
     /// Returns the total number of encoded bytes consumed so far.
     pub fn total_in(&self) -> u64 {
-        self.header.len() as u64 + self.inner.as_ref().map_or(0, RawDecoder::total_in)
+        self.progress.total_in()
     }
 
     /// Returns the total number of decoded bytes produced so far.
     pub fn total_out(&self) -> u64 {
-        self.inner.as_ref().map_or(0, RawDecoder::total_out)
+        self.progress.total_out()
     }
 }
 
@@ -192,29 +269,154 @@ impl fmt::Debug for Decoder {
     }
 }
 
-/// Creates the decoder described by `header` and decodes the first chunk of `payload` with it.
-///
-/// Returns the decoder with the number of payload bytes consumed and output bytes written.
-fn start_decoding(
-    header: &[u8; LZMA_ALONE_HEADER_SIZE],
-    payload: &[u8],
-    output: &mut [u8],
-    action: LzmaAction,
-) -> Result<(RawDecoder, usize, usize)> {
-    let header = decode_header(header)?;
-    let end = match header.uncompressed_size {
-        Some(size) => StreamEnd::Size(size),
-        None => StreamEnd::Marker,
-    };
-    let mut decoder = RawDecoder::with_end(&header.props, end)?;
+/// The parser of the header and the end of the file.
+struct Container {
+    /// Whether to refuse headers that are valid but unlikely.
+    is_strict: bool,
+    stage: Stage,
+    field: FieldBuffer<8>,
+    data: SdkDecoder,
+    notice: Option<CheckNotice>,
+}
 
-    // The header is progress even if there is nothing to decode yet.
-    if payload.is_empty() {
-        return Ok((decoder, 0, 0));
+impl Container {
+    fn new(is_strict: bool) -> Self {
+        Self {
+            is_strict,
+            stage: Stage::Properties,
+            field: FieldBuffer::new(),
+            data: SdkDecoder::new(),
+            notice: None,
+        }
     }
 
-    let (consumed, written) = decoder.process(payload, output, action)?;
-    Ok((decoder, consumed, written))
+    fn reset(&mut self) {
+        self.stage = Stage::Properties;
+        self.field.clear();
+        self.notice = None;
+    }
+
+    fn memory_usage(&self) -> u64 {
+        match &self.stage {
+            Stage::Start(props, _) => BASE_MEMORY + SdkDecoder::required_memory(props),
+            _ => BASE_MEMORY + self.data.memory_usage(),
+        }
+    }
+
+    /// Decodes until the input or the output ends or the caller must know something.
+    fn decode(
+        &mut self,
+        options: &DecoderOptions,
+        input: &[u8],
+        output: &mut [u8],
+        action: LzmaAction,
+    ) -> Step {
+        let mut rest = input;
+        let mut written = 0;
+        let state = loop {
+            if matches!(self.stage, Stage::Data) {
+                let step = self.data.decode(rest, &mut output[written..], action);
+                rest = &rest[step.consumed..];
+                written += step.written;
+                if step.state != StepState::Finished {
+                    break step.state;
+                }
+                self.stage = if options.concatenated {
+                    Stage::InputEnd
+                } else {
+                    Stage::End
+                };
+            }
+            match self.read_field(options, &mut rest, action.is_finish()) {
+                Ok(None) => {}
+                Ok(Some(state)) => break state,
+                Err(error) => break StepState::Failed(error),
+            }
+        };
+        Step {
+            consumed: input.len() - rest.len(),
+            written,
+            state,
+        }
+    }
+
+    /// Reads the field of the current stage, which has no output. Returns `None` if the next stage can
+    /// start.
+    fn read_field(
+        &mut self,
+        options: &DecoderOptions,
+        input: &mut &[u8],
+        is_last_input: bool,
+    ) -> Result<Option<StepState>> {
+        self.stage = match &mut self.stage {
+            Stage::Properties => {
+                let Some((first, rest)) = input.split_first() else {
+                    return Ok(Some(StepState::InProgress));
+                };
+                let props =
+                    LzmaProps::decode(&[*first, 0, 0, 0, 0]).map_err(|_| Error::NoArchive)?;
+                if self.is_strict && props.lc().get() + props.lp().get() > MAX_LC_LP {
+                    return Err(Error::NoArchive);
+                }
+                *input = rest;
+                self.stage = Stage::DictSize(props);
+                self.notice = options.check_notice(Check::None.id());
+                return Ok(self.notice.map(|_| StepState::Paused));
+            }
+            Stage::DictSize(props) => {
+                let size = self.field.fill(input, 4);
+                let Some(size) = size.and_then(|size| size.first_chunk()) else {
+                    return Ok(Some(StepState::InProgress));
+                };
+                let size = u32::from_le_bytes(*size);
+                if self.is_strict && round_dict_size(size) != size {
+                    return Err(Error::NoArchive);
+                }
+                Stage::UncompressedSize(with_dict_size(props, size)?)
+            }
+            Stage::UncompressedSize(props) => {
+                let size = self.field.fill(input, 8);
+                let Some(size) = size.and_then(|size| size.first_chunk()) else {
+                    return Ok(Some(StepState::InProgress));
+                };
+                match u64::from_le_bytes(*size) {
+                    UNKNOWN_UNCOMPRESSED_SIZE => Stage::Start(*props, StreamEnd::Marker),
+                    size if self.is_strict && size >= FIRST_UNLIKELY_SIZE => {
+                        return Err(Error::NoArchive);
+                    }
+                    size => {
+                        // No match can go back further than the start of the data.
+                        let dict_size = u32::try_from(size)
+                            .map_or(props.dict_size(), |size| size.min(props.dict_size()));
+                        Stage::Start(with_dict_size(props, dict_size)?, StreamEnd::Size(size))
+                    }
+                }
+            }
+            Stage::Start(props, end) => {
+                let required = BASE_MEMORY + SdkDecoder::required_memory(props);
+                if let Err(error) = check_memory_limit(required, options.memory_limit) {
+                    return Ok(Some(StepState::Blocked(error)));
+                }
+                self.data.start(props, *end)?;
+                Stage::Data
+            }
+            Stage::Data => return Ok(None),
+            Stage::InputEnd => match (input.is_empty(), is_last_input) {
+                (false, _) => return Err(Error::Data),
+                (true, false) => return Ok(Some(StepState::InProgress)),
+                (true, true) => Stage::End,
+            },
+            Stage::End => return Ok(Some(StepState::Finished)),
+        };
+        Ok(None)
+    }
+}
+
+/// Returns the properties with this dictionary size, or with the smallest one of the SDK if `size` is
+/// less. `liblzma` reads files with such a size too.
+fn with_dict_size(props: &LzmaProps, size: u32) -> Result<LzmaProps> {
+    let size = size.max(LzmaOptions::MIN_DICT_SIZE);
+    LzmaProps::new(props.lc(), props.lp(), props.pb(), size)
 }
 
 /// Returns the header of a stream of unknown size.
@@ -245,37 +447,6 @@ fn round_dict_size(size: u32) -> u32 {
     }
 }
 
-struct AloneHeader {
-    props: LzmaProps,
-    uncompressed_size: Option<u64>,
-}
-
-fn decode_header(header: &[u8; LZMA_ALONE_HEADER_SIZE]) -> Result<AloneHeader> {
-    let mut props = [0u8; crate::LZMA_PROPS_SIZE];
-    props.copy_from_slice(&header[..crate::LZMA_PROPS_SIZE]);
-    let props = LzmaProps::decode(&props)?;
-
-    let dict_size = props.dict_size();
-    if dict_size == 0 {
-        return Err(invalid_option(
-            "dict_size".into(),
-            "expected a non-zero dictionary size".into(),
-        ));
-    }
-
-    let uncompressed_size = u64::from_le_bytes(
-        header[crate::LZMA_PROPS_SIZE..]
-            .try_into()
-            .expect("fixed-size length"),
-    );
-
-    Ok(AloneHeader {
-        props,
-        uncompressed_size: (uncompressed_size != UNKNOWN_UNCOMPRESSED_SIZE)
-            .then_some(uncompressed_size),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::{encode_header, round_dict_size, Decoder, Encoder, LZMA_ALONE_HEADER_SIZE};
@@ -283,7 +454,7 @@ mod tests {
     use crate::encode::testing::{mixed, run_stream};
     use crate::encode::LzmaEnc;
     use crate::lzma::{EndMarkerMode, LiteralContextBits, LiteralPosBits};
-    use crate::test_alloc::without_memory;
+    use crate::test_alloc::{measure_memory, without_memory};
     use crate::{LzmaAction, LzmaOptions, Preset, RawEncoder};
 
     #[test]
@@ -314,10 +485,12 @@ mod tests {
     fn rejects_truncated_header_on_finish() {
         let mut decoder = Decoder::new().unwrap();
         let mut output = vec![0u8; 16];
-        let err = decoder
-            .process(&[0u8; 4], &mut output, LzmaAction::Finish)
-            .unwrap_err();
-        assert_eq!(err, crate::Error::InputEof);
+        let result = decoder.process(&[0u8; 4], &mut output, LzmaAction::Finish);
+        assert_eq!(result, Ok((4, 0)));
+        for _ in 0..2 {
+            let result = decoder.process(&[], &mut output, LzmaAction::Finish);
+            assert_eq!(result, Err(crate::Error::InputEof));
+        }
     }
 
     #[test]
@@ -574,14 +747,104 @@ mod tests {
             .unwrap();
         assert_eq!(consumed, 4);
 
+        // The rest of the header is progress, so the error comes with the next call.
         let rest = &encoded[4..];
         let result = without_memory(|| decoder.process(rest, &mut output, LzmaAction::Finish));
-        assert_eq!(result, Err(crate::Error::Mem));
-        assert_eq!(decoder.total_in(), 4);
+        assert_eq!(result, Ok((LZMA_ALONE_HEADER_SIZE - 4, 0)));
 
-        let result = decoder.process(rest, &mut output, LzmaAction::Finish);
-        assert_eq!(result, Err(crate::Error::Mem));
-        assert_eq!(decoder.total_in(), 4);
+        let rest = &encoded[LZMA_ALONE_HEADER_SIZE..];
+        for _ in 0..2 {
+            let result = decoder.process(rest, &mut output, LzmaAction::Finish);
+            assert_eq!(result, Err(crate::Error::Mem));
+        }
+        assert_eq!(decoder.total_in(), LZMA_ALONE_HEADER_SIZE as u64);
         assert!(!decoder.is_finished());
+
+        decoder.reset();
+        let result = decoder.process(&encoded, &mut output, LzmaAction::Finish);
+        assert_eq!(result, Ok((encoded.len(), 13)));
+    }
+
+    /// Decodes a whole file and drops the output, so that only the decoder needs memory.
+    fn decode_without_output(decoder: &mut Decoder, input: &[u8]) -> Result<u64, crate::Error> {
+        let mut buffer = [0; 1000];
+        let mut offset = 0;
+        while !decoder.is_finished() {
+            let result = decoder.process(&input[offset..], &mut buffer, LzmaAction::Finish);
+            offset += result?.0;
+        }
+        Ok(decoder.total_out())
+    }
+
+    /// Returns `data` as a file without its size in the header. The decoder does not check the
+    /// dictionary size, so the header can have any.
+    fn compress(data: &[u8], (lc, lp): (u32, u32), dict_size: u32) -> Vec<u8> {
+        let options = LzmaOptions::builder()
+            .dict_size(1 << 12)
+            .unwrap()
+            .literal_context_bits(LiteralContextBits::new(lc).unwrap())
+            .literal_pos_bits(LiteralPosBits::new(lp).unwrap())
+            .end_marker(EndMarkerMode::Enabled)
+            .build();
+        let mut encoder = RawEncoder::with_header(options, encode_header).unwrap();
+        let mut file = run_stream(data, 5000, 5000, |input, output, action| {
+            let result = encoder.process(input, output, action);
+            (result, encoder.is_finished())
+        });
+        file[1..5].copy_from_slice(&dict_size.to_le_bytes());
+        file
+    }
+
+    #[test]
+    fn the_memory_usage_is_the_most_that_the_decoder_requests() {
+        let data = b"not much data ".repeat(500);
+        for literal_bits in [(0, 0), (3, 0), (4, 0), (8, 4)] {
+            for dict_size in [1 << 12, 5000, 1 << 16, (1 << 22) + 1, 1 << 24] {
+                let unknown_size = compress(&data, literal_bits, dict_size);
+                let mut known_size = unknown_size.clone();
+                known_size[5..13].copy_from_slice(&(data.len() as u64).to_le_bytes());
+
+                let [unknown_usage, known_usage] = [unknown_size, known_size].map(|file| {
+                    let (usage, used) = measure_memory(|| {
+                        let mut decoder = Box::new(Decoder::new().unwrap());
+                        let result = decode_without_output(&mut decoder, &file);
+                        assert_eq!(result, Ok(data.len() as u64));
+                        decoder.memory_usage()
+                    });
+                    assert!(used <= usage, "{used} is more than {usage}");
+                    // SDK 9.20 does not round the size of the dictionary up.
+                    let rounding = if dict_size < 1 << 22 { 0 } else { 1 << 20 };
+                    assert!(used + rounding + (1 << 13) >= usage, "{used} of {usage}");
+                    usage
+                });
+                assert!(known_usage <= unknown_usage);
+                if dict_size > 1 << 13 {
+                    let saved = unknown_usage - known_usage;
+                    assert!(saved >= u64::from(dict_size) - (1 << 13), "{dict_size}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn files_never_need_memory_for_two_decoders() {
+        let data = b"not much data ".repeat(500);
+        // A large dictionary with few probabilities, and the other way round.
+        let files = [((0, 0), 1 << 23), ((8, 4), 1 << 12)];
+        let files = files.map(|(literal_bits, size)| compress(&data, literal_bits, size));
+        let usages = files.each_ref().map(|file| {
+            let mut decoder = Decoder::new().unwrap();
+            decode_without_output(&mut decoder, file).unwrap();
+            decoder.memory_usage()
+        });
+        let ((), used) = measure_memory(|| {
+            let mut decoder = Decoder::new().unwrap();
+            for file in files.iter().chain(&files) {
+                decode_without_output(&mut decoder, file).unwrap();
+                decoder.reset();
+            }
+        });
+        let limit = usages[0].max(usages[1]);
+        assert!(used <= limit, "{used} is more than {limit}");
     }
 }

@@ -6,9 +6,9 @@ use std::path::Path;
 use lzma_sdk::alone::LZMA_ALONE_HEADER_SIZE;
 use lzma_sdk::lzma::EndMarkerMode;
 use lzma_sdk::{
-    AloneDecoder, AloneEncoder, BranchFilter, Decoder, Encoder, Error, Filter, Lzma2Decoder,
-    Lzma2Encoder, Lzma2Options, Lzma2Property, LzmaAction, LzmaOptions, LzmaProps, RawDecoder,
-    RawEncoder, XzOptions,
+    AloneDecoder, AloneEncoder, AutoDecoder, BranchFilter, Decoder, Encoder, Error, Filter,
+    LzipDecoder, Lzma2Decoder, Lzma2Encoder, Lzma2Options, Lzma2Property, LzmaAction, LzmaOptions,
+    LzmaProps, RawDecoder, RawEncoder, XzOptions,
 };
 
 const DICT_SIZE: u32 = 1 << 12;
@@ -31,6 +31,8 @@ enum AnyDecoder {
     Lzma2(Lzma2Decoder),
     Xz(Box<Decoder>),
     Alone(AloneDecoder),
+    Lzip(LzipDecoder),
+    Auto(Box<AutoDecoder>),
 }
 
 impl AnyDecoder {
@@ -45,6 +47,8 @@ impl AnyDecoder {
             Self::Lzma2(decoder) => decoder.process(input, output, action),
             Self::Xz(decoder) => decoder.process(input, output, action),
             Self::Alone(decoder) => decoder.process(input, output, action),
+            Self::Lzip(decoder) => decoder.process(input, output, action),
+            Self::Auto(decoder) => decoder.process(input, output, action),
         }
     }
 
@@ -54,6 +58,8 @@ impl AnyDecoder {
             Self::Lzma2(decoder) => decoder.is_finished(),
             Self::Xz(decoder) => decoder.is_finished(),
             Self::Alone(decoder) => decoder.is_finished(),
+            Self::Lzip(decoder) => decoder.is_finished(),
+            Self::Auto(decoder) => decoder.is_finished(),
         }
     }
 
@@ -63,6 +69,8 @@ impl AnyDecoder {
             Self::Lzma2(decoder) => (decoder.total_in(), decoder.total_out()),
             Self::Xz(decoder) => (decoder.total_in(), decoder.total_out()),
             Self::Alone(decoder) => (decoder.total_in(), decoder.total_out()),
+            Self::Lzip(decoder) => (decoder.total_in(), decoder.total_out()),
+            Self::Auto(decoder) => (decoder.total_in(), decoder.total_out()),
         }
     }
 }
@@ -72,6 +80,9 @@ enum Format {
     Lzma2(Lzma2Property, &'static [Filter]),
     Xz,
     Alone,
+    Lzip,
+    /// A file of one of the three formats above, for the decoder that detects them.
+    Auto,
 }
 
 struct Sample {
@@ -79,19 +90,23 @@ struct Sample {
     format: Format,
     compressed: Vec<u8>,
     payload: Vec<u8>,
-    /// Size of the first stream, if padding and a second one follow.
+    /// Size of the first stream, if a second one follows.
     first_stream_len: Option<usize>,
 }
 
 impl Sample {
     /// The result of decoding only the first `len` bytes.
     fn result_of_prefix(&self, len: usize) -> Result<(), Error> {
-        let padding = self
+        let len_after_first = self
             .first_stream_len
             .and_then(|stream_len| len.checked_sub(stream_len));
-        match padding {
-            Some(0 | 4) => Ok(()),
-            Some(1..=3) => Err(Error::Data),
+        let is_xz = self.compressed.first() == Some(&0xfd);
+        match len_after_first {
+            Some(0) => Ok(()),
+            // The padding between `.xz` streams, or the magic bytes of an `.lz` member.
+            Some(4) if is_xz => Ok(()),
+            Some(1..=3) if is_xz => Err(Error::Data),
+            Some(1..=3) => Ok(()),
             _ => Err(Error::InputEof),
         }
     }
@@ -114,6 +129,8 @@ impl Sample {
             }
             Format::Xz => AnyDecoder::Xz(Box::new(Decoder::new().unwrap())),
             Format::Alone => AnyDecoder::Alone(AloneDecoder::new().unwrap()),
+            Format::Lzip => AnyDecoder::Lzip(LzipDecoder::new().unwrap()),
+            Format::Auto => AnyDecoder::Auto(Box::new(AutoDecoder::new().unwrap())),
         }
     }
 }
@@ -160,10 +177,12 @@ fn decode(
             Ok((consumed, written)) => {
                 offset += consumed;
                 output.extend_from_slice(&buffer[..written]);
-                if decoder.is_finished() && offset == input.len() {
+                // An `.lz` decoder is finished before other data.
+                let is_progress = consumed != 0 || written != 0;
+                if decoder.is_finished() && (offset == input.len() || !is_progress) {
                     break Ok(());
                 }
-                assert!(consumed != 0 || written != 0, "no progress and no error");
+                assert!(is_progress, "no progress and no error");
             }
             Err(error) => break Err(error),
         }
@@ -245,14 +264,28 @@ fn compress_alone(payload: &[u8]) -> Vec<u8> {
     encode_all(payload, |i, o, action| encoder.process(i, o, action))
 }
 
+fn compress_lzip(payload: &[u8]) -> Vec<u8> {
+    let (_, data) = compress_raw(payload, EndMarkerMode::Enabled);
+    [
+        // Version 1 and a dictionary of 2^12 bytes.
+        &b"LZIP\x01\x0c"[..],
+        &data,
+        &lzma_sdk::crc32(payload).to_le_bytes(),
+        &(payload.len() as u64).to_le_bytes(),
+        &(data.len() as u64 + 26).to_le_bytes(),
+    ]
+    .concat()
+}
+
 fn samples_of(name: &str, payload: &[u8]) -> Vec<Sample> {
     let xz = compress_xz(payload, XzOptions::default());
-    let two_streams = Sample {
-        name: format!(".xz with two streams, {name}"),
-        format: Format::Xz,
-        compressed: [xz.as_slice(), &[0; 4], &xz].concat(),
+    let lzip = compress_lzip(payload);
+    let two_streams = |format_name: &str, format, first: &[u8], padding: &[u8]| Sample {
+        name: format!("{format_name} with two streams, {name}"),
+        format,
+        compressed: [first, padding, first].concat(),
         payload: [payload, payload].concat(),
-        first_stream_len: Some(xz.len()),
+        first_stream_len: Some(first.len()),
     };
 
     let sample = |format_name: &str, format, compressed, payload: &[u8]| Sample {
@@ -265,8 +298,18 @@ fn samples_of(name: &str, payload: &[u8]) -> Vec<Sample> {
 
     let mut samples = vec![
         sample(".lzma", Format::Alone, compress_alone(payload), payload),
+        two_streams(".xz", Format::Xz, &xz, &[0; 4]),
+        two_streams(".lz", Format::Lzip, &lzip, &[]),
+        two_streams("detected .xz", Format::Auto, &xz, &[0; 4]),
+        two_streams("detected .lz", Format::Auto, &lzip, &[]),
+        sample(
+            "detected .lzma",
+            Format::Auto,
+            compress_alone(payload),
+            payload,
+        ),
+        sample(".lz", Format::Lzip, lzip, payload),
         sample(".xz", Format::Xz, xz, payload),
-        two_streams,
     ];
 
     for (raw_name, lzma2_name, filters) in [
@@ -325,6 +368,11 @@ fn small_samples() -> Vec<Sample> {
     samples.extend(samples_of("noise", &noise(100)));
     samples.extend(samples_of("zeros", &[0; 600]));
     samples.push(zero_bits());
+    samples.push(Sample {
+        name: "detected .lzma with zero bits".into(),
+        format: Format::Auto,
+        ..zero_bits()
+    });
     samples
 }
 
@@ -438,8 +486,9 @@ fn streams_decode_with_buffer_sizes_that_change_between_calls() {
 #[test]
 fn bytes_after_the_end_of_the_stream_are_not_consumed() {
     let mut samples = small_samples();
-    // After an `.xz` stream only padding or another stream may follow.
-    samples.retain(|sample| !matches!(sample.format, Format::Xz));
+    // After an `.xz` stream only padding or another stream may follow, and the detecting decoder does not
+    // allow other data after a `.lzma` stream.
+    samples.retain(|sample| !matches!(sample.format, Format::Xz | Format::Auto));
 
     for sample in samples {
         let input = [sample.compressed.as_slice(), b"other data"].concat();
@@ -513,8 +562,11 @@ fn truncated_streams_fail() {
 fn corrupted_streams_end_the_same_way_with_any_buffer_sizes() {
     for sample in small_samples() {
         for position in 0..sample.compressed.len() {
-            // A wrong dictionary size in the `.lzma` header can ask for 4 GiB.
-            if matches!(sample.format, Format::Alone) && (1..5).contains(&position) {
+            // A wrong dictionary size in the header of a `.lzma` or `.lz` file can ask for much memory.
+            if sample.compressed[0] != 0xfd
+                && matches!(sample.format, Format::Alone | Format::Lzip | Format::Auto)
+                && (1..6).contains(&position)
+            {
                 continue;
             }
             let mut input = sample.compressed.clone();
@@ -554,10 +606,8 @@ fn input_eof_is_repeated_and_does_not_lose_data() {
         let again = decoder.process(&[], &mut [0; 5], LzmaAction::Finish);
         assert_eq!(again, Err(Error::InputEof), "{}", sample.name);
 
-        // `.lzma` refuses a header that is too short without taking its bytes.
-        let taken = usize::try_from(decoder.totals().0).unwrap();
-        let rest = [&first[taken..], second].concat();
-        let rest = decode(&mut decoder, &rest, rest.len(), 5, FinishTime::Early);
+        assert_eq!(decoder.totals().0, first.len() as u64, "{}", sample.name);
+        let rest = decode(&mut decoder, second, second.len(), 5, FinishTime::Early);
         assert_eq!(rest.result, Ok(()), "{}", sample.name);
         decoded.output.extend_from_slice(&rest.output);
         assert!(decoded.output == sample.payload, "{}", sample.name);
@@ -671,10 +721,6 @@ fn reset_drops_a_byte_that_was_held_back() {
     let second = samples_of("noise", &noise(100));
 
     for (first, second) in first.iter().zip(&second) {
-        // `.lzma` decoders have no `reset`.
-        if matches!(first.format, Format::Alone) {
-            continue;
-        }
         let mut decoder = first.decoder();
         decoder
             .process(&first.compressed, &mut [0; 5], LzmaAction::Finish)
@@ -684,7 +730,9 @@ fn reset_drops_a_byte_that_was_held_back() {
             AnyDecoder::Raw(decoder) => decoder.reset(),
             AnyDecoder::Lzma2(decoder) => decoder.reset(),
             AnyDecoder::Xz(decoder) => decoder.reset(),
-            AnyDecoder::Alone(_) => {}
+            AnyDecoder::Alone(decoder) => decoder.reset(),
+            AnyDecoder::Lzip(decoder) => decoder.reset(),
+            AnyDecoder::Auto(decoder) => decoder.reset(),
         }
 
         let input = &second.compressed;
