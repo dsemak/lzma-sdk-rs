@@ -8,7 +8,8 @@ Low-level FFI crate and mirror workspace for the official `LZMA SDK`.
 - `src/bindings/<version>/`: generated Rust bindings
 - `bindgen/`: tool that generates the bindings
 - `build.rs`: compiles the vendored C sources and picks the bindings for the target
-- `c/`: C functions that `build.rs` adds to the SDK
+- `c/`: C functions that `build.rs` adds to the SDK, and `PhysMem.c`, which is compiled on its own and
+  returns the amount of RAM
 - `lzma-sdk/<version>/`: normalized upstream SDK snapshots
 - `manifest.toml`: recorded archive hashes and normalized tree hashes
 - `releases.toml`: curated list of official archive URLs and dates

@@ -5,10 +5,10 @@ use std::mem::MaybeUninit;
 
 use crate::alloc;
 use crate::chain::FilterDecoder;
-use crate::decode::{Progress, Step, StepState};
+use crate::decode::{Progress, Step, StepState, BASE_MEMORY};
 use crate::error::{map_status, Error, Result};
-use crate::lzma::FinishMode;
-use crate::{fmt_coder, Filter, LzmaAction, LzmaProps};
+use crate::lzma::{round_dict_size, FinishMode};
+use crate::{fmt_coder, Filter, LzmaAction, LzmaOptions, LzmaProps};
 
 /// Outcome reported by raw `LZMA` decoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,6 +71,15 @@ pub(crate) fn decoder_memory(lc_lp: u32, dict_size: u32) -> u64 {
     // The largest number of probabilities in all SDK versions, two bytes each.
     let probs = 1984 + (0x300 << lc_lp);
     u64::from(dict_size).next_multiple_of(unit) + 2 * probs
+}
+
+/// Returns the most memory that a decoder of a file or a raw stream needs if the encoder has used a
+/// dictionary of `dict_size` bytes, this sum of `lc` and `lp` and `filter_count` filters.
+///
+/// The encoders round the dictionary size up when they write it.
+pub(crate) fn stream_decoder_memory(lc_lp: u32, dict_size: u32, filter_count: usize) -> u64 {
+    let dict_size = round_dict_size(dict_size.max(LzmaOptions::MIN_DICT_SIZE));
+    BASE_MEMORY + decoder_memory(lc_lp, dict_size) + FilterDecoder::memory_usage(filter_count)
 }
 
 /// The decoder of the SDK with its memory. It has none until the first stream starts.

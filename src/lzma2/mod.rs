@@ -13,11 +13,11 @@ pub use encoder::compress;
 pub use encoder::CompressedData as Lzma2CompressedData;
 pub use encoder::Encoder as Lzma2Encoder;
 pub(crate) use encoder::{
-    check_only_lc_lp_pb_differ, check_props, encoder_memory, Lzma2ChunkCoder,
+    check_only_lc_lp_pb_differ, check_props, effective_dict_size, encoder_memory, Lzma2ChunkCoder,
 };
 
 pub use decoder::Decoder as Lzma2Decoder;
-pub(crate) use decoder::{decoder_memory, SdkDecoder};
+pub(crate) use decoder::{decoder_memory, stream_decoder_memory, SdkDecoder};
 
 pub use Property as Lzma2Property;
 

@@ -64,7 +64,11 @@ pub(crate) fn encoder_memory(props: &CLzmaEncProps, min_window: u64) -> u64 {
     let max_hash_size = dict_size.next_power_of_two().max(MIN_HASH_SIZE);
     let mut hash_size = max_hash_size / 2;
     if hash_size > 1 << 24 {
-        hash_size /= 2;
+        hash_size = if props.numHashBytes == 3 {
+            1 << 24
+        } else {
+            hash_size / 2
+        };
     }
     #[cfg(any(feature = "sdk-23-01", feature = "sdk-26-00"))]
     if props.numHashOutBits != 0 {

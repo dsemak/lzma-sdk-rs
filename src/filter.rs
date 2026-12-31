@@ -97,24 +97,31 @@ impl From<BranchFilter> for Filter {
 impl Filter {
     /// Checks the options and that the selected SDK version has the filter.
     pub(crate) fn check(self) -> Result<()> {
+        self.check_except_offset()?;
+        if let Self::Branch {
+            filter,
+            start_offset,
+        } = self
+        {
+            let alignment = branch_alignment(filter);
+            if start_offset as usize % alignment != 0 {
+                return Err(invalid_option(
+                    "start_offset".to_string(),
+                    format!("start offset must be a multiple of {alignment}"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks everything like [`Self::check`], but not the alignment of the start offset.
+    pub(crate) fn check_except_offset(self) -> Result<()> {
         match self {
             Self::Delta { distance } => check_distance(distance),
-            Self::Branch {
-                filter,
-                start_offset,
-            } => {
-                if let Some(message) = filter.unsupported_message() {
-                    return Err(Error::UnsupportedFeature(message.to_string()));
-                }
-                let alignment = branch_alignment(filter);
-                if start_offset as usize % alignment != 0 {
-                    return Err(invalid_option(
-                        "start_offset".to_string(),
-                        format!("start offset must be a multiple of {alignment}"),
-                    ));
-                }
-                Ok(())
-            }
+            Self::Branch { filter, .. } => match filter.unsupported_message() {
+                Some(message) => Err(Error::UnsupportedFeature(message.to_string())),
+                None => Ok(()),
+            },
         }
     }
 

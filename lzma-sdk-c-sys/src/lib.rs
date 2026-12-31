@@ -177,6 +177,16 @@ unsafe extern "C" {
     );
 }
 
+// `c/PhysMem.c`, which does not depend on the SDK.
+unsafe extern "C" {
+    /// Returns the amount of RAM in bytes, or 0 if it is not known.
+    ///
+    /// # Safety
+    ///
+    /// The function has no requirements. It can be called from any thread.
+    pub fn LzmaSdkRs_GetPhysicalMemory() -> u64;
+}
+
 unsafe extern "C" {
     fn malloc(size: usize) -> *mut c_void;
     fn free(ptr: *mut c_void);

@@ -5,10 +5,11 @@ use std::num::NonZeroU32;
 use lzma_sdk::lzma::{
     Algorithm, EndMarkerMode, FastBytes, LiteralContextBits, LiteralPosBits, MatchFinder, PosBits,
 };
+use lzma_sdk::xz::{BlockHeader, Check};
 use lzma_sdk::{
-    AloneDecoder, AloneEncoder, Decoder, Encoder, Error, Lzma2Decoder, Lzma2Encoder, Lzma2Options,
-    LzmaAction, LzmaOptions, LzmaOptionsBuilder, LzmaProps, Preset, RawDecoder, RawEncoder, Result,
-    XzOptions,
+    AloneDecoder, AloneEncoder, Decoder, DecoderOptions, Encoder, Error, Lzma2Decoder,
+    Lzma2Encoder, Lzma2Options, LzmaAction, LzmaOptions, LzmaOptionsBuilder, LzmaProps, Preset,
+    RawDecoder, RawEncoder, Result, ThreadedEncoder, ThreadedOptions, XzOptions,
 };
 
 /// Passes all of `input` through an encoder or a decoder.
@@ -310,6 +311,9 @@ fn every_encoder_refuses_options_that_the_sdk_does_not_have() {
             ("lzma memory", options.memory_usage().err()),
             ("lzma2 memory", lzma2.memory_usage().err()),
             ("xz memory", xz.memory_usage().err()),
+            ("lzma decoder memory", options.decoder_memory_usage().err()),
+            ("lzma2 decoder memory", lzma2.decoder_memory_usage().err()),
+            ("xz decoder memory", xz.decoder_memory_usage().err()),
         ] {
             let is_expected = match error {
                 None => is_supported,
@@ -317,6 +321,68 @@ fn every_encoder_refuses_options_that_the_sdk_does_not_have() {
                 Some(_) => false,
             };
             assert!(is_expected, "{name}, {options:?}");
+        }
+    }
+}
+
+/// Checks the estimate against the block header that both `XZ` encoders write.
+fn assert_header_matches(options: &XzOptions) {
+    let data = sample(1000);
+    let threaded = ThreadedOptions::new(options.clone(), NonZeroU32::new(2).unwrap());
+    let limit = options.decoder_memory_usage().unwrap();
+    for encoded in [
+        run!(Encoder::new(options.clone()), &data),
+        run!(ThreadedEncoder::new(threaded), &data),
+    ] {
+        let header = BlockHeader::parse(&encoded[12..], Check::Crc32.id()).unwrap();
+        assert_eq!(header.memory_usage(), limit, "{options:?}");
+        let with_limit = |limit| {
+            let options = DecoderOptions::new().with_memory_limit(limit);
+            Decoder::with_options(options)
+        };
+        assert!(run!(with_limit(limit), &encoded) == data, "{options:?}");
+    }
+}
+
+#[test]
+fn decoder_estimates_follow_the_block_size() {
+    let lzma = LzmaOptions::from_preset(Preset::new(1).unwrap());
+    for lzma2_block_size in [None, Some(1 << 14), Some(1 << 22)] {
+        for block_size in [None, Some(700), Some(100_000), Some(1 << 30)] {
+            let mut lzma2 = Lzma2Options::default().with_lzma_options(lzma.clone());
+            if let Some(size) = lzma2_block_size {
+                lzma2 = lzma2.with_block_size(size);
+            }
+            let mut xz = XzOptions::default().with_lzma2_options(lzma2);
+            if let Some(size) = block_size {
+                xz = xz.with_block_size(size);
+            }
+            assert_header_matches(&xz);
+        }
+    }
+}
+
+#[cfg(not(feature = "sdk-9-20"))]
+#[test]
+fn decoder_estimates_follow_the_size_hint() {
+    let data = sample(1000);
+    let lzma = LzmaOptions::from_preset(Preset::new(4).unwrap());
+    let full = lzma.decoder_memory_usage().unwrap();
+    for reduce_size in [0, 1000, 4097, 70_000, (1 << 20) + 1, u64::MAX] {
+        let lzma = lzma.clone().with_reduce_size(reduce_size);
+        let limit = lzma.decoder_memory_usage().unwrap();
+        assert_eq!(limit < full, reduce_size < 1 << 21, "{reduce_size}");
+        let encoded = run!(AloneEncoder::new(lzma.clone()), &data);
+        assert!(run!(AloneDecoder::with_memory_limit(limit), &encoded) == data);
+
+        let lzma2 = Lzma2Options::default().with_lzma_options(lzma);
+        for block_size in [0, 100_000] {
+            let xz = XzOptions::default()
+                .with_lzma2_options(lzma2.clone())
+                .with_block_size(block_size);
+            assert_header_matches(&xz);
+            #[cfg(not(feature = "sdk-16-04"))]
+            assert_header_matches(&xz.with_reduce_size(reduce_size));
         }
     }
 }

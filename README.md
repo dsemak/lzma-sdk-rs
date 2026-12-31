@@ -127,6 +127,7 @@ the SDK.
 
 `memory_usage` of `XzOptions`, `Lzma2Options` and `LzmaOptions` returns the most memory that an encoder
 with one thread requests. The index of an `XZ` stream, a few bytes for every block, is not included.
+`decoder_memory_usage` returns the memory limit that a decoder needs for the output.
 
 ## Format-Specific Examples
 
@@ -523,6 +524,51 @@ let (_, decoded_len) =
     decoder.process(&encoded[..encoded_len], &mut decoded, LzmaAction::Finish)?;
 assert_eq!(&decoded[..decoded_len], b"payload");
 # Ok::<(), lzma_sdk::Error>(())
+```
+
+### Filter Strings
+
+`FilterChain` reads and writes filter chains in the syntax of `xz --filters`. The messages and positions
+of errors are those of liblzma. The options in a string have a type of their own, because liblzma
+accepts a few values that the SDK does not have. `to_xz_options` and `to_lzma2_options` replace them.
+
+```rust
+use lzma_sdk::filter_string::{list_filters, FilterSet, ShownOptions, Style};
+use lzma_sdk::{Decoder, DecoderOptions, FilterChain, LzmaAction};
+
+let chain = FilterChain::parse("x86 delta:dist=4 lzma2:preset=1,dict=3MiB", FilterSet::Xz)?;
+let compressed = lzma_sdk::xz::compress(b"payload", &chain.to_xz_options()?)?.compressed;
+
+// A decoder with this limit can read the file.
+let options = DecoderOptions::new().with_memory_limit(chain.decoder_memory_usage()?);
+let mut decoder = Decoder::with_options(options)?;
+let mut decoded = [0_u8; 64];
+let (_, decoded_len) = decoder.process(&compressed, &mut decoded, LzmaAction::Finish)?;
+assert_eq!(&decoded[..decoded_len], b"payload");
+
+let style = Style::new(ShownOptions::Decoder).with_long_options(true);
+assert_eq!(chain.print(style), "--x86 --delta=dist=4 --lzma2=dict=3MiB");
+
+// The list in `xz --filters-help`.
+println!("{}", list_filters(FilterSet::Xz, Style::new(ShownOptions::Encoder)));
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+`FilterChain::from(&block_header)` gives the chain of a block in an `.xz` file. Print it with
+`ShownOptions::Decoder`, because the header does not have the other options.
+
+### CPU Threads And RAM
+
+`hardware::cpu_threads` and `hardware::total_memory` help to choose the number of threads and memory
+limits. On Linux the memory is not more than the cgroup v2 limits of the process. Both ask the system on
+each call and return `None` if the value is not known.
+
+```rust
+use lzma_sdk::hardware;
+
+let threads = hardware::cpu_threads().unwrap_or(1);
+let memory_limit = hardware::total_memory().map(|size| size / 4);
+# assert!(threads > 0 && memory_limit != Some(0));
 ```
 
 ## Notes

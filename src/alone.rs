@@ -4,7 +4,7 @@ use std::fmt;
 
 use crate::decode::{check_memory_limit, FieldBuffer, Progress, Step, StepState, BASE_MEMORY};
 use crate::error::{invalid_option, Error, Result};
-use crate::lzma::{SdkDecoder, StreamEnd};
+use crate::lzma::{round_dict_size, SdkDecoder, StreamEnd};
 use crate::xz::Check;
 use crate::{
     fmt_coder, CheckNotice, DecoderOptions, LzmaAction, LzmaOptions, LzmaProps, RawEncoder,
@@ -431,26 +431,9 @@ fn encode_header(props: [u8; crate::LZMA_PROPS_SIZE]) -> [u8; LZMA_ALONE_HEADER_
     header
 }
 
-/// Rounds `size` up to 2^n or 2^n + 2^(n-1), or to `u32::MAX` if there is no such number.
-fn round_dict_size(size: u32) -> u32 {
-    if size.is_power_of_two() {
-        return size;
-    }
-    let Some(power) = size.checked_next_power_of_two() else {
-        // The largest sum is 2^31 + 2^30.
-        return if size <= 3 << 30 { 3 << 30 } else { u32::MAX };
-    };
-    let sum = power / 4 * 3;
-    if size <= sum {
-        sum
-    } else {
-        power
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{encode_header, round_dict_size, Decoder, Encoder, LZMA_ALONE_HEADER_SIZE};
+    use super::{encode_header, Decoder, Encoder, LZMA_ALONE_HEADER_SIZE};
     use crate::chain::FilterChain;
     use crate::encode::testing::{mixed, run_stream};
     use crate::encode::LzmaEnc;
@@ -613,22 +596,7 @@ mod tests {
 
     #[test]
     fn dictionary_size_is_rounded_as_xz_expects() {
-        const MIB: u32 = 1 << 20;
-        for (size, expected) in [
-            (1 << 12, 1 << 12),
-            ((1 << 12) + 1, 3 << 11),
-            (3 << 11, 3 << 11),
-            ((3 << 11) + 1, 1 << 13),
-            (5 * MIB, 6 * MIB),
-            (7 * MIB, 8 * MIB),
-            ((1 << 31) + 1, 3 << 30),
-            (3 << 30, 3 << 30),
-            ((3 << 30) + 1, u32::MAX),
-        ] {
-            assert_eq!(round_dict_size(size), expected, "{size}");
-        }
-
-        let options = LzmaOptions::default().with_dict_size(5 * MIB).unwrap();
+        let options = LzmaOptions::default().with_dict_size(5 << 20).unwrap();
         let mut encoder = Encoder::new(options).unwrap();
         let mut encoded = [0_u8; 64];
         let (_, written) = encoder

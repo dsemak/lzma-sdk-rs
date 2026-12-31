@@ -8,6 +8,7 @@ use std::num::NonZeroU32;
 #[cfg(any(test, not(feature = "sdk-26-00")))]
 use crate::error::Error;
 use crate::error::Result;
+use crate::lzma2::{effective_dict_size, stream_decoder_memory};
 use crate::{Filter, Lzma2Options, Preset};
 
 use super::container::{check_size, MAX_CHECK_ID};
@@ -257,6 +258,22 @@ impl Options {
     /// does not have an option.
     pub fn memory_usage(&self) -> Result<u64> {
         encoder::memory_usage(self)
+    }
+
+    /// Returns the memory limit in bytes that a [`Decoder`](crate::Decoder) needs for a stream made with
+    /// these options.
+    ///
+    /// It is the same as [`BlockHeader::memory_usage`](super::BlockHeader::memory_usage) of the blocks
+    /// from [`Encoder`](crate::Encoder) and [`ThreadedEncoder`](crate::ThreadedEncoder). For several
+    /// threads a [`ThreadedDecoder`](crate::ThreadedDecoder) needs more.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::UnsupportedFeature`](crate::Error::UnsupportedFeature) if the selected SDK version
+    /// does not have an option.
+    pub fn decoder_memory_usage(&self) -> Result<u64> {
+        let dict_size = effective_dict_size(self.to_encoder_props()?.lzma2);
+        Ok(stream_decoder_memory(dict_size, self.filters.len()))
     }
 
     /// Returns the nested `LZMA2` options.

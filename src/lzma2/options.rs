@@ -8,7 +8,8 @@ use std::mem::MaybeUninit;
 use std::num::NonZeroU32;
 
 use crate::error::Error;
-use crate::lzma2::encoder::memory_usage;
+use crate::lzma2::decoder::stream_decoder_memory;
+use crate::lzma2::encoder::{effective_dict_size, memory_usage};
 use crate::{LzmaOptions, Preset};
 
 /// High-level `LZMA2` compression options.
@@ -110,6 +111,22 @@ impl Options {
     /// Returns [`Error::UnsupportedFeature`] if the selected SDK version does not have an option.
     pub fn memory_usage(&self) -> Result<u64, Error> {
         Ok(memory_usage(self.to_raw_props()?))
+    }
+
+    /// Returns the most memory in bytes that a decoder needs for data made with these options.
+    ///
+    /// This is for a [`Lzma2Decoder`](crate::Lzma2Decoder) without filters. With filters use
+    /// [`Chain::decoder_memory_usage`](crate::filter_string::Chain::decoder_memory_usage), and for `.xz`
+    /// files [`XzOptions::decoder_memory_usage`](crate::XzOptions::decoder_memory_usage).
+    ///
+    /// The overhead of the system allocator is not included.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::UnsupportedFeature`] if the selected SDK version does not have an option.
+    pub fn decoder_memory_usage(&self) -> Result<u64, Error> {
+        let dict_size = effective_dict_size(self.to_raw_props()?);
+        Ok(stream_decoder_memory(dict_size, 0))
     }
 
     /// Returns the nested raw `LZMA` options.
@@ -256,6 +273,7 @@ mod tests {
     use std::num::NonZeroU32;
 
     use crate::lzma::EndMarkerMode;
+    use crate::lzma2::stream_decoder_memory;
     use crate::LzmaOptions;
 
     use super::Options;
@@ -297,6 +315,32 @@ mod tests {
         assert_eq!(props.numBlockThreads, 4);
         assert_eq!(props.numTotalThreads, 3);
         assert_eq!(props.lzmaProps.writeEndMark, EndMarkerMode::Enabled as u32);
+    }
+
+    #[test]
+    fn the_decoder_estimate_matches_the_property_of_the_encoder() {
+        let lzma = LzmaOptions::from_preset(crate::Preset::new(3).unwrap());
+        let mut all_options = vec![lzma.clone(), lzma.clone().with_dict_size(70_000).unwrap()];
+        if cfg!(not(feature = "sdk-9-20")) {
+            all_options
+                .extend([1, 70_000, 1 << 30].map(|size| lzma.clone().with_reduce_size(size)));
+        }
+        for lzma in all_options {
+            for block_size in [0, 1 << 16, u64::MAX] {
+                let options = Options::default()
+                    .with_lzma_options(lzma.clone())
+                    .with_block_size(block_size);
+                let property = crate::Lzma2Encoder::new(options.clone())
+                    .unwrap()
+                    .property();
+                let dict_size = property.dict_size().unwrap();
+                assert_eq!(
+                    options.decoder_memory_usage(),
+                    Ok(stream_decoder_memory(dict_size, 0)),
+                    "{options:?}"
+                );
+            }
+        }
     }
 
     #[test]

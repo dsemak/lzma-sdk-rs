@@ -173,7 +173,8 @@ impl FilterChain {
     }
 }
 
-fn check_count(filters: &[Filter]) -> Result<()> {
+/// Checks the number of filters before `LZMA` or `LZMA2`.
+pub(crate) fn check_count(filters: &[Filter]) -> Result<()> {
     if filters.len() > MAX_FILTERS {
         return Err(invalid_option(
             "filters".to_string(),

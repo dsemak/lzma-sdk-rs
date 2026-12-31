@@ -78,7 +78,11 @@
 //!   its memory use. [`ThreadedDecoder`] decodes blocks that have their sizes in the header with several
 //!   threads.
 //! - [`XzOptions::memory_usage`], [`Lzma2Options::memory_usage`] and [`LzmaOptions::memory_usage`] return
-//!   how much memory an encoder needs.
+//!   how much memory an encoder needs. `decoder_memory_usage` of the same types tells what a decoder needs
+//!   for the output.
+//! - [`FilterChain`] reads and writes filter chains in the syntax of `xz --filters`, see
+//!   [`filter_string`]. It also has the memory estimates for a chain.
+//! - [`hardware`] returns the number of CPU threads and the amount of RAM.
 //! - [`Decoder`] reads `.xz` files in the same way with every SDK version. [`DecoderOptions`] sets a
 //!   memory limit, how many streams to read and what to do with integrity checks.
 //! - [`LzipDecoder`] reads `.lz` files, and [`AutoDecoder`] finds out if a file is an `.xz`, `.lz` or
@@ -101,6 +105,8 @@ mod decoder_options;
 mod encode;
 pub mod error;
 pub mod filter;
+pub mod filter_string;
+pub mod hardware;
 pub mod lzip;
 pub mod lzma;
 pub mod lzma2;
@@ -116,6 +122,7 @@ pub use checksum::{crc64, sha256, Crc64, Sha256};
 pub use decoder_options::{CheckNotice, DecoderOptions};
 pub use error::{Error, Result};
 pub use filter::{BranchConverter, BranchFilter, BranchMode, DeltaFilter, Filter};
+pub use filter_string::Chain as FilterChain;
 pub use lzip::Decoder as LzipDecoder;
 pub use lzma::{
     LzmaAction, LzmaOptions, LzmaOptionsBuilder, LzmaProps, Preset, RawDecoder, RawEncoder,

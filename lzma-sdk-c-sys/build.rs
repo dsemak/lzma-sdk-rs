@@ -320,6 +320,10 @@ fn main() {
         }
     }
 
+    let phys_mem = manifest_dir.join("c").join("PhysMem.c");
+    println!("cargo:rerun-if-changed={}", phys_mem.display());
+    sources.push(phys_mem);
+
     let mut build = cc::Build::new();
     build.include(&c_root).files(sources).warnings(false);
     for name in SINGLE_THREAD_DEFINES {

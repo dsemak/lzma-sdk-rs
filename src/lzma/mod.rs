@@ -13,12 +13,13 @@ pub use options::OptionsBuilder as LzmaOptionsBuilder;
 pub use options::{Algorithm, EndMarkerMode, MatchFinder};
 pub use options::{FastBytes, LiteralContextBits, LiteralPosBits, PosBits, Preset};
 
-pub(crate) use decoder::{decoder_memory, SdkDecoder, StreamEnd};
+pub(crate) use decoder::{decoder_memory, stream_decoder_memory, SdkDecoder, StreamEnd};
 
 pub use decoder::Decoder as RawDecoder;
 
 pub use encoder::Encoder as RawEncoder;
 
+pub(crate) use props::round_dict_size;
 pub use props::Props as LzmaProps;
 pub use props::LZMA_PROPS_SIZE;
 

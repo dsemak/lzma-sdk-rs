@@ -108,6 +108,13 @@ pub(crate) fn check_props(mut props: lzma_sdk_c_sys::CLzma2EncProps) -> Result<(
     Ok(())
 }
 
+/// Returns the dictionary size that the encoder uses with `props`. A size hint can change it.
+pub(crate) fn effective_dict_size(mut props: lzma_sdk_c_sys::CLzma2EncProps) -> u32 {
+    normalize(&mut props);
+    // SAFETY: `props` is a valid props struct.
+    unsafe { lzma_sdk_c_sys::LzmaEncProps_GetDictSize(&props.lzmaProps) }
+}
+
 /// Returns the most memory that an encoder uses with `props`, without the input queue.
 pub(crate) fn encoder_memory(mut props: lzma_sdk_c_sys::CLzma2EncProps) -> u64 {
     normalize(&mut props);

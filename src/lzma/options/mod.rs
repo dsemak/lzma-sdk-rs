@@ -4,6 +4,7 @@ use std::mem::MaybeUninit;
 use std::num::NonZeroU32;
 
 use crate::error::{invalid_option, Error};
+use crate::lzma::decoder::stream_decoder_memory;
 use crate::lzma::encoder::memory_usage;
 
 mod fb;
@@ -406,6 +407,27 @@ impl Options {
     /// Returns [`Error::UnsupportedFeature`] if the selected SDK version does not have an option.
     pub fn memory_usage(&self) -> Result<u64, Error> {
         Ok(memory_usage(self.to_raw_encoder_props()?))
+    }
+
+    /// Returns the most memory in bytes that a decoder needs for data made with these options.
+    ///
+    /// This is for [`AloneDecoder`](crate::AloneDecoder) and [`AutoDecoder`](crate::AutoDecoder), which
+    /// read a file from [`AloneEncoder`](crate::AloneEncoder) with this memory limit, and for a
+    /// [`RawDecoder`](crate::RawDecoder) without filters. With filters use
+    /// [`Chain::decoder_memory_usage`](crate::filter_string::Chain::decoder_memory_usage).
+    ///
+    /// The overhead of the system allocator is not included.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::UnsupportedFeature`] if the selected SDK version does not have an option.
+    pub fn decoder_memory_usage(&self) -> Result<u64, Error> {
+        let props = self.to_raw_encoder_props()?;
+        // The size hint can change the dictionary size.
+        // SAFETY: `props` is a valid props struct.
+        let dict_size = unsafe { lzma_sdk_c_sys::LzmaEncProps_GetDictSize(&props) };
+        let lc_lp = self.lc.get() + self.lp.get();
+        Ok(stream_decoder_memory(lc_lp, dict_size, 0))
     }
 
     /// Whether the options are the same except for `lc`, `lp` and `pb`.

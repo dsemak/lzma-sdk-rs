@@ -127,6 +127,25 @@ impl Props {
     }
 }
 
+/// Rounds `size` up to 2^n or 2^n + 2^(n-1), or to `u32::MAX` if there is no such number.
+/// The property byte of `LZMA2` can only have these sizes, and `xz` refuses other sizes in the header of
+/// a `.lzma` file.
+pub(crate) fn round_dict_size(size: u32) -> u32 {
+    if size.is_power_of_two() {
+        return size;
+    }
+    let Some(power) = size.checked_next_power_of_two() else {
+        // The largest sum is 2^31 + 2^30.
+        return if size <= 3 << 30 { 3 << 30 } else { u32::MAX };
+    };
+    let sum = power / 4 * 3;
+    if size <= sum {
+        sum
+    } else {
+        power
+    }
+}
+
 /// Converts a raw property field to `u32`.
 ///
 /// `lc`, `lp` and `pb` are `unsigned` in SDK 9.20 and 16.04 and `Byte` in later versions.
@@ -138,7 +157,7 @@ fn widen(value: impl Into<u32>) -> u32 {
 mod tests {
     use crate::lzma::options::{LiteralContextBits, LiteralPosBits, PosBits, MIN_DICT_SIZE};
 
-    use super::{Props, LZMA_PROPS_SIZE};
+    use super::{round_dict_size, Props, LZMA_PROPS_SIZE};
 
     #[test]
     fn getters_expose_components_used_for_encoding() {
@@ -201,5 +220,23 @@ mod tests {
         let encoded = [225, 0, 0, 0, 0];
 
         assert!(Props::decode(&encoded).is_err());
+    }
+
+    #[test]
+    fn dictionary_sizes_are_rounded_up() {
+        const MIB: u32 = 1 << 20;
+        for (size, expected) in [
+            (1 << 12, 1 << 12),
+            ((1 << 12) + 1, 3 << 11),
+            (3 << 11, 3 << 11),
+            ((3 << 11) + 1, 1 << 13),
+            (5 * MIB, 6 * MIB),
+            (7 * MIB, 8 * MIB),
+            ((1 << 31) + 1, 3 << 30),
+            (3 << 30, 3 << 30),
+            ((3 << 30) + 1, u32::MAX),
+        ] {
+            assert_eq!(round_dict_size(size), expected, "{size}");
+        }
     }
 }
