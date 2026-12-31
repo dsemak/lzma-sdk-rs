@@ -413,6 +413,9 @@ fn is_in_block(offset: usize, len: usize, block_size: usize) -> bool {
 /// The SDK allocates temporary buffers for a BCJ2 block from the sizes of the other coders, and
 /// compares them with the block size only after it has filled them. In a valid block these sizes add
 /// up to the block size, so their sum has the same limit.
+///
+/// It also allocates a buffer for the packed range coder stream of such a block. The stream has less
+/// than one byte for each byte of the block, and 5 bytes at its end.
 fn block_fits(db: &lzma_sdk_c_sys::CSzArEx, index: usize, max_block_size: u64) -> bool {
     // SAFETY: `FileToFolder` has an item for each file.
     let folder = unsafe { *db.FileToFolder.add(index) };
@@ -439,7 +442,32 @@ fn block_fits(db: &lzma_sdk_c_sys::CSzArEx, index: usize, max_block_size: u64) -
         .enumerate()
         .filter(|(coder, _)| *coder != main)
         .try_fold(0_u64, |sum, (_, size)| sum.checked_add(*size));
-    sizes[main] <= max_block_size && others.is_some_and(|sum| sum <= max_block_size)
+    sizes[main] <= max_block_size
+        && others.is_some_and(|sum| sum <= max_block_size)
+        && range_coder_size(&db.db, folder)
+            .is_none_or(|size| size <= max_block_size.saturating_add(5))
+}
+
+/// Returns the packed size of the range coder stream of a BCJ2 folder, or `None` for other folders.
+///
+/// `folder` must be the index of a folder in `db`.
+fn range_coder_size(db: &lzma_sdk_c_sys::CSzAr, folder: usize) -> Option<u64> {
+    // SAFETY: `folder` is the index of a folder, and `FoStartPackStreamIndex` has one more item than
+    // there are folders.
+    let (first, end) = unsafe {
+        (
+            *db.FoStartPackStreamIndex.add(folder) as usize,
+            *db.FoStartPackStreamIndex.add(folder + 1) as usize,
+        )
+    };
+    // The SDK unpacks no other folders with four packed streams.
+    if end - first != 4 {
+        return None;
+    }
+
+    // SAFETY: The SDK rejects folders with more packed streams than the archive has, and
+    // `PackPositions` has an item for each stream and one more. Its values are ascending.
+    unsafe { Some(*db.PackPositions.add(first + 2) - *db.PackPositions.add(first + 1)) }
 }
 
 /// Fetches the number of files in the archive, as reported by the SDK.
@@ -513,7 +541,8 @@ fn bit_ntfs_time(values: &lzma_sdk_c_sys::CSzBitUi64s, index: usize) -> Option<u
 mod tests {
     use std::io::{self, Read, Seek, SeekFrom};
 
-    use crate::Error;
+    use crate::test_alloc::{allocated_size, sdk_memory_left};
+    use crate::{crc32, Error};
 
     use super::{bit_ntfs_time, bit_u32, is_in_block, Archive};
 
@@ -532,6 +561,112 @@ mod tests {
         fn seek(&mut self, _pos: SeekFrom) -> io::Result<u64> {
             Err(io::Error::from(self.kind))
         }
+    }
+
+    /// Both files of the test archives have no data.
+    const EMPTY_STREAMS: &[u8] = &[0x0e, 1, 0xc0];
+
+    fn archive(packed: &[u8], header: &[u8]) -> Vec<u8> {
+        let mut start = Vec::new();
+        start.extend_from_slice(&(packed.len() as u64).to_le_bytes());
+        start.extend_from_slice(&(header.len() as u64).to_le_bytes());
+        start.extend_from_slice(&crc32(header).to_le_bytes());
+
+        let mut archive = b"7z\xbc\xaf\x27\x1c\x00\x04".to_vec();
+        archive.extend_from_slice(&crc32(&start).to_le_bytes());
+        archive.extend_from_slice(&start);
+        archive.extend_from_slice(packed);
+        archive.extend_from_slice(header);
+        archive
+    }
+
+    /// Opens an archive with two empty files and these file properties.
+    fn open_with_properties(properties: &[&[u8]]) -> Result<Archive, Error> {
+        let header = [&[1, 5, 2], &properties.concat()[..], &[0, 0]].concat();
+        Archive::open(&archive(&[], &header))
+    }
+
+    #[test]
+    fn repeated_file_property_is_refused_without_a_leak() {
+        let times = [[1, 0].as_slice(), &[7; 16]].concat();
+        let properties = [
+            ("empty streams", EMPTY_STREAMS.to_vec()),
+            ("empty files", vec![0x0f, 1, 0x80]),
+            ("anti items", vec![0x10, 1, 0]),
+            ("names", vec![0x11, 9, 0, b'a', 0, 0, 0, b'b', 0, 0, 0]),
+            ("creation times", [&[0x12, 18], &times[..]].concat()),
+            ("modification times", [&[0x14, 18], &times[..]].concat()),
+            ("attributes", vec![0x15, 10, 1, 0, 1, 2, 3, 4, 5, 6, 7, 8]),
+        ];
+        let all: Vec<_> = properties.iter().map(|(_, item)| item.as_slice()).collect();
+        assert_eq!(open_with_properties(&all).unwrap().entries().len(), 2);
+
+        for (name, property) in &properties {
+            let repeated = [&all[..], &[property]].concat();
+            let (error, left) = sdk_memory_left(|| open_with_properties(&repeated).err());
+            assert_eq!(error, Some(Error::Archive), "{name}");
+            assert_eq!(left, 0, "{name}");
+        }
+    }
+
+    #[test]
+    fn skipped_file_properties_may_repeat() {
+        let access_times: &[u8] = &[0x13, 2, 0, 0];
+        let padding: &[u8] = &[0x19, 3, 0, 0, 0];
+        let unknown: &[u8] = &[0x30, 1, 0];
+        // Its low byte is the type of the names.
+        let large_type: &[u8] = &[0x81, 0x11, 1, 0];
+        for property in [access_times, padding, unknown, large_type] {
+            let (count, left) = sdk_memory_left(|| {
+                let archive = open_with_properties(&[property, EMPTY_STREAMS, property, property]);
+                archive.map(|archive| archive.entries().len())
+            });
+            assert_eq!(count, Ok(2), "{property:?}");
+            assert_eq!(left, 0, "{property:?}");
+        }
+    }
+
+    /// Each item takes 5 bytes and makes the SDK fill an array for all files from the same stream.
+    #[test]
+    fn repeated_attributes_do_not_repeat_the_work() {
+        const FILES: u16 = 8000;
+        const ITEMS: usize = 1000;
+        let size = FILES * 4;
+        let size_bytes = [0xc0, size.to_le_bytes()[0], size.to_le_bytes()[1]];
+        let vector_size = (FILES / 8).to_be_bytes();
+
+        // An additional stream with the attributes, which is stored as is.
+        let mut header = vec![1, 3, 6, 0, 1, 9];
+        header.extend(size_bytes);
+        header.extend([0, 7, 0x0b, 1, 0, 1, 1, 0, 0x0c]);
+        header.extend(size_bytes);
+        header.extend([
+            0,
+            0,
+            5,
+            0x80 | FILES.to_be_bytes()[0],
+            FILES.to_be_bytes()[1],
+        ]);
+        header.extend([0x0e, 0x80 | vector_size[0], vector_size[1]]);
+        header.extend(vec![0xff; usize::from(FILES / 8)]);
+        let open = |items| {
+            let properties = [0x15, 3, 1, 1, 0].repeat(items);
+            let header = [&header[..], &properties, &[0, 0]].concat();
+            let data = archive(&vec![1; usize::from(size)], &header);
+            let before = allocated_size();
+            let result = Archive::open(&data).map(|archive| archive.entries()[0].attributes);
+            (result, allocated_size() - before)
+        };
+
+        let (result, single_size) = open(1);
+        assert_eq!(result, Ok(Some(0x0101_0101)));
+        let (result, repeated_size) = open(ITEMS);
+        assert_eq!(result, Err(Error::Archive));
+        // The header itself is larger.
+        assert!(
+            repeated_size < 2 * single_size,
+            "{repeated_size} {single_size}"
+        );
     }
 
     /// Test that open returns an archive-format error for non-7z input.

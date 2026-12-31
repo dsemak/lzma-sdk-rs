@@ -67,7 +67,7 @@ impl ArchiveLimits {
     ///
     /// The temporary buffers of a BCJ2 block can take as much memory again as the block, so unpacked
     /// data can take up to twice the limit. The packed range coder stream of such a block is also
-    /// read into memory and is not limited.
+    /// read into memory and can be up to 5 bytes larger than the limit.
     pub fn max_block_size(mut self, max_block_size: u64) -> Self {
         self.max_block_size = Some(max_block_size);
         self

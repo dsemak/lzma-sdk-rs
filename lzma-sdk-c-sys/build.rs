@@ -55,10 +55,34 @@ const XZ_DEC_FIXES: [Fix; 2] = [
 
 /// `MY_ALLOC_ZE_AND_CPY` in SDK 16.04 clears `p` instead of its `to` parameter. `p` is the archive
 /// where the macro is used for file names, so an empty name property leads to a null pointer access.
-const ARC_IN_FIXES: [Fix; 1] = [(
+const ARC_IN_EMPTY_NAMES_FIX: Fix = (
     "{ if ((size) == 0) p = NULL; else { MY_ALLOC_AND_CPY(",
     "{ if ((size) == 0) to = NULL; else { MY_ALLOC_AND_CPY(",
-)];
+);
+
+/// `SzReadHeader2` accepts the same file property many times. Names and times then leak the arrays of the
+/// property before, and each repeat costs time for all files, so a small archive can take minutes to
+/// open. The fix refuses a second property of the types that the SDK reads, and of anti items. Padding
+/// and other properties that the SDK skips may repeat.
+const ARC_IN_REPEAT_FIXES: [Fix; 2] = [
+    (
+        "const Byte *emptyFiles = NULL;",
+        "const Byte *emptyFiles = NULL;
+  UInt32 seenTypes = 0;",
+    ),
+    (
+        "if (type >= ((UInt32)1 << 8))",
+        "if (type >= k7zIdEmptyStream && type <= k7zIdWinAttrib && type != k7zIdATime)
+    {
+      const UInt32 typeBit = (UInt32)1 << (unsigned)type;
+      if ((seenTypes & typeBit) != 0)
+        return SZ_ERROR_ARCHIVE;
+      seenTypes |= typeBit;
+    }
+
+    if (type >= ((UInt32)1 << 8))",
+    ),
+];
 
 /// `XzEnc_Encode` in SDK 19.00 and newer keeps a block in `outBufs` if its header needs the sizes. In a
 /// build without threads the SDK does not set these pointers before it uses them, and never frees them.
@@ -294,16 +318,19 @@ fn main() {
         ));
     }
 
-    if version == "16.04" {
+    // SDK 9.20 has its archive reader in `7zIn.c`.
+    if version != "9.20" {
+        let mut fixes = ARC_IN_REPEAT_FIXES.to_vec();
+        if version == "16.04" {
+            fixes.push(ARC_IN_EMPTY_NAMES_FIX);
+        }
         sources.push(write_fixed_source(
             &c_root,
             &out_dir,
             "7zArcIn.c",
-            &ARC_IN_FIXES,
+            &fixes,
             "",
         ));
-    } else {
-        sources.extend(collect_existing_sources(&c_root, &["7zArcIn.c"]));
     }
 
     if supports_lzma2_mt {

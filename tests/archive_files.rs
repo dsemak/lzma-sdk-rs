@@ -14,6 +14,23 @@ const DATA: &[u8] = b"hello world, seven";
 /// Unpacked data of [`bcj2_archive`].
 const BCJ2_DATA: &[u8] = b"code\xe8\x00\x01\x00\x00tail";
 
+/// Range coder stream of [`bcj2_archive`]. The code is equal to the first bound, which decodes a single
+/// 1 bit and leaves 0.
+const BCJ2_RANGE_CODER: [u8; 5] = [0, 0x7f, 0xff, 0xfc, 0];
+
+/// Main stream of [`bcj2_archive`].
+const BCJ2_MAIN: &[u8] = b"code\xe8tail";
+/// Call stream of [`bcj2_archive`]: the big-endian target of the call, 0x100 bytes after its end at
+/// offset 9.
+const BCJ2_CALL: &[u8] = &[0, 0, 1, 9];
+
+/// Folder with a BCJ2 coder.
+const BCJ2: &[u8] = &[
+    4, // Coders: three that store the data as is, then BCJ2 with 4 inputs and 1 output.
+    1, 0, 1, 0, 1, 0, 0x14, 3, 3, 1, 0x1b, 4, 1, //
+    5, 0, 4, 1, 3, 2, // Input and output of each bond.
+    2, 6, 1, 0, // Inputs that read the packed streams.
+];
 /// Coder that stores the data as is.
 const COPY: &[u8] = &[1, 1, 0];
 /// LZMA coder with a 64 KiB dictionary.
@@ -100,20 +117,13 @@ fn blocks_archive(blocks: &[(&[u8], &[u8], u64)], properties: &[u8]) -> Vec<u8> 
 ///
 /// `unpacked_sizes` has the declared sizes of the jump, call and main streams and of the block.
 fn bcj2_archive(unpacked_sizes: [u64; 4]) -> Vec<u8> {
-    const FOLDER: &[u8] = &[
-        4, // Coders: three that store the data as is, then BCJ2 with 4 inputs and 1 output.
-        1, 0, 1, 0, 1, 0, 0x14, 3, 3, 1, 0x1b, 4, 1, //
-        5, 0, 4, 1, 3, 2, // Input and output of each bond.
-        2, 6, 1, 0, // Inputs that read the packed streams.
-    ];
-    let main = b"code\xe8tail";
-    // The code is equal to the first bound, which decodes a single 1 bit and leaves 0.
-    let range_coder = [0, 0x7f, 0xff, 0xfc, 0];
-    // Big-endian target of the call, 0x100 bytes after its end at offset 9.
-    let call = [0, 0, 1, 9];
+    bcj2_archive_with_range_coder(unpacked_sizes, &BCJ2_RANGE_CODER)
+}
+
+fn bcj2_archive_with_range_coder(unpacked_sizes: [u64; 4], range_coder: &[u8]) -> Vec<u8> {
     folders_archive(
-        &[main, &range_coder, &call, &[]],
-        &[FOLDER],
+        &[BCJ2_MAIN, range_coder, BCJ2_CALL, &[]],
+        &[BCJ2],
         &unpacked_sizes,
         &[],
     )
@@ -608,4 +618,45 @@ fn block_size_limit_covers_bcj2_buffers() {
 
     let limits = ArchiveLimits::new().max_block_size(u64::MAX);
     assert_eq!(read([0, u64::MAX, 9, size], limits), Err(Error::Mem));
+}
+
+#[test]
+fn block_size_limit_covers_the_bcj2_range_coder_stream() {
+    let size = BCJ2_DATA.len() as u64;
+    let limits = ArchiveLimits::new().max_block_size(size);
+    let read = |range_coder_size, limits| {
+        let mut range_coder = BCJ2_RANGE_CODER.to_vec();
+        range_coder.resize(range_coder_size, 0);
+        let data = bcj2_archive_with_range_coder([0, 4, 9, size], &range_coder);
+        Archive::open_with_limits(&data, limits)
+            .unwrap()
+            .read_file(0)
+    };
+
+    let largest = BCJ2_DATA.len() + 5;
+    // The SDK reads the whole stream and then finds bytes that the block does not use.
+    assert_eq!(read(largest, limits), Err(Error::Data));
+    assert_eq!(read(largest + 1, limits), Err(Error::Mem));
+    assert_eq!(read(largest + 1, ArchiveLimits::new()), Err(Error::Data));
+}
+
+#[test]
+fn block_size_limit_uses_the_streams_of_the_bcj2_block() {
+    let size = BCJ2_DATA.len() as u64;
+    let stored = [7; BCJ2_DATA.len()];
+    let read = |range_coder: &[u8]| {
+        let data = folders_archive(
+            &[&stored, BCJ2_MAIN, range_coder, BCJ2_CALL, &[]],
+            &[COPY, BCJ2],
+            &[size, 0, 4, 9, size],
+            &[],
+        );
+        let limits = ArchiveLimits::new().max_block_size(size);
+        let mut archive = Archive::open_with_limits(&data, limits).unwrap();
+        assert_eq!(archive.read_file(0).unwrap(), stored);
+        archive.read_file(1)
+    };
+
+    assert_eq!(read(&BCJ2_RANGE_CODER).unwrap(), BCJ2_DATA);
+    assert_eq!(read(&[0; BCJ2_DATA.len() + 6]), Err(Error::Mem));
 }

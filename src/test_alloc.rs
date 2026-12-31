@@ -78,6 +78,21 @@ fn add_used_size(size: isize) {
 /// Runs `action` and returns the most memory that was used at one time for it, in Rust and in the SDK.
 /// This counts the current thread and all that join its meter.
 pub(crate) fn measure_memory<T>(action: impl FnOnce() -> T) -> (T, u64) {
+    let (result, meter) = run_with_meter(action);
+    let used = meter.max_used_size.load(Ordering::Relaxed);
+    (result, used.unsigned_abs() as u64)
+}
+
+/// Runs `action` and returns the size of the SDK allocations that it made and did not free.
+#[cfg(not(feature = "sdk-9-20"))]
+pub(crate) fn sdk_memory_left<T>(action: impl FnOnce() -> T) -> (T, usize) {
+    let (result, meter) = run_with_meter(action);
+    let allocations = meter.sdk_allocations.lock();
+    let allocations = allocations.unwrap_or_else(PoisonError::into_inner);
+    (result, allocations.iter().map(|(_, size)| size).sum())
+}
+
+fn run_with_meter<T>(action: impl FnOnce() -> T) -> (T, &'static Meter) {
     // Any thread can use the meter as long as it runs.
     let meter: &'static Meter = Box::leak(Box::new(Meter {
         used_size: AtomicIsize::new(0),
@@ -87,8 +102,7 @@ pub(crate) fn measure_memory<T>(action: impl FnOnce() -> T) -> (T, u64) {
     meter.join();
     let result = action();
     METER.set(None);
-    let used = meter.max_used_size.load(Ordering::Relaxed);
-    (result, used.unsigned_abs() as u64)
+    (result, meter)
 }
 
 static ALLOC: lzma_sdk_c_sys::ISzAlloc = lzma_sdk_c_sys::ISzAlloc {

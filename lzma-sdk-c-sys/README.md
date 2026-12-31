@@ -28,8 +28,12 @@ repository.
 - `26.00`
 
 For `9.20` and `16.04`, `build.rs` compiles a copy of `XzDec.c` with a fix for a double free in
-`MixCoder_Free`. For `16.04` it also compiles a copy of `7zArcIn.c` with a fix for a null pointer
-access when an archive has an empty name property. The snapshots themselves are not changed.
+`MixCoder_Free`. The snapshots themselves are not changed.
+
+For `16.04` and newer it compiles a copy of `7zArcIn.c` that refuses archives with a repeated file
+property: names, attributes, creation or modification times, or the lists of empty streams, empty files
+and anti items. The SDK leaked memory on some of them and could take minutes to open a small archive. For
+`16.04` the copy also has a fix for a null pointer access when an archive has an empty name property.
 
 For `19.00` and newer it compiles a copy of `XzEnc.c` with a fix for `Xz_Encode`, which used pointers
 that were not set when block headers had to store the sizes.
