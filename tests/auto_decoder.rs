@@ -225,6 +225,44 @@ fn notices_come_for_every_format() {
 }
 
 #[test]
+fn a_notice_does_not_come_before_the_last_byte_of_a_stream() {
+    let data = text(1000, 100);
+    let options = XzOptions::default()
+        .with_block_size(1 << 16)
+        .with_force_write_sizes_in_header(true);
+    let xz = lzma_sdk::xz::compress(&data, &options).unwrap().compressed;
+    for file in [xz, lzip_member(&data, 1, 16)] {
+        let input = file.repeat(2);
+        let mut decoder = decoder(DecoderOptions::new().with_tell_any_check(true));
+        let mut run = |output: &mut [u8], action| {
+            let offset = decoder.total_in() as usize;
+            let result = decoder.process(&input[offset..], output, action);
+            let written = result.map(|(_, written)| written);
+            (written, decoder.check_notice().is_some())
+        };
+        let mut output = vec![0; data.len()];
+        assert_eq!(run(&mut output, LzmaAction::Finish), (Ok(0), true));
+        // The last byte is decoded, but there is no room for it.
+        let (start, last) = output.split_at_mut(data.len() - 1);
+        assert_eq!(run(start, LzmaAction::Finish), (Ok(start.len()), false));
+        let result = run(&mut [], LzmaAction::Finish);
+        assert_eq!(result, (Err(Error::OutputEof), false));
+        let result = run(last, LzmaAction::SyncFlush);
+        assert_eq!(result, (Err(Error::Param), false));
+        assert_eq!(run(last, LzmaAction::Finish), (Ok(1), true));
+        assert!(output == data);
+
+        output.fill(0);
+        assert_eq!(
+            run(&mut output, LzmaAction::Finish),
+            (Ok(data.len()), false)
+        );
+        assert!(output == data);
+        assert!(decoder.is_finished());
+    }
+}
+
+#[test]
 fn a_notice_is_gone_after_a_refused_action() {
     for (name, ..) in HELLO_FILES {
         let input = read_file(name);

@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use lzma_sdk::lzma::EndMarkerMode;
 use lzma_sdk::{
     AloneDecoder, AutoDecoder, Decoder, Error, LzipDecoder, LzmaAction, LzmaOptions, RawEncoder,
+    ThreadedDecoder,
 };
 
 pub const HELLO: &[u8] = b"Hello\nWorld!\n";
@@ -76,7 +77,13 @@ macro_rules! file_decoder {
     )*};
 }
 
-file_decoder!(AloneDecoder, AutoDecoder, Decoder, LzipDecoder);
+file_decoder!(
+    AloneDecoder,
+    AutoDecoder,
+    Decoder,
+    LzipDecoder,
+    ThreadedDecoder
+);
 
 /// Decodes until the decoder is finished or fails. Returns the output, also from before the error.
 pub fn decode(

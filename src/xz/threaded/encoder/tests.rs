@@ -1,11 +1,10 @@
 use std::num::NonZeroU32;
 use std::panic::resume_unwind;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::options::check_options;
-use super::worker::BlockHook;
 use super::{ThreadedEncoder, ThreadedOptions, SEGMENT_SIZE};
 use crate::encode::testing::{
     branch_heavy_data, mixed, noise, run_stream, supported_filters, text,
@@ -16,6 +15,7 @@ use crate::test_alloc::{
     allocated_size, limit_allocations, refuse_large_allocations, with_allocations,
 };
 use crate::xz::encoder::max_queued_input;
+use crate::xz::threaded::testing::{self, BlockHook, Gate, OpenOnDrop};
 use crate::xz::Check;
 use crate::{
     Decoder, Encoder, Error, Filter, Lzma2Options, LzmaAction, LzmaOptions, LzmaOptionsBuilder,
@@ -162,52 +162,14 @@ fn decode(encoded: &[u8]) -> Vec<u8> {
     })
 }
 
-/// Stops workers until a test opens it.
-#[derive(Default)]
-struct Gate {
-    is_open: Mutex<bool>,
-    opened: Condvar,
-}
-
-impl Gate {
-    fn wait(&self) {
-        let is_open = self.is_open.lock().unwrap();
-        drop(
-            self.opened
-                .wait_while(is_open, |is_open| !*is_open)
-                .unwrap(),
-        );
-    }
-
-    fn open(&self) {
-        *self.is_open.lock().unwrap() = true;
-        self.opened.notify_all();
-    }
-}
-
-/// Opens the gate when a test ends or fails, because dropping the encoder waits for the workers. It
-/// must be dropped before the encoder.
-struct OpenOnDrop(Arc<Gate>);
-
-impl Drop for OpenOnDrop {
-    fn drop(&mut self) {
-        self.0.open();
-    }
-}
-
 /// Makes the workers wait before every block for which `is_held` returns `true`.
 fn hold_blocks(
     encoder: &mut ThreadedEncoder,
     is_held: impl Fn(u64) -> bool + Send + Sync + 'static,
 ) -> OpenOnDrop {
-    let gate = Arc::new(Gate::default());
-    let worker_gate = Arc::clone(&gate);
-    encoder.hook = Some(Arc::new(move |number| {
-        if is_held(number) {
-            worker_gate.wait();
-        }
-    }));
-    OpenOnDrop(gate)
+    let (hook, gate) = testing::hold_blocks(is_held);
+    encoder.hook = Some(hook);
+    gate
 }
 
 #[test]

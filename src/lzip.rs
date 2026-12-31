@@ -129,7 +129,8 @@ impl Decoder {
     /// and the next call returns the error.
     ///
     /// With SDK 9.20 the number of bytes decoded before damaged `LZMA` data depends on the buffer sizes.
-    /// Before SDK 23.01 the input count may leave out the input used just before such data.
+    /// Before SDK 23.01 the input count may leave out the input used just before such data. With newer
+    /// versions it can differ by up to 4 bytes if the first byte of the `LZMA` data is wrong.
     ///
     /// If the input is truncated, the output may lack the last literal or match, which is at most 273
     /// bytes. The SDK can ask for more input before it writes them.
@@ -158,7 +159,7 @@ impl Decoder {
     }
 
     /// Returns why the last call of [`Self::process`] has stopped in a member header, or `None` if it
-    /// has not.
+    /// has not. All output of the members before it is written then.
     pub fn check_notice(&self) -> Option<CheckNotice> {
         self.container.notice
     }

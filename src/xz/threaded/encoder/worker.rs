@@ -1,62 +1,32 @@
 //! The threads that code the blocks.
 
-use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::Arc;
-use std::thread::{Builder, JoinHandle};
-
-use crate::error::{Error, Result};
+use crate::error::Result;
 use crate::xz::encoder::{BlockEnds, Encoder};
+use crate::xz::threaded::queue::Progress;
+use crate::xz::threaded::segments::{new_segment, Segments, SEGMENT_SIZE};
+#[cfg(test)]
+use crate::xz::threaded::testing::BlockHook;
 use crate::{LzmaAction, XzOptions};
 
-use super::queue::{new_segment, FinishedBlock, Progress, Segments, Shared, SEGMENT_SIZE};
+use super::blocks::{FinishedBlock, Shared};
 
-/// Lets a test wait, panic or make allocations fail in a worker before it codes a block. It gets the
-/// number of the block.
-#[cfg(test)]
-pub(super) type BlockHook = Arc<dyn Fn(u64) + Send + Sync>;
-
-/// Starts a worker that runs until the queue is stopped.
-pub(super) fn spawn(
-    shared: &Arc<Shared>,
-    #[cfg(test)] hook: Option<BlockHook>,
-) -> Result<JoinHandle<()>> {
-    let shared = Arc::clone(shared);
-    let run = move || {
-        let mut worker = Worker {
-            shared: &shared,
-            encoder: None,
-            buffer: Vec::new(),
-            #[cfg(test)]
-            hook,
-        };
-        // The worker is not used after a panic, and the lock of the queue is never held then.
-        let result = catch_unwind(AssertUnwindSafe(|| worker.run()));
-        if let Err(error) = result.unwrap_or(Err(Error::Thread)) {
-            shared.fail(error);
-        }
-    };
-    Builder::new()
-        .name("xz-encoder".into())
-        .spawn(run)
-        .map_err(|_| Error::Thread)
-}
-
-struct Worker<'a> {
-    shared: &'a Shared,
+pub(super) struct Worker<'a> {
+    pub(super) shared: &'a Shared,
     /// The encoder of the last block. The next block uses it again if it can.
-    encoder: Option<Encoder>,
+    pub(super) encoder: Option<Encoder>,
     /// Output of one call of the encoder.
-    buffer: Vec<u8>,
+    pub(super) buffer: Vec<u8>,
     #[cfg(test)]
-    hook: Option<BlockHook>,
+    pub(super) hook: Option<BlockHook>,
 }
 
 impl Worker<'_> {
-    fn run(&mut self) -> Result<()> {
+    /// Runs until the queue is stopped.
+    pub(super) fn run(mut self) -> Result<()> {
         self.buffer = new_segment(SEGMENT_SIZE)?;
         self.buffer.resize(SEGMENT_SIZE, 0);
 
-        while let Some((number, options)) = self.shared.take_block() {
+        while let Some((number, options)) = self.shared.take_options() {
             #[cfg(test)]
             if let Some(hook) = &self.hook {
                 hook(number);
@@ -77,7 +47,7 @@ impl Worker<'_> {
         let mut data = Segments::new();
 
         loop {
-            let Some(input) = self.shared.take_input(number) else {
+            let Some(input) = self.shared.take_input(number, |_| Ok(()))? else {
                 return Ok(None);
             };
             let action = if input.is_last {

@@ -231,7 +231,7 @@ impl BlockHeader {
 
     /// Returns the memory limit in bytes that a [`Decoder`](super::Decoder) needs for this block.
     pub fn memory_usage(&self) -> u64 {
-        super::decoder::required_memory(self)
+        super::reader::required_memory(self)
     }
 
     /// Returns the size of the compressed data of a block that has `unpadded_size` bytes in the index.

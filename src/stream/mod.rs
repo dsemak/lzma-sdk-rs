@@ -9,7 +9,8 @@ use crate::error::Result;
 use crate::{
     AloneDecoder, AloneEncoder, AutoDecoder, Decoder, DecoderOptions, Encoder, FileInfoDecoder,
     IndexDecoder, LzipDecoder, Lzma2Decoder, Lzma2Encoder, Lzma2Options, Lzma2Property,
-    LzmaOptions, LzmaProps, RawDecoder, RawEncoder, ThreadedEncoder, ThreadedOptions, XzOptions,
+    LzmaOptions, LzmaProps, RawDecoder, RawEncoder, ThreadedDecoder, ThreadedDecoderOptions,
+    ThreadedEncoder, ThreadedOptions, XzOptions,
 };
 
 #[cfg(any(test, feature = "sdk-9-20", feature = "sdk-16-04"))]
@@ -80,6 +81,12 @@ impl Stream {
         Decoder::with_options(options)
     }
 
+    /// Creates a new `XZ` decoder that uses several threads.
+    pub fn threaded_decoder(self, options: ThreadedDecoderOptions) -> Result<ThreadedDecoder> {
+        let _ = self;
+        ThreadedDecoder::new(options)
+    }
+
     /// Creates a new decoder of the indexes in an `.xz` file of `file_size` bytes. A memory limit of
     /// `u64::MAX` means no limit.
     pub fn file_info_decoder(self, file_size: u64, memory_limit: u64) -> FileInfoDecoder {
@@ -140,9 +147,14 @@ impl Stream {
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroU32;
+
     use super::Stream;
     use crate::lzma::{LiteralContextBits, LiteralPosBits, PosBits};
-    use crate::{DecoderOptions, Lzma2Options, Lzma2Property, LzmaOptions, LzmaProps, XzOptions};
+    use crate::{
+        DecoderOptions, Lzma2Options, Lzma2Property, LzmaOptions, LzmaProps,
+        ThreadedDecoderOptions, XzOptions,
+    };
 
     #[test]
     fn constructs_all_wrapper_types() {
@@ -168,6 +180,10 @@ mod tests {
         let limited_lzip_decoder = stream.lzip_decoder_with_options(options.clone()).unwrap();
         let auto_decoder = stream.auto_decoder().unwrap();
         let limited_auto_decoder = stream.auto_decoder_with_options(options).unwrap();
+        let threads = NonZeroU32::new(2).unwrap();
+        let options = DecoderOptions::new().with_memory_limit(1 << 17);
+        let options = ThreadedDecoderOptions::new(options, threads);
+        let threaded_decoder = stream.threaded_decoder(options).unwrap();
         let file_info_decoder = stream.file_info_decoder(1000, 1 << 20);
         let index_decoder = stream.index_decoder(1 << 21);
 
@@ -183,6 +199,7 @@ mod tests {
         assert_eq!(limited_lzip_decoder.memory_limit(), 1 << 18);
         assert_eq!(auto_decoder.memory_limit(), u64::MAX);
         assert_eq!(limited_auto_decoder.memory_limit(), 1 << 18);
+        assert_eq!(threaded_decoder.memory_limit(), 1 << 17);
         assert_eq!(file_info_decoder.file_size(), 1000);
         assert_eq!(file_info_decoder.memory_limit(), 1 << 20);
         assert_eq!(index_decoder.memory_limit(), 1 << 21);

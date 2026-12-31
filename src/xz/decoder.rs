@@ -1,39 +1,12 @@
 //! Incremental `XZ` decoder.
-//!
-//! It reads the container. The parts of a stream have their own modules.
 
 use std::fmt;
 
-use crate::decode::{check_memory_limit, FieldBuffer, Progress, Step, StepState, BASE_MEMORY};
-use crate::error::{Error, Result};
+use crate::decode::{check_memory_limit, Progress, Step};
+use crate::error::Result;
 use crate::{fmt_coder, CheckNotice, DecoderOptions, LzmaAction};
 
-use super::block::{BlockDecoder, DataDecoder};
-use super::container::{MAX_BLOCK_HEADER_SIZE, STREAM_HEADER_SIZE};
-use super::index::IndexCheck;
-use super::parse::{block_header_size, parse_block_header, BlockHeader, StreamFlags, StreamFooter};
-
-/// The part of the input that comes next.
-// A decoder has only one stage, so its size does not matter.
-#[allow(clippy::large_enum_variant)]
-enum Stage {
-    StreamHeader {
-        is_first: bool,
-    },
-    /// A block or the index, which differ in the first byte.
-    BlockOrIndex,
-    BlockHeader {
-        size: usize,
-    },
-    /// A block whose header was read, but which needs memory.
-    BlockStart(BlockHeader),
-    Block(BlockDecoder),
-    Index,
-    StreamFooter,
-    /// Holds the number of padding bytes so far, modulo four.
-    StreamPadding(usize),
-    End,
-}
+use super::reader::{Container, Event};
 
 /// Stateful `XZ` decoder for incremental processing.
 ///
@@ -70,7 +43,7 @@ impl Decoder {
     /// # Errors
     ///
     /// At present this does not fail. If an allocation for a block fails, [`Self::process`] returns
-    /// [`Error::Mem`].
+    /// [`Error::Mem`](crate::Error::Mem).
     pub fn with_options(options: DecoderOptions) -> Result<Self> {
         Ok(Self {
             options,
@@ -116,31 +89,38 @@ impl Decoder {
     ///
     /// Errors in the input are:
     ///
-    /// - [`Error::NoArchive`] if the first stream does not start like an `.xz` file
-    /// - [`Error::Data`] if the input is damaged. This includes other data after the first stream, and
-    ///   stream padding that is not a multiple of four bytes
-    /// - [`Error::Crc`] if the integrity check of a block is wrong
-    /// - [`Error::Unsupported`] if the file uses an option or a filter that is not known, or a filter
-    ///   that the selected SDK version does not have
-    /// - [`Error::Mem`] if an allocation for a block has failed
+    /// - [`Error::NoArchive`](crate::Error::NoArchive) if the first stream does not start like an
+    ///   `.xz` file
+    /// - [`Error::Data`](crate::Error::Data) if the input is damaged. This includes other data after
+    ///   the first stream, and stream padding that is not a multiple of four bytes
+    /// - [`Error::Crc`](crate::Error::Crc) if the integrity check of a block is wrong
+    /// - [`Error::Unsupported`](crate::Error::Unsupported) if the file uses an option or a filter that
+    ///   is not known, or a filter that the selected SDK version does not have
+    /// - [`Error::Mem`](crate::Error::Mem) if an allocation for a block has failed
     ///
     /// After one of them every call returns the same error until [`Self::reset`] is called.
     ///
     /// The errors that follow do not change the decoder:
     ///
-    /// - [`Error::MemoryLimit`] if the next block needs more memory than the limit. Go on after
-    ///   [`Self::set_memory_limit`]
-    /// - [`Error::InputEof`] with [`LzmaAction::Finish`](crate::LzmaAction::Finish) if the input is
-    ///   truncated
-    /// - [`Error::OutputEof`] with [`LzmaAction::Finish`](crate::LzmaAction::Finish) if `output` is empty
-    ///   and there is more to write
-    /// - [`Error::Param`] for an action that only encoders have
+    /// - [`Error::MemoryLimit`](crate::Error::MemoryLimit) if the next block needs more memory than
+    ///   the limit. Go on after [`Self::set_memory_limit`]
+    /// - [`Error::InputEof`](crate::Error::InputEof) with
+    ///   [`LzmaAction::Finish`](crate::LzmaAction::Finish) if the input is truncated
+    /// - [`Error::OutputEof`](crate::Error::OutputEof) with
+    ///   [`LzmaAction::Finish`](crate::LzmaAction::Finish) if `output` is empty and there is more to
+    ///   write
+    /// - [`Error::Param`](crate::Error::Param) for an action that only encoders have
     ///
     /// If a call uses input or writes output before it finds an error, it returns `Ok` with the counts,
     /// and the next call returns the error.
     ///
     /// With SDK 9.20 the number of bytes decoded before damaged `LZMA2` data depends on the buffer
-    /// sizes. Before SDK 23.01 the input count may leave out the input used just before such data.
+    /// sizes. Before SDK 23.01 the input count may leave out the input used just before such data. With
+    /// newer versions it can differ by up to 4 bytes if the first byte of the `LZMA` data in a chunk is
+    /// wrong.
+    ///
+    /// If the input is truncated, the output may lack the last literal or match, which is at most 273
+    /// bytes. The SDK can ask for more input before it writes them.
     pub fn process(
         &mut self,
         input: &[u8],
@@ -149,10 +129,13 @@ impl Decoder {
     ) -> Result<(usize, usize)> {
         let container = &mut self.container;
         let options = &self.options;
-        container.notice = None;
+        // The caller has not seen a notice that came with a held byte.
+        if !self.progress.has_held_byte() {
+            container.clear_notice();
+        }
         self.progress
             .process(input, output, action, |input, output| {
-                container.decode(options, input, output, action.is_finish())
+                decode(container, options, input, output, action.is_finish())
             })
     }
 
@@ -166,9 +149,10 @@ impl Decoder {
     }
 
     /// Returns why the last call of [`Self::process`] has stopped after a stream header, or `None` if it
-    /// has not.
+    /// has not. All output of the streams before it is written then.
     pub fn check_notice(&self) -> Option<CheckNotice> {
-        self.container.notice
+        let notice = self.container.notice();
+        notice.filter(|_| !self.progress.has_held_byte())
     }
 
     /// Returns the check ID of the current stream, or `None` before the end of the first stream header.
@@ -176,7 +160,7 @@ impl Decoder {
     /// After the end of a stream this is its check ID until the next header is read. See
     /// [`Check::from_id`](super::Check::from_id).
     pub fn check_id(&self) -> Option<u8> {
-        self.container.flags.map(|flags| flags.check_id)
+        self.container.check_id()
     }
 
     /// Returns the memory limit in bytes. `u64::MAX` means no limit.
@@ -188,8 +172,8 @@ impl Decoder {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::MemoryLimit`] if `limit` is less than [`Self::memory_usage`]. The old limit
-    /// stays then.
+    /// Returns [`Error::MemoryLimit`](crate::Error::MemoryLimit) if `limit` is less than
+    /// [`Self::memory_usage`]. The old limit stays then.
     pub fn set_memory_limit(&mut self, limit: u64) -> Result<()> {
         check_memory_limit(self.memory_usage(), limit)?;
         self.options.memory_limit = limit;
@@ -199,9 +183,10 @@ impl Decoder {
     /// Returns how much memory in bytes the decoder uses for the current block or keeps from the last
     /// one.
     ///
-    /// After [`Error::MemoryLimit`] this is the memory that the next block needs. The same is true after a
-    /// failed allocation for a block, until [`Self::reset`] is called. The number is the most that the
-    /// decoder requests. It does not include the overhead of the system allocator.
+    /// After [`Error::MemoryLimit`](crate::Error::MemoryLimit) this is the memory that the next block
+    /// needs. The same is true after a failed allocation for a block, until [`Self::reset`] is called.
+    /// The number is the most that the decoder requests. It does not include the overhead of the
+    /// system allocator.
     pub fn memory_usage(&self) -> u64 {
         self.container.memory_usage()
     }
@@ -224,184 +209,44 @@ impl fmt::Debug for Decoder {
     }
 }
 
-/// The parser of the streams.
-struct Container {
-    stage: Stage,
-    /// The header or footer that is being read.
-    field: FieldBuffer<MAX_BLOCK_HEADER_SIZE>,
-    /// The flags of the last stream header.
-    flags: Option<StreamFlags>,
-    index: IndexCheck,
-    data: DataDecoder,
-    notice: Option<CheckNotice>,
-}
-
-impl Container {
-    fn new() -> Self {
-        Self {
-            stage: Stage::StreamHeader { is_first: true },
-            field: FieldBuffer::new(),
-            flags: None,
-            index: IndexCheck::new(),
-            data: DataDecoder::new(),
-            notice: None,
+/// Decodes until the input or the output ends or the caller must know something.
+fn decode(
+    container: &mut Container,
+    options: &DecoderOptions,
+    input: &[u8],
+    output: &mut [u8],
+    is_last_input: bool,
+) -> Step {
+    let mut rest = input;
+    let mut written = 0;
+    let state = loop {
+        match container.next(options, &mut rest, output, &mut written, is_last_input) {
+            Event::Block => {
+                if let Err(state) = container.start_block(options) {
+                    break state;
+                }
+            }
+            // All blocks before it are decoded.
+            Event::Index => {}
+            Event::Stopped(state) => break state,
         }
+    };
+    Step {
+        consumed: input.len() - rest.len(),
+        written,
+        state,
     }
-
-    fn reset(&mut self) {
-        self.stage = Stage::StreamHeader { is_first: true };
-        self.field.clear();
-        self.flags = None;
-        self.notice = None;
-    }
-
-    fn memory_usage(&self) -> u64 {
-        match &self.stage {
-            Stage::BlockStart(header) => required_memory(header),
-            _ => BASE_MEMORY + self.data.memory_usage(),
-        }
-    }
-
-    /// Decodes until the input or the output ends or the caller must know something.
-    fn decode(
-        &mut self,
-        options: &DecoderOptions,
-        input: &[u8],
-        output: &mut [u8],
-        is_last_input: bool,
-    ) -> Step {
-        let mut rest = input;
-        let mut written = 0;
-        let state = loop {
-            if let Stage::Block(block) = &mut self.stage {
-                let step = block.decode(&mut self.data, rest, &mut output[written..]);
-                rest = &rest[step.consumed..];
-                written += step.written;
-                if step.state != StepState::Finished {
-                    break step.state;
-                }
-                if let Err(error) = self.index.add_block(block.record()) {
-                    break StepState::Failed(error);
-                }
-                self.stage = Stage::BlockOrIndex;
-            }
-            match self.read_field(options, &mut rest, is_last_input) {
-                Ok(None) => {}
-                Ok(Some(state)) => break state,
-                Err(error) => break StepState::Failed(error),
-            }
-        };
-        Step {
-            consumed: input.len() - rest.len(),
-            written,
-            state,
-        }
-    }
-
-    /// Reads the field of the current stage, which has no output. Returns `None` if the next stage can
-    /// start.
-    fn read_field(
-        &mut self,
-        options: &DecoderOptions,
-        input: &mut &[u8],
-        is_last_input: bool,
-    ) -> Result<Option<StepState>> {
-        // All stages after the stream header have the flags.
-        let check_id = self.flags.map_or(0, |flags| flags.check_id);
-        self.stage = match &mut self.stage {
-            Stage::StreamHeader { is_first } => {
-                let header = self.field.fill(input, STREAM_HEADER_SIZE);
-                let Some(header) = header.and_then(|header| header.first_chunk()) else {
-                    return Ok(Some(StepState::InProgress));
-                };
-                let flags = StreamFlags::parse_header(header).map_err(|error| match error {
-                    // The file is an `.xz` file, but something else follows after a stream.
-                    Error::NoArchive if !*is_first => Error::Data,
-                    error => error,
-                })?;
-                self.flags = Some(flags);
-                self.index = IndexCheck::new();
-                self.stage = Stage::BlockOrIndex;
-                self.notice = options.check_notice(flags.check_id);
-                return Ok(self.notice.map(|_| StepState::Paused));
-            }
-            Stage::BlockOrIndex => {
-                let Some(first) = input.first() else {
-                    return Ok(Some(StepState::InProgress));
-                };
-                match block_header_size(*first) {
-                    Some(size) => Stage::BlockHeader { size },
-                    None => Stage::Index,
-                }
-            }
-            Stage::BlockHeader { size } => {
-                let Some(header) = self.field.fill(input, *size) else {
-                    return Ok(Some(StepState::InProgress));
-                };
-                Stage::BlockStart(parse_block_header(header, check_id)?)
-            }
-            Stage::BlockStart(header) => {
-                let required = required_memory(header);
-                if let Err(error) = check_memory_limit(required, options.memory_limit) {
-                    return Ok(Some(StepState::Blocked(error)));
-                }
-                let block =
-                    BlockDecoder::new(header, check_id, options.ignore_check, &mut self.data)?;
-                Stage::Block(block)
-            }
-            Stage::Block(_) => return Ok(None),
-            Stage::Index => {
-                if !self.index.read(input)? {
-                    return Ok(Some(StepState::InProgress));
-                }
-                Stage::StreamFooter
-            }
-            Stage::StreamFooter => {
-                let footer = self.field.fill(input, STREAM_HEADER_SIZE);
-                let Some(footer) = footer.and_then(|footer| footer.first_chunk()) else {
-                    return Ok(Some(StepState::InProgress));
-                };
-                let footer = StreamFooter::parse(footer)?;
-                if footer.index_size != self.index.index_size() || Some(footer.flags) != self.flags
-                {
-                    return Err(Error::Data);
-                }
-                if options.concatenated {
-                    Stage::StreamPadding(0)
-                } else {
-                    Stage::End
-                }
-            }
-            Stage::StreamPadding(len) => {
-                let zeros = input.iter().take_while(|byte| **byte == 0).count();
-                *input = input.split_at(zeros).1;
-                *len = (*len + zeros % 4) % 4;
-                let is_complete = *len == 0;
-                match (input.is_empty(), is_last_input) {
-                    (true, false) => return Ok(Some(StepState::InProgress)),
-                    _ if !is_complete => return Err(Error::Data),
-                    (true, true) => Stage::End,
-                    (false, _) => Stage::StreamHeader { is_first: false },
-                }
-            }
-            Stage::End => return Ok(Some(StepState::Finished)),
-        };
-        Ok(None)
-    }
-}
-
-/// Returns the memory that a decoder needs for a block with this header.
-pub(super) fn required_memory(header: &BlockHeader) -> u64 {
-    BASE_MEMORY + DataDecoder::required_memory(header)
 }
 
 #[cfg(test)]
 mod tests {
     use std::mem::size_of;
 
+    use crate::decode::BASE_MEMORY;
     use crate::stream::OutputQueue;
     use crate::test_alloc::{allocated_size, measure_memory, with_allocations};
     use crate::xz::container::{block_header, stream_header, BlockSizes, FilterFlags, Index};
+    use crate::xz::parse::block_header_size;
     use crate::xz::Check;
     use crate::{
         BranchFilter, DecoderOptions, Error, Filter, Lzma2Options, LzmaAction, LzmaOptions,
@@ -409,7 +254,7 @@ mod tests {
     };
 
     use super::super::encoder::compress;
-    use super::{block_header_size, Decoder, BASE_MEMORY};
+    use super::Decoder;
 
     const HELLO: &[u8] = b"hello hello hello hello\n";
 

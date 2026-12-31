@@ -298,7 +298,11 @@ impl Decoder {
     /// counts, and the next call returns the error.
     ///
     /// With SDK 9.20 the number of bytes decoded before damaged data depends on the buffer sizes.
-    /// Before SDK 23.01 the input count may leave out the input used just before damaged data.
+    /// Before SDK 23.01 the input count may leave out the input used just before damaged data. With
+    /// newer versions it can differ by up to 4 bytes if the first byte of the `LZMA` data is wrong.
+    ///
+    /// If the input is truncated, the output may lack the last literal or match, which is at most 273
+    /// bytes. The SDK can ask for more input before it writes them.
     pub fn process(
         &mut self,
         input: &[u8],

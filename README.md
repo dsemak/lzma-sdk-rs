@@ -442,6 +442,53 @@ encoder requests. The index, the stacks of the threads and the overhead of the s
 included, so the process can use somewhat more. `LzmaAction::SyncFlush` is not supported, and
 `LzmaAction::FullBarrier` is complete when the threads have all input.
 
+`ThreadedDecoder` decodes the blocks of an `.xz` file in several threads. The output and the errors are
+the same as those of `Decoder`. A thread can only decode a block that has its sizes in the header, as in
+files from `ThreadedEncoder` and `xz -T`.
+
+```rust
+use std::num::NonZeroU32;
+
+use lzma_sdk::{
+    DecoderOptions, LzmaAction, Preset, Stream, ThreadedDecoderOptions, XzOptions,
+};
+
+let data = b"xz payload".repeat(300_000);
+let options = XzOptions::from_preset(Preset::new(1)?)
+    .with_block_size(1 << 20)
+    .with_force_write_sizes_in_header(true);
+let compressed = lzma_sdk::xz::compress(&data, &options)?.compressed;
+
+let options = ThreadedDecoderOptions::new(
+    DecoderOptions::new().with_memory_limit(1 << 30),
+    NonZeroU32::new(4).unwrap(),
+)
+.with_threading_memory_limit(256 << 20);
+let mut decoder = Stream::new().threaded_decoder(options)?;
+let mut decoded_chunk = [0_u8; 4096];
+let mut restored = Vec::new();
+let mut offset = 0;
+
+while !decoder.is_finished() {
+    let (consumed, written) =
+        decoder.process(&compressed[offset..], &mut decoded_chunk, LzmaAction::Finish)?;
+    offset += consumed;
+    restored.extend_from_slice(&decoded_chunk[..written]);
+}
+
+assert!(restored == data);
+# Ok::<(), lzma_sdk::Error>(())
+```
+
+There are two memory limits. The one of `DecoderOptions` is never exceeded, and a block that needs more
+fails with `Error::MemoryLimit`. The threading limit never fails, it only makes the decoder use fewer
+threads. It has no default, so set one: the file decides how large its blocks are, and every block in
+work needs memory for its input, its output and its dictionary. The stacks of the threads are not
+included in either limit.
+
+Blocks without sizes, blocks that do not fit in the threading limit, and all blocks with only one thread
+are decoded in the direct mode. This uses the thread of the caller and needs as much memory as `Decoder`.
+
 ### Filters
 
 Filters change the data before `LZMA` or `LZMA2`, so that executable code or tables compress better.
@@ -514,7 +561,7 @@ assert_eq!(&decoded[..decoded_len], b"payload");
   `ArchiveLimits` for files from untrusted sources.
 - The vendored SDK is built in single-thread mode. Its own thread options, such as
   `XzOptions::with_num_total_threads`, do not start threads and do not change the output. Only
-  `ThreadedEncoder` uses several threads.
+  `ThreadedEncoder` and `ThreadedDecoder` use several threads.
 
 ## Building
 

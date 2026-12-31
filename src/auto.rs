@@ -179,7 +179,9 @@ impl Decoder {
     /// and the next call returns the error.
     ///
     /// With SDK 9.20 the number of bytes decoded before damaged data depends on the buffer sizes. Before
-    /// SDK 23.01 the input count may leave out the input used just before damaged data.
+    /// SDK 23.01 the input count may leave out the input used just before damaged data. With newer
+    /// versions it can differ by up to 4 bytes if the first byte of the `LZMA` data, or of such data in
+    /// an `LZMA2` chunk, is wrong.
     ///
     /// If the input is truncated, the output may lack the last literal or match, which is at most 273
     /// bytes. The SDK can ask for more input before it writes them.
@@ -233,7 +235,7 @@ impl Decoder {
     }
 
     /// Returns why the last call of [`Self::process`] has stopped at the start of a stream, or `None` if
-    /// it has not.
+    /// it has not. All output of the streams before it is written then.
     pub fn check_notice(&self) -> Option<CheckNotice> {
         self.decoder
             .as_ref()

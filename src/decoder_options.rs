@@ -14,7 +14,8 @@ pub enum CheckNotice {
 }
 
 /// Options of [`Decoder`](crate::Decoder), [`LzipDecoder`](crate::LzipDecoder) and
-/// [`AutoDecoder`](crate::AutoDecoder).
+/// [`AutoDecoder`](crate::AutoDecoder). [`ThreadedDecoder`](crate::ThreadedDecoder) has them as a part
+/// of its own options.
 ///
 /// By default a decoder has no memory limit, accepts several streams, verifies the integrity checks
 /// and does not stop to tell about them. The members of an `.lz` file count as streams here.

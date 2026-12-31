@@ -1,5 +1,7 @@
 //! State shared by the incremental decoders.
 
+use std::mem;
+
 use crate::error::{Error, Result};
 use crate::LzmaAction;
 
@@ -30,6 +32,8 @@ pub(crate) enum StepState {
     /// The decoder stopped before the end of the input to tell the caller something. The next call
     /// goes on.
     Paused,
+    /// The decoder has waited for its threads as long as the caller allows. The next call goes on.
+    TimedOut,
     /// The decoder cannot go on until the caller changes its settings. The error is not kept.
     Blocked(Error),
     /// The call failed. It may still have consumed input and written output before that.
@@ -58,6 +62,8 @@ pub(crate) struct Progress {
     error: Option<Error>,
     /// The SDK may still hold output from before `error`.
     has_more_output: bool,
+    /// The step that has decoded `held` has also stopped with [`StepState::Paused`].
+    is_paused: bool,
     finished: bool,
     total_in: u64,
     total_out: u64,
@@ -76,6 +82,11 @@ impl Progress {
         self.finished
     }
 
+    /// Returns whether the next call can write a byte without decoding.
+    pub(crate) fn has_held_byte(&self) -> bool {
+        self.held.is_some()
+    }
+
     pub(crate) fn total_in(&self) -> u64 {
         self.total_in
     }
@@ -91,6 +102,9 @@ impl Progress {
     /// for one more byte. If there is one, it is held back for the next call. The same is done after
     /// [`StepState::FailedWithOutput`], to know if the error comes next, and with every action after
     /// [`StepState::OutputFull`].
+    ///
+    /// If that byte comes with [`StepState::Paused`], the next call with room for it stops right after it.
+    /// Until then [`Self::has_held_byte`] tells the decoder to keep its message to the caller.
     ///
     /// If `decode` fails after it has made progress, this call returns the progress and the next one
     /// returns the error.
@@ -115,10 +129,14 @@ impl Progress {
             if let Some(byte) = self.held.take() {
                 *first = byte;
                 written = 1;
+                if mem::take(&mut self.is_paused) {
+                    state = StepState::Paused;
+                }
             }
         }
 
-        if self.held.is_none() && (self.error.is_none() || self.has_more_output) {
+        let can_decode = self.held.is_none() && state != StepState::Paused;
+        if can_decode && (self.error.is_none() || self.has_more_output) {
             let input = if self.has_more_output { &[] } else { input };
             let step = decode(input, &mut output[written..]);
             consumed += step.consumed;
@@ -139,6 +157,7 @@ impl Progress {
                 self.held = (step.written != 0).then_some(next[0]);
             }
 
+            self.is_paused = self.held.is_some() && state == StepState::Paused;
             self.has_more_output =
                 self.held.is_some() && matches!(state, StepState::FailedWithOutput(_));
         }
@@ -160,8 +179,10 @@ impl Progress {
             }
         }
 
-        if let StepState::Blocked(error) = state {
-            return Err(error);
+        match state {
+            StepState::Blocked(error) => return Err(error),
+            StepState::TimedOut => return Ok((0, 0)),
+            _ => {}
         }
 
         if self.held.is_some() || state == StepState::MaybeFinished {

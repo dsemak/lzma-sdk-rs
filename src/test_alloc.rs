@@ -1,9 +1,11 @@
 //! Allocators for tests that need to run out of memory or measure it.
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::ptr;
+use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 #[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04"))]
 type AllocCallbackPtr = *mut c_void;
@@ -17,15 +19,36 @@ thread_local! {
     static ALLOCATED_SIZE: Cell<usize> = const { Cell::new(0) };
     /// Size from which SDK allocations fail.
     static REFUSED_SIZE: Cell<usize> = const { Cell::new(usize::MAX) };
-    static IS_MEASURING: Cell<bool> = const { Cell::new(false) };
-    /// Memory in use since the start of the measurement. Freeing older memory can make it negative.
-    static USED_SIZE: Cell<isize> = const { Cell::new(0) };
-    static MAX_USED_SIZE: Cell<isize> = const { Cell::new(0) };
-    /// Address and size of the SDK allocations, because the SDK frees them without the size.
-    static SDK_ALLOCATIONS: RefCell<Vec<(usize, usize)>> = const { RefCell::new(Vec::new()) };
+    static METER: Cell<Option<&'static Meter>> = const { Cell::new(None) };
 }
 
-/// The system allocator with a counter for each thread.
+/// Counts the memory of the threads that use it.
+pub(crate) struct Meter {
+    /// Memory in use since the start of the measurement. Freeing older memory can make it negative.
+    used_size: AtomicIsize,
+    max_used_size: AtomicIsize,
+    /// Address and size of the SDK allocations, because the SDK frees them without the size.
+    sdk_allocations: Mutex<Vec<(usize, usize)>>,
+}
+
+impl Meter {
+    fn add(&self, size: isize) {
+        let used = self.used_size.fetch_add(size, Ordering::Relaxed) + size;
+        self.max_used_size.fetch_max(used, Ordering::Relaxed);
+    }
+
+    /// Counts the memory of this thread from now on.
+    pub(crate) fn join(&'static self) {
+        METER.set(Some(self));
+    }
+}
+
+/// Returns the meter of the measurement that runs on this thread.
+pub(crate) fn current_meter() -> Option<&'static Meter> {
+    METER.get()
+}
+
+/// The system allocator with a counter for the threads that have a [`Meter`].
 struct CountingAllocator;
 
 // SAFETY: All calls go to the system allocator.
@@ -47,26 +70,25 @@ unsafe impl GlobalAlloc for CountingAllocator {
 static COUNTING_ALLOCATOR: CountingAllocator = CountingAllocator;
 
 fn add_used_size(size: isize) {
-    if IS_MEASURING.get() {
-        let used = USED_SIZE.get() + size;
-        USED_SIZE.set(used);
-        MAX_USED_SIZE.set(MAX_USED_SIZE.get().max(used));
+    if let Some(meter) = METER.get() {
+        meter.add(size);
     }
 }
 
-/// Runs `action` and returns the most memory that this thread has used at one time for it, in Rust and
-/// in the SDK.
+/// Runs `action` and returns the most memory that was used at one time for it, in Rust and in the SDK.
+/// This counts the current thread and all that join its meter.
 pub(crate) fn measure_memory<T>(action: impl FnOnce() -> T) -> (T, u64) {
-    SDK_ALLOCATIONS.with_borrow_mut(|allocations| {
-        allocations.clear();
-        allocations.reserve(64);
-    });
-    USED_SIZE.set(0);
-    MAX_USED_SIZE.set(0);
-    IS_MEASURING.set(true);
+    // Any thread can use the meter as long as it runs.
+    let meter: &'static Meter = Box::leak(Box::new(Meter {
+        used_size: AtomicIsize::new(0),
+        max_used_size: AtomicIsize::new(0),
+        sdk_allocations: Mutex::new(Vec::with_capacity(256)),
+    }));
+    meter.join();
     let result = action();
-    IS_MEASURING.set(false);
-    (result, MAX_USED_SIZE.get().unsigned_abs() as u64)
+    METER.set(None);
+    let used = meter.max_used_size.load(Ordering::Relaxed);
+    (result, used.unsigned_abs() as u64)
 }
 
 static ALLOC: lzma_sdk_c_sys::ISzAlloc = lzma_sdk_c_sys::ISzAlloc {
@@ -134,25 +156,27 @@ unsafe extern "C" fn sz_alloc(p: AllocCallbackPtr, size: usize) -> *mut c_void {
             .Alloc
             .expect("the default allocator sets both callbacks");
         let address = alloc(p, size);
-        if IS_MEASURING.get() && !address.is_null() {
-            add_used_size(size as isize);
-            SDK_ALLOCATIONS
-                .with_borrow_mut(|allocations| allocations.push((address as usize, size)));
+        if let Some(meter) = METER.get().filter(|_| !address.is_null()) {
+            meter.add(size as isize);
+            let allocations = meter.sdk_allocations.lock();
+            allocations
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((address as usize, size));
         }
         address
     }
 }
 
 unsafe extern "C" fn sz_free(_p: AllocCallbackPtr, address: *mut c_void) {
-    if IS_MEASURING.get() {
-        SDK_ALLOCATIONS.with_borrow_mut(|allocations| {
-            let index = allocations
-                .iter()
-                .position(|item| item.0 == address as usize);
-            if let Some(index) = index {
-                add_used_size(-(allocations.swap_remove(index).1 as isize));
-            }
-        });
+    if let Some(meter) = METER.get() {
+        let allocations = meter.sdk_allocations.lock();
+        let mut allocations = allocations.unwrap_or_else(PoisonError::into_inner);
+        let index = allocations
+            .iter()
+            .position(|item| item.0 == address as usize);
+        if let Some(index) = index {
+            meter.add(-(allocations.swap_remove(index).1 as isize));
+        }
     }
     // SAFETY: `address` is null or came from `sz_alloc`, which uses the default allocator.
     unsafe { lzma_sdk_c_sys::free_with_default_alloc(address) }

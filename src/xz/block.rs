@@ -104,14 +104,14 @@ pub(super) struct BlockDecoder {
 impl BlockDecoder {
     /// Starts a block and prepares `data` for it.
     ///
-    /// The check is not verified if `is_check_ignored` is set or `check_id` is a reserved ID.
+    /// The check is not verified if `is_check_ignored` is set or the stream has a reserved check ID.
     pub(super) fn new(
         header: &BlockHeader,
-        check_id: u8,
         is_check_ignored: bool,
         data: &mut DataDecoder,
     ) -> Result<Self> {
         data.start(header)?;
+        let check_id = header.check_id;
         let check = Check::from_id(check_id)
             .filter(|_| !is_check_ignored)
             .unwrap_or(Check::None);

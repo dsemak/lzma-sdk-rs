@@ -5,9 +5,9 @@ use std::thread;
 
 use lzma_sdk::lzma::EndMarkerMode;
 use lzma_sdk::{
-    AloneDecoder, AloneEncoder, AutoDecoder, Decoder, Encoder, Error, Lzma2Decoder, Lzma2Encoder,
-    Lzma2Options, LzmaAction, LzmaOptions, LzmaProps, RawDecoder, RawEncoder, Stream,
-    ThreadedEncoder, ThreadedOptions, XzOptions,
+    AloneDecoder, AloneEncoder, AutoDecoder, Decoder, DecoderOptions, Encoder, Error, Lzma2Decoder,
+    Lzma2Encoder, Lzma2Options, LzmaAction, LzmaOptions, LzmaProps, RawDecoder, RawEncoder, Stream,
+    ThreadedDecoder, ThreadedDecoderOptions, ThreadedEncoder, ThreadedOptions, XzOptions,
 };
 
 /// The `process` method of an encoder or a decoder.
@@ -134,7 +134,7 @@ fn xz_encoder_and_decoder_can_change_threads() {
 }
 
 #[test]
-fn threaded_encoder_can_change_threads() {
+fn threaded_encoder_and_decoder_can_change_threads() {
     let options = XzOptions::default().with_block_size(50_000);
     let options = ThreadedOptions::new(options, NonZeroU32::new(3).unwrap());
     let mut encoder = Stream::new().threaded_encoder(options).unwrap();
@@ -162,8 +162,9 @@ fn threaded_encoder_can_change_threads() {
         .unwrap(),
     );
 
-    let decoder = Decoder::new().unwrap();
-    let restored = decode_on_two_threads(decoder, Decoder::process, &encoded);
+    let options = ThreadedDecoderOptions::new(DecoderOptions::new(), NonZeroU32::new(3).unwrap());
+    let decoder = Stream::new().threaded_decoder(options).unwrap();
+    let restored = decode_on_two_threads(decoder, ThreadedDecoder::process, &encoded);
     assert!(restored == input);
 }
 

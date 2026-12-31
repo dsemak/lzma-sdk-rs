@@ -16,6 +16,7 @@ mod index_decoder;
 mod list;
 mod options;
 mod parse;
+mod reader;
 mod threaded;
 
 pub use options::Check;
@@ -37,4 +38,4 @@ pub use encoder::compress;
 pub use encoder::CompressedData as XzCompressedData;
 pub use encoder::Encoder;
 
-pub use threaded::{ThreadedEncoder, ThreadedOptions};
+pub use threaded::{ThreadedDecoder, ThreadedDecoderOptions, ThreadedEncoder, ThreadedOptions};

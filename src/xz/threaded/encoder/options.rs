@@ -6,10 +6,10 @@ use std::time::Duration;
 use crate::chain::FilterChain;
 use crate::error::{invalid_option, Error, Result};
 use crate::lzma2::{check_props, encoder_memory};
-use crate::XzOptions;
-
-use super::queue::{max_blocks, SEGMENT_SIZE};
 use crate::xz::encoder::{max_encoded_block, max_queued_input};
+use crate::xz::threaded::queue::max_blocks;
+use crate::xz::threaded::segments::SEGMENT_SIZE;
+use crate::XzOptions;
 
 /// Smallest automatic block size.
 const MIN_AUTO_BLOCK_SIZE: u64 = 1 << 20;

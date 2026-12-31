@@ -75,7 +75,8 @@
 //!   [`Filter`].
 //! - [`Archive`] needs `sdk-16-04` or newer.
 //! - [`ThreadedEncoder`] compresses the blocks of an `XZ` stream with several threads and can limit
-//!   its memory use.
+//!   its memory use. [`ThreadedDecoder`] decodes blocks that have their sizes in the header with several
+//!   threads.
 //! - [`XzOptions::memory_usage`], [`Lzma2Options::memory_usage`] and [`LzmaOptions::memory_usage`] return
 //!   how much memory an encoder needs.
 //! - [`Decoder`] reads `.xz` files in the same way with every SDK version. [`DecoderOptions`] sets a
@@ -123,8 +124,9 @@ pub use lzma::{
 pub use lzma2::{Lzma2Decoder, Lzma2Encoder, Lzma2Options, Lzma2OptionsBuilder, Lzma2Property};
 pub use stream::Stream;
 pub use xz::{
-    Decoder, Encoder, FileIndex, FileInfoDecoder, FileInfoStatus, IndexDecoder, ThreadedEncoder,
-    ThreadedOptions, XzCompressedData, XzOptions, XzOptionsBuilder,
+    Decoder, Encoder, FileIndex, FileInfoDecoder, FileInfoStatus, IndexDecoder, ThreadedDecoder,
+    ThreadedDecoderOptions, ThreadedEncoder, ThreadedOptions, XzCompressedData, XzOptions,
+    XzOptionsBuilder,
 };
 
 #[cfg(test)]
