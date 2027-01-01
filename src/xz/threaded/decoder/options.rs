@@ -17,7 +17,7 @@ use crate::DecoderOptions;
 pub struct ThreadedDecoderOptions {
     pub(super) decoder: DecoderOptions,
     pub(super) threads: NonZeroU32,
-    pub(super) threading_memory_limit: u64,
+    threading_memory_limit: u64,
     pub(super) timeout: Option<Duration>,
 }
 

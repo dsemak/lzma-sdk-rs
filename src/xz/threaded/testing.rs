@@ -23,7 +23,7 @@ impl Gate {
         );
     }
 
-    pub(super) fn open(&self) {
+    fn open(&self) {
         *self.is_open.lock().unwrap() = true;
         self.opened.notify_all();
     }

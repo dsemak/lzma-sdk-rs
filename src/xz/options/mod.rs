@@ -16,13 +16,13 @@ use crate::{Filter, Lzma2Options, Preset};
 use super::{encoder, Check};
 
 /// Encoder options with all automatic values filled in.
-pub(crate) struct EncoderProps {
-    pub(crate) lzma2: lzma_sdk_c_sys::CLzma2EncProps,
-    pub(crate) check: Check,
-    pub(crate) filters: Vec<Filter>,
+pub(super) struct EncoderProps {
+    pub(super) lzma2: lzma_sdk_c_sys::CLzma2EncProps,
+    pub(super) check: Check,
+    pub(super) filters: Vec<Filter>,
     /// Number of input bytes in a block, or `u64::MAX` if the stream is one block.
-    pub(crate) block_size: u64,
-    pub(crate) has_sizes_in_header: bool,
+    pub(super) block_size: u64,
+    pub(super) has_sizes_in_header: bool,
 }
 
 /// High-level `XZ` encoder options.
@@ -203,16 +203,16 @@ impl Options {
     }
 
     /// Returns the nested `LZMA2` options.
-    pub(crate) fn lzma2(&self) -> &Lzma2Options {
+    pub(super) fn lzma2(&self) -> &Lzma2Options {
         &self.lzma2
     }
 
-    pub(crate) fn check(&self) -> Check {
+    pub(super) fn check(&self) -> Check {
         self.check
     }
 
     /// Returns the block size of the options, or `None` if it is automatic.
-    pub(crate) fn block_size(&self) -> Option<u64> {
+    pub(super) fn block_size(&self) -> Option<u64> {
         #[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04"))]
         let lzma2_block_size = None;
         #[cfg(not(any(feature = "sdk-9-20", feature = "sdk-16-04")))]
@@ -224,13 +224,13 @@ impl Options {
     }
 
     /// Returns the filters before `LZMA2`.
-    pub(crate) fn filters(&self) -> &[Filter] {
+    pub(super) fn filters(&self) -> &[Filter] {
         &self.filters
     }
 
     /// Checks the options and fills in the automatic values.
     #[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04"))]
-    pub(crate) fn to_encoder_props(&self) -> Result<EncoderProps> {
+    pub(super) fn to_encoder_props(&self) -> Result<EncoderProps> {
         if self.num_thread_groups.is_some()
             || self.num_total_threads.is_some()
             || self.num_block_threads_reduced.is_some()
@@ -263,7 +263,7 @@ impl Options {
 
     /// Checks the options and fills in the automatic values like `XzProps_Normalize` in `XzEnc.c`.
     #[cfg(any(feature = "sdk-19-00", feature = "sdk-23-01", feature = "sdk-26-00"))]
-    pub(crate) fn to_encoder_props(&self) -> Result<EncoderProps> {
+    pub(super) fn to_encoder_props(&self) -> Result<EncoderProps> {
         // Both block sizes use 0 for automatic and `u64::MAX` for one block.
         let props = self.to_raw_props_without_filters()?;
         let mut lzma2 = props.lzma2Props;

@@ -1,81 +1,83 @@
-//! The queue of the decoder and the memory of its blocks.
+//! The queue of the decoder, the pool of idle decoders and the room for new blocks.
 
 use std::collections::VecDeque;
 use std::mem;
 use std::time::Instant;
 
-use crate::check::check_size;
 use crate::coder::BASE_MEMORY;
 use crate::error::{Error, Result};
 use crate::xz::block::DataDecoder;
-use crate::xz::format::padding_size;
 use crate::xz::header::BlockHeader;
 use crate::xz::index::Record;
 use crate::xz::threaded::queue::{self, max_blocks};
-use crate::xz::threaded::segments::{Segments, SEGMENT_SIZE};
+use crate::xz::threaded::segments::{new_segment, Segments, SEGMENT_SIZE};
 
-use super::worker::OutputBuffer;
-
-/// Memory for a block in the queue and what its worker needs for it.
-const BLOCK_OVERHEAD: u64 = 1 << 12;
-
-/// Most memory for a started worker without its stack, and for its place in the list of idle decoders.
-pub(super) const WORKER_MEMORY: u64 = 1 << 12;
-
-/// Most memory for one segment in a list of segments, also while the list grows.
-const SEGMENT_OVERHEAD: u64 = 3 * mem::size_of::<Vec<u8>>() as u64;
-
-/// Most memory that a block needs in a thread.
-#[derive(Clone, Copy)]
-pub(super) struct BlockMemory {
-    decoder: u64,
-    input: u64,
-    /// The part that stays until the caller has all output.
-    output: u64,
-}
-
-impl BlockMemory {
-    /// Returns `None` if the header does not have both sizes.
-    pub(super) fn new(header: &BlockHeader) -> Option<Self> {
-        let output_size = header.uncompressed_size()?;
-        // The worker may take a segment that is almost empty.
-        let input = buffer_memory(input_size(header)?, 1);
-        // Four segments may be almost empty: the last ones that the caller and the worker have, and the
-        // first and the last one in the queue.
-        let output = buffer_memory(output_size, 4);
-        Some(Self {
-            decoder: DataDecoder::required_memory(header),
-            input,
-            output: output.saturating_add(BLOCK_OVERHEAD),
-        })
-    }
-
-    pub(super) fn total(&self) -> u64 {
-        self.decoder
-            .saturating_add(self.input)
-            .saturating_add(self.output)
-    }
-}
-
-/// Returns the size of the block after its header if the header has the size of the data.
-pub(super) fn input_size(header: &BlockHeader) -> Option<u64> {
-    let size = header.compressed_size()?;
-    let end_size = padding_size(size) + check_size(header.check_id);
-    Some(size.saturating_add(end_size as u64))
-}
-
-/// Returns the memory for `size` bytes in segments of which `spare` may be almost empty.
-fn buffer_memory(size: u64, spare: u64) -> u64 {
-    let segment_size = SEGMENT_SIZE as u64;
-    let list = (size / segment_size + 1 + spare) * SEGMENT_OVERHEAD;
-    size.saturating_add(spare * size.min(segment_size) + list)
-}
+use super::memory::{workers_memory, BlockMemory};
 
 /// What a worker needs to decode a block.
 pub(super) struct Job {
     pub(super) header: BlockHeader,
     pub(super) ignore_check: bool,
     pub(super) data: DataDecoder,
+}
+
+/// Output that the worker has not given to the caller yet.
+///
+/// It never goes over a multiple of the segment size in the block. So what is added after a part of a
+/// segment fits in that segment, and only a few segments are not full.
+pub(super) struct OutputBuffer {
+    buffer: Vec<u8>,
+    /// Number of bytes in `buffer` that are decoded.
+    len: usize,
+    /// Number of bytes decoded in the block.
+    total: u64,
+    /// Number of bytes that follow if the size in the header is right.
+    left: u64,
+}
+
+impl OutputBuffer {
+    pub(super) fn new(size: u64) -> Self {
+        Self {
+            buffer: Vec::new(),
+            len: 0,
+            total: 0,
+            left: size,
+        }
+    }
+
+    /// Returns the part to decode into. It is empty if the buffer is full or the block is complete.
+    pub(super) fn room(&mut self) -> Result<&mut [u8]> {
+        let left = usize::try_from(self.left).unwrap_or(usize::MAX);
+        if self.buffer.is_empty() && left != 0 {
+            let size = left.min(SEGMENT_SIZE);
+            self.buffer = new_segment(size)?;
+            self.buffer.resize(size, 0);
+        }
+        let segment_left = SEGMENT_SIZE - (self.total % SEGMENT_SIZE as u64) as usize;
+        let is_segment_full = self.len != 0 && segment_left == SEGMENT_SIZE;
+        let room = &mut self.buffer[self.len..];
+        let len = if is_segment_full {
+            0
+        } else {
+            room.len().min(segment_left).min(left)
+        };
+        Ok(&mut room[..len])
+    }
+
+    pub(super) fn add(&mut self, len: usize) {
+        self.len += len;
+        self.total += len as u64;
+        self.left -= len as u64;
+    }
+
+    /// Moves the output to `segments` and returns its size.
+    fn move_to(&mut self, segments: &mut Segments) -> Result<u64> {
+        let len = mem::take(&mut self.len);
+        if len != 0 {
+            segments.push_buffer(&mut self.buffer, len)?;
+        }
+        Ok(len as u64)
+    }
 }
 
 pub(super) struct Block {
@@ -153,7 +155,7 @@ impl IdleDecoders {
     }
 }
 
-pub(super) type State = queue::State<Block, IdleDecoders>;
+type State = queue::State<Block, IdleDecoders>;
 pub(super) type Shared = queue::Shared<Block, IdleDecoders>;
 
 /// How many blocks may be in the queue, and how much memory they may use.
@@ -206,10 +208,6 @@ impl Room {
                 block,
             )
     }
-}
-
-pub(super) fn workers_memory(workers: usize) -> u64 {
-    (workers as u64).saturating_mul(WORKER_MEMORY)
 }
 
 fn unfinished(state: &State) -> usize {
@@ -305,7 +303,7 @@ impl Shared {
             output_left,
             end: None,
         })?;
-        self.block_added.notify_one();
+        self.notify_block_added();
         Ok(())
     }
 
@@ -341,7 +339,7 @@ impl Shared {
             // The worker must not wait for the rest.
             block.is_input_ended = true;
         }
-        self.input_added.notify_all();
+        self.notify_input_ended();
     }
 
     /// Returns whether a block has failed. Then it is the last one.
@@ -437,7 +435,7 @@ impl Shared {
         };
         block.data.add_output(output)?;
         if is_first {
-            self.work_done.notify_one();
+            self.notify_output_added();
         }
         Ok(true)
     }
@@ -466,12 +464,10 @@ impl Shared {
                 block.data.end = Some(Err(error));
                 let count = state.position(number).map_or(0, |position| position + 1);
                 state.blocks.truncate(count);
-                self.input_added.notify_all();
+                self.notify_input_ended();
             }
         }
-        self.work_done.notify_one();
-        #[cfg(test)]
-        self.changed.notify_all();
+        self.notify_block_ended();
     }
 }
 

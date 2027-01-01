@@ -82,7 +82,7 @@ impl Shared {
             options: Arc::clone(options),
             finished: None,
         })?;
-        self.block_added.notify_one();
+        self.notify_block_added();
         Ok(Some(unfinished(&state)))
     }
 
@@ -125,9 +125,7 @@ impl Shared {
         let mut state = self.lock();
         if let Some(block) = state.block(number) {
             block.data.finished = Some(finished);
-            self.work_done.notify_one();
-            #[cfg(test)]
-            self.changed.notify_all();
+            self.notify_block_ended();
         }
     }
 }

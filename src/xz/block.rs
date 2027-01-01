@@ -39,7 +39,7 @@ impl DataDecoder {
 
     /// Returns the most memory that a decoder needs for the block with this header.
     pub(super) fn required_memory(header: &BlockHeader) -> u64 {
-        decoder_memory(header.dict_size) + FilterDecoder::memory_usage(header.filters.len())
+        decoder_memory(header.dict_size()) + FilterDecoder::memory_usage(header.filters().len())
     }
 
     /// Returns the memory that the decoder holds, as [`Self::required_memory`] counts it.
@@ -55,15 +55,15 @@ impl DataDecoder {
     fn allocate(&mut self, header: &BlockHeader) -> Result<()> {
         // The old filters and then the old dictionary go before anything new is allocated, so that the
         // decoder never needs memory for two blocks.
-        if self.filter_list != header.filters {
+        if self.filter_list != header.filters() {
             self.filters = None;
         }
-        self.lzma2.start(header.property)?;
+        self.lzma2.start(header.lzma2_property())?;
         match &mut self.filters {
             Some(filters) => filters.reset(),
-            None => self.filters = FilterDecoder::new(&header.filters)?,
+            None => self.filters = FilterDecoder::new(header.filters())?,
         }
-        self.filter_list.clone_from(&header.filters);
+        header.filters().clone_into(&mut self.filter_list);
         self.memory_usage = Self::required_memory(header);
         Ok(())
     }
@@ -118,15 +118,15 @@ impl BlockDecoder {
             .unwrap_or(Check::None);
         Ok(Self {
             phase: Phase::Data,
-            header_size: header.size,
-            expected_compressed: header.compressed_size,
-            expected_uncompressed: header.uncompressed_size,
+            header_size: header.header_size(),
+            expected_compressed: header.compressed_size(),
+            expected_uncompressed: header.uncompressed_size(),
             compressed: 0,
             uncompressed: 0,
             compressed_left: header
-                .compressed_size
-                .unwrap_or_else(|| max_compressed_size(header.size, check_id)),
-            uncompressed_left: header.uncompressed_size.unwrap_or(MAX_SIZE),
+                .compressed_size()
+                .unwrap_or_else(|| max_compressed_size(header.header_size(), check_id)),
+            uncompressed_left: header.uncompressed_size().unwrap_or(MAX_SIZE),
             check: BlockCheck::new(check),
             check_size: check_size(check_id),
             check_field: FieldBuffer::new(),

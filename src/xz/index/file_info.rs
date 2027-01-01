@@ -124,11 +124,11 @@ pub struct FileInfoDecoder {
     /// Everything from this file offset on is done.
     end: u64,
     window: Window,
-    first_header: StreamFlags,
+    first_header: Option<StreamFlags>,
     /// Size of the padding after the current stream.
     padding: u64,
     /// The flags in the footer of the current stream.
-    footer: StreamFlags,
+    footer: Option<StreamFlags>,
     /// The index of the current stream.
     reader: Option<IndexReader>,
     /// The streams that are done. The last one of the file comes first.
@@ -147,7 +147,6 @@ impl FileInfoDecoder {
     /// * `memory_limit` - The largest number of bytes that the decoder may request. `u64::MAX` means no
     ///   limit.
     pub fn new(file_size: u64, memory_limit: u64) -> Self {
-        let no_flags = StreamFlags { check_id: 0 };
         Self {
             file_size,
             memory_limit,
@@ -162,9 +161,9 @@ impl FileInfoDecoder {
                 len: STREAM_HEADER_SIZE,
                 filled: 0,
             },
-            first_header: no_flags,
+            first_header: None,
             padding: 0,
-            footer: no_flags,
+            footer: None,
             reader: None,
             streams: ChunkedList::new(),
             block_count: 0,
@@ -336,7 +335,7 @@ impl FileInfoDecoder {
     fn read_first_header(&mut self) -> Result<()> {
         let header = self.window.get(0, HEADER_SIZE);
         let header = header.and_then(|header| header.first_chunk());
-        self.first_header = StreamFlags::parse_header(header.ok_or(Error::Data)?)?;
+        self.first_header = Some(StreamFlags::parse_header(header.ok_or(Error::Data)?)?);
         if self.file_size > MAX_SIZE || self.file_size % 4 != 0 {
             return Err(Error::Data);
         }
@@ -383,16 +382,16 @@ impl FileInfoDecoder {
         };
         let footer = StreamFooter::parse(footer)?;
         let start = footer_start
-            .checked_sub(footer.index_size)
+            .checked_sub(footer.index_size())
             .filter(|start| *start >= HEADER_SIZE)
             .ok_or(Error::Data)?;
 
-        self.footer = footer.flags;
+        self.footer = Some(footer.flags());
         self.end = footer_start;
-        self.reader = Some(IndexReader::new(footer.index_size));
+        self.reader = Some(IndexReader::new(footer.index_size()));
         self.stage = Stage::Index { start, next: start };
         // A longer index goes from the input to the reader.
-        let is_small = footer.index_size <= WINDOW_SIZE as u64;
+        let is_small = footer.index_size() <= WINDOW_SIZE as u64;
         if is_small && self.window.get(start, footer_start).is_none() {
             self.window.start_before(footer_start);
         }
@@ -459,10 +458,11 @@ impl FileInfoDecoder {
             let header = self.window.get(header_start, self.end);
             let header = header.and_then(|header| header.first_chunk());
             // The start of the file has shown that this is an `.xz` file.
-            StreamFlags::parse_header(header.ok_or(Error::Data)?).map_err(|error| match error {
+            let flags = StreamFlags::parse_header(header.ok_or(Error::Data)?);
+            Some(flags.map_err(|error| match error {
                 Error::NoArchive => Error::Data,
                 error => error,
-            })?
+            })?)
         };
         if header != self.footer {
             return Err(Error::Data);
@@ -470,7 +470,7 @@ impl FileInfoDecoder {
 
         let reader = self.reader.take().ok_or(Error::Data)?;
         let mut stream = reader.into_stream();
-        stream.check_id = Some(header.check_id);
+        stream.check_id = header.map(StreamFlags::check_id);
         stream.padding = self.padding;
         let block_count = self.block_count + stream.totals.count;
         let uncompressed_size = self

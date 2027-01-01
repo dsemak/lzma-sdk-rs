@@ -21,6 +21,17 @@ const HELLO_FILES: [(&str, u8); 5] = [
     ("good-1-check-sha256.xz", 10),
 ];
 
+const XZ_UTILS_DATA: &[u8] = b"hello hello hello hello\n";
+
+/// `XZ_UTILS_DATA` compressed with `xz --check=crc32` from XZ Utils 5.8.5.
+const XZ_UTILS_FILE: &[u8] = &[
+    0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00, 0x00, 0x01, 0x69, 0x22, 0xde, 0x36, 0x04, 0xc0, 0x14, 0x18,
+    0x21, 0x01, 0x16, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x2c, 0xf3, 0x46, 0x45,
+    0xe0, 0x00, 0x17, 0x00, 0x0c, 0x5d, 0x00, 0x34, 0x19, 0x49, 0xee, 0x8d, 0xe9, 0x56, 0x0a, 0xc1,
+    0x21, 0xb0, 0x00, 0x00, 0x00, 0x88, 0x59, 0x0b, 0x00, 0x01, 0x2c, 0x18, 0xd3, 0x46, 0xdb, 0x0a,
+    0x90, 0x42, 0x99, 0x0d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01, 0x59, 0x5a,
+];
+
 fn text(len: usize) -> Vec<u8> {
     let line = b"the decoder reads blocks and streams; ";
     line.iter().copied().cycle().take(len).collect()
@@ -561,4 +572,139 @@ fn the_input_count_at_wrong_padding_does_not_depend_on_the_pieces() {
             }
         }
     }
+}
+
+fn sample_payload() -> Vec<u8> {
+    b"xz incremental decode".repeat(96)
+}
+
+fn compress_by_default(data: &[u8]) -> Vec<u8> {
+    let compressed = lzma_sdk::xz::compress(data, &XzOptions::default());
+    compressed.unwrap().compressed
+}
+
+/// Decodes with an output buffer of the given size. Only the calls after all input is used have
+/// [`LzmaAction::Finish`].
+fn decode_all(decoder: &mut Decoder, compressed: &[u8], output_len: usize) -> Vec<u8> {
+    let mut restored = Vec::new();
+    let mut offset = 0;
+    let mut output = vec![0_u8; output_len];
+
+    while !decoder.is_finished() {
+        let action = if offset == compressed.len() {
+            LzmaAction::Finish
+        } else {
+            LzmaAction::Run
+        };
+        let (consumed, written) = decoder
+            .process(&compressed[offset..], &mut output, action)
+            .unwrap();
+        assert!(
+            decoder.is_finished() || consumed != 0 || written != 0,
+            "decoder made no progress"
+        );
+        offset += consumed;
+        restored.extend_from_slice(&output[..written]);
+    }
+    restored
+}
+
+#[test]
+fn process_round_trips_incrementally_and_tracks_totals() {
+    let input = sample_payload();
+    let compressed = compress_by_default(&input);
+    let mut decoder = Decoder::new().unwrap();
+
+    let restored = decode_all(&mut decoder, &compressed, 53);
+
+    assert_eq!(restored, input);
+    assert!(decoder.is_finished());
+    assert_eq!(decoder.total_in(), compressed.len() as u64);
+    assert_eq!(decoder.total_out(), input.len() as u64);
+}
+
+#[test]
+fn finish_decodes_a_whole_stream_in_one_call() {
+    let input = sample_payload();
+    let compressed = compress_by_default(&input);
+    let mut decoder = Decoder::new().unwrap();
+    let mut output = vec![0_u8; input.len()];
+
+    let (consumed, written) = decoder
+        .process(&compressed, &mut output, LzmaAction::Finish)
+        .unwrap();
+
+    assert_eq!(consumed, compressed.len());
+    assert_eq!(written, input.len());
+    assert_eq!(output, input);
+    assert!(decoder.is_finished());
+}
+
+#[test]
+fn decodes_a_stream_written_by_xz_utils() {
+    let mut decoder = Decoder::new().unwrap();
+
+    let restored = decode_all(&mut decoder, XZ_UTILS_FILE, 7);
+
+    assert_eq!(restored, XZ_UTILS_DATA);
+    assert_eq!(decoder.total_in(), XZ_UTILS_FILE.len() as u64);
+}
+
+#[test]
+fn finish_does_not_report_a_truncated_stream_as_finished() {
+    for len in 0..XZ_UTILS_FILE.len() {
+        let mut decoder = Decoder::new().unwrap();
+        let mut output = [0_u8; XZ_UTILS_DATA.len()];
+
+        // The first call may use the input that there is.
+        let result = decoder
+            .process(&XZ_UTILS_FILE[..len], &mut output, LzmaAction::Finish)
+            .and_then(|_| decoder.process(&[], &mut output, LzmaAction::Finish));
+
+        assert_eq!(result, Err(Error::InputEof), "first {len} bytes");
+        assert!(!decoder.is_finished(), "first {len} bytes");
+    }
+}
+
+#[test]
+fn reset_clears_state_for_a_new_stream() {
+    let input = sample_payload();
+    let compressed = compress_by_default(&input);
+    let mut decoder = Decoder::new().unwrap();
+
+    let restored = decode_all(&mut decoder, &compressed, 47);
+    assert_eq!(restored, input);
+
+    decoder.reset();
+    assert!(!decoder.is_finished());
+    assert_eq!(decoder.total_in(), 0);
+    assert_eq!(decoder.total_out(), 0);
+
+    let restored = decode_all(&mut decoder, &compressed, 31);
+    assert_eq!(restored, input);
+}
+
+#[test]
+fn reset_drops_a_partly_decoded_stream() {
+    let mut decoder = Decoder::new().unwrap();
+    let mut output = [0_u8; XZ_UTILS_DATA.len()];
+    decoder
+        .process(&XZ_UTILS_FILE[..40], &mut output, LzmaAction::Run)
+        .unwrap();
+
+    decoder.reset();
+
+    assert_eq!(decode_all(&mut decoder, XZ_UTILS_FILE, 7), XZ_UTILS_DATA);
+}
+
+#[test]
+fn decodes_highly_compressible_payload() {
+    let input = vec![0_u8; 10_000];
+    let compressed = compress_by_default(&input);
+    let mut decoder = Decoder::new().unwrap();
+
+    let restored = decode_all(&mut decoder, &compressed, 257);
+
+    assert_eq!(restored, input);
+    assert!(decoder.is_finished());
 }

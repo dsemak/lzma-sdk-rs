@@ -3,7 +3,8 @@ use std::panic::resume_unwind;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::blocks::{workers_memory, BlockMemory, Room, Shared, Waited, Wanted};
+use super::blocks::{Room, Shared, Waited, Wanted};
+use super::memory::{workers_memory, BlockMemory};
 use super::{ThreadedDecoder, ThreadedDecoderOptions, MAX_THREADS, SEGMENT_SIZE};
 use crate::coder::{StepState, BASE_MEMORY};
 use crate::sdk::OutputQueue;

@@ -57,7 +57,7 @@ fn check_crc(bytes: &[u8], stored: &[u8]) -> Result<()> {
 /// The stream flags, which are the same in the header and the footer of a stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamFlags {
-    pub(super) check_id: u8,
+    check_id: u8,
 }
 
 impl StreamFlags {
@@ -93,8 +93,8 @@ impl StreamFlags {
 /// The footer of a stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamFooter {
-    pub(super) flags: StreamFlags,
-    pub(super) index_size: u64,
+    flags: StreamFlags,
+    index_size: u64,
 }
 
 impl StreamFooter {
@@ -138,15 +138,15 @@ pub(super) fn block_header_size(first: u8) -> Option<usize> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockHeader {
     /// Size of the header itself.
-    pub(super) size: u64,
+    size: u64,
     pub(super) check_id: u8,
-    pub(super) compressed_size: Option<u64>,
-    pub(super) uncompressed_size: Option<u64>,
+    compressed_size: Option<u64>,
+    uncompressed_size: Option<u64>,
     /// The filters before LZMA2, in the order in which the encoder has applied them.
-    pub(super) filters: Vec<Filter>,
+    filters: Vec<Filter>,
     /// The property byte of LZMA2, which is always the last filter.
-    pub(super) property: Lzma2Property,
-    pub(super) dict_size: u32,
+    property: Lzma2Property,
+    dict_size: u32,
 }
 
 impl BlockHeader {

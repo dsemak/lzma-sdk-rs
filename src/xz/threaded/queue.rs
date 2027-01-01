@@ -95,14 +95,14 @@ pub(super) struct Shared<T, E = ()> {
     /// workers and the SDK encoders also read it without the lock.
     is_stopped: Arc<AtomicBool>,
     /// Workers without a block wait here.
-    pub(super) block_added: Condvar,
+    block_added: Condvar,
     /// The worker of the last block waits here. All other blocks have all of their input.
-    pub(super) input_added: Condvar,
+    input_added: Condvar,
     /// The caller waits here for output, finished blocks and errors.
-    pub(super) work_done: Condvar,
+    work_done: Condvar,
     /// A test waits here for the workers.
     #[cfg(test)]
-    pub(super) changed: Condvar,
+    changed: Condvar,
 }
 
 impl<T, E: Default> Shared<T, E> {
@@ -223,6 +223,28 @@ impl<T, E> Shared<T, E> {
     /// Returns the flag that stops the encoder of a worker.
     pub(super) fn stop_flag(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.is_stopped)
+    }
+
+    /// Wakes a worker for a new block.
+    pub(super) fn notify_block_added(&self) {
+        self.block_added.notify_one();
+    }
+
+    /// Wakes the workers that wait for input that will not come.
+    pub(super) fn notify_input_ended(&self) {
+        self.input_added.notify_all();
+    }
+
+    /// Wakes the caller for output.
+    pub(super) fn notify_output_added(&self) {
+        self.work_done.notify_one();
+    }
+
+    /// Wakes the caller for a block that has ended.
+    pub(super) fn notify_block_ended(&self) {
+        self.work_done.notify_one();
+        #[cfg(test)]
+        self.changed.notify_all();
     }
 
     /// Waits for a block that no worker has taken, and returns its number and what `take` gets from it.

@@ -102,7 +102,7 @@ impl Container {
 
     /// Returns the check ID of the last stream header.
     pub(super) fn check_id(&self) -> Option<u8> {
-        self.flags.map(|flags| flags.check_id)
+        self.flags.map(|flags| flags.check_id())
     }
 
     /// Goes on until there is something that the caller must know or do.
@@ -199,7 +199,7 @@ impl Container {
         const NEEDS_INPUT: Result<Option<Event>> = Ok(Some(Event::Stopped(StepState::InProgress)));
 
         // All stages after the stream header have the flags.
-        let check_id = self.flags.map_or(0, |flags| flags.check_id);
+        let check_id = self.flags.map_or(0, |flags| flags.check_id());
         self.stage = match &mut self.stage {
             Stage::StreamHeader { is_first } => {
                 let header = self.field.fill(input, STREAM_HEADER_SIZE);
@@ -214,7 +214,7 @@ impl Container {
                 self.flags = Some(flags);
                 self.index = IndexCheck::new();
                 self.stage = Stage::BlockOrIndex;
-                self.notice = options.check_notice(flags.check_id);
+                self.notice = options.check_notice(flags.check_id());
                 return Ok(self.notice.map(|_| Event::Stopped(StepState::Paused)));
             }
             Stage::BlockOrIndex => {
@@ -250,7 +250,8 @@ impl Container {
                     return NEEDS_INPUT;
                 };
                 let footer = StreamFooter::parse(footer)?;
-                if footer.index_size != self.index.index_size() || Some(footer.flags) != self.flags
+                if footer.index_size() != self.index.index_size()
+                    || Some(footer.flags()) != self.flags
                 {
                     return Err(Error::Data);
                 }

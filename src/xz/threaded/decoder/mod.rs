@@ -5,6 +5,7 @@
 //! need too much memory.
 
 mod blocks;
+mod memory;
 mod options;
 #[cfg(test)]
 mod tests;
@@ -27,10 +28,8 @@ use super::workers::Workers;
 
 pub use options::ThreadedDecoderOptions;
 
-use blocks::{
-    input_size, workers_memory, Block, BlockMemory, IdleDecoders, Room, Shared, Taken, Waited,
-    Wanted,
-};
+use blocks::{Block, IdleDecoders, Room, Shared, Taken, Waited, Wanted};
+use memory::{input_size, workers_memory, BlockMemory};
 use worker::Worker;
 
 /// Stateful `XZ` decoder that uses several threads.
