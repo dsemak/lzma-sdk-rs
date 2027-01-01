@@ -210,6 +210,13 @@ impl Progress {
     }
 }
 
+/// Moves one byte from `input`, or returns `None` if it is empty.
+pub(crate) fn take_byte(input: &mut &[u8]) -> Option<u8> {
+    let (byte, rest) = input.split_first()?;
+    *input = rest;
+    Some(*byte)
+}
+
 /// Collects a field that may arrive in pieces.
 pub(crate) struct FieldBuffer<const N: usize> {
     bytes: [u8; N],
@@ -248,9 +255,19 @@ impl<const N: usize> FieldBuffer<N> {
 
 #[cfg(test)]
 mod tests {
-    use super::{FieldBuffer, Progress, Step, StepState};
+    use super::{take_byte, FieldBuffer, Progress, Step, StepState};
     use crate::error::Error;
     use crate::LzmaAction;
+
+    #[test]
+    fn take_byte_moves_the_input_by_one_byte() {
+        let mut input = &b"ab"[..];
+        assert_eq!(take_byte(&mut input), Some(b'a'));
+        assert_eq!(input, b"b");
+        assert_eq!(take_byte(&mut input), Some(b'b'));
+        assert_eq!(take_byte(&mut input), None);
+        assert_eq!(input, b"");
+    }
 
     /// Writes one byte and fails in the same call.
     fn write_and_fail(_: &[u8], output: &mut [u8]) -> Step {

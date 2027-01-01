@@ -3,10 +3,11 @@
 //! Tests in this file must not call the encoder, `crc32`, `Crc64` or `Archive`. They fill the CRC
 //! tables for the whole process and would hide a decoder that does not do it itself.
 
-use std::fs;
-use std::path::{Path, PathBuf};
+mod common;
 
 use lzma_sdk::{sha256, Decoder, Error, LzmaAction};
+
+use common::read_file;
 
 /// Fits the largest file.
 const OUTPUT_LEN: usize = 1 << 20;
@@ -74,21 +75,9 @@ struct Decoded {
     finished: bool,
 }
 
-fn data_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/xz")
-}
-
-fn read_file(name: &str) -> Vec<u8> {
-    fs::read(data_dir().join(name)).unwrap_or_else(|error| panic!("{name}: {error}"))
-}
-
 fn file_names(prefix: &str) -> Vec<String> {
-    let mut names: Vec<String> = fs::read_dir(data_dir())
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .filter(|name| name.starts_with(prefix))
-        .collect();
-    names.sort();
+    let mut names = common::file_names("xz");
+    names.retain(|name| name.starts_with(prefix));
     names
 }
 

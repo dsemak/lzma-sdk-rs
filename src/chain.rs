@@ -3,6 +3,7 @@
 use crate::decode::{Step, StepState};
 use crate::error::{invalid_option, Error, Result};
 use crate::filter::{BranchConverter, BranchMode, DeltaFilter, Filter};
+use crate::reserve_exact;
 use crate::stream::OutputQueue;
 
 /// Largest number of filters before `LZMA` or `LZMA2`, which is the fourth one.
@@ -18,19 +19,14 @@ const FILTER_STATES_SIZE: u64 = 1 << 12;
 // `Send`.
 const _: () = {
     const fn assert_send<T: Send>() {}
-    assert_send::<FilterChain>();
+    assert_send::<FilterCoder>();
     assert_send::<FilterDecoder>();
 };
 
 /// Returns an empty buffer with room for [`BUFFER_SIZE`] bytes.
 fn new_buffer() -> Result<Vec<u8>> {
     let mut buffer = Vec::new();
-    let is_reserved = buffer.try_reserve_exact(BUFFER_SIZE).is_ok();
-    #[cfg(test)]
-    let is_reserved = is_reserved && crate::test_alloc::take_allocation();
-    if !is_reserved {
-        return Err(Error::Mem);
-    }
+    reserve_exact(&mut buffer, BUFFER_SIZE)?;
     Ok(buffer)
 }
 
@@ -109,12 +105,12 @@ impl ChainedFilter {
 }
 
 /// Filters that pass data on to each other. Without filters the data does not change.
-pub(crate) struct FilterChain {
+pub(crate) struct FilterCoder {
     /// The filters in the order in which data goes through them.
     filters: Vec<ChainedFilter>,
 }
 
-impl FilterChain {
+impl FilterCoder {
     /// Creates a chain that encodes with `filters` in the given order.
     pub(crate) fn encoder(filters: &[Filter]) -> Result<Self> {
         check_count(filters)?;
@@ -211,7 +207,7 @@ enum DataEnd {
 
 /// Undoes a filter chain after an `LZMA` or `LZMA2` decoder.
 pub(crate) struct FilterDecoder {
-    chain: FilterChain,
+    chain: FilterCoder,
     /// Output of the decoder before the filters.
     buffer: Vec<u8>,
     /// Bytes that have passed all filters.
@@ -226,7 +222,7 @@ impl FilterDecoder {
         if filters.is_empty() {
             return Ok(None);
         }
-        let chain = FilterChain::decoder(filters)?;
+        let chain = FilterCoder::decoder(filters)?;
         let mut buffer = new_buffer()?;
         buffer.resize(BUFFER_SIZE, 0);
         Ok(Some(Self {
@@ -317,7 +313,7 @@ impl FilterDecoder {
 
 #[cfg(test)]
 mod tests {
-    use super::{FilterChain, FilterDecoder, BUFFER_SIZE};
+    use super::{FilterCoder, FilterDecoder, BUFFER_SIZE};
     use crate::decode::{Step, StepState};
     use crate::encode::testing::{
         branch_heavy_data, mixed, run_stream, supported_filters, ALL_BRANCH_FILTERS,
@@ -390,7 +386,7 @@ mod tests {
         data
     }
 
-    fn run_chain(chain: &mut FilterChain, data: &[u8], piece_len: usize) -> Vec<u8> {
+    fn run_chain(chain: &mut FilterCoder, data: &[u8], piece_len: usize) -> Vec<u8> {
         let mut output = Vec::new();
         let mut write = |bytes: &[u8]| {
             output.extend_from_slice(bytes);
@@ -408,8 +404,8 @@ mod tests {
 
     fn assert_chain(filters: &[Filter], data: &[u8]) {
         let expected = filter_one_by_one(data, filters);
-        let mut encoder = FilterChain::encoder(filters).unwrap();
-        let mut decoder = FilterChain::decoder(filters).unwrap();
+        let mut encoder = FilterCoder::encoder(filters).unwrap();
+        let mut decoder = FilterCoder::decoder(filters).unwrap();
         for piece_len in [1, 7, usize::MAX] {
             let context = format!("{filters:?}, {} bytes by {piece_len}", data.len());
             encoder.reset();
@@ -491,7 +487,7 @@ mod tests {
             if filters.iter().any(|filter| filter.check().is_err()) {
                 continue;
             }
-            let mut chain = FilterChain::encoder(&filters).unwrap();
+            let mut chain = FilterCoder::encoder(&filters).unwrap();
             let filtered = run_chain(&mut chain, &data, 1000);
             assert_eq!(crate::crc32(&filtered), expected, "{filters:?}");
         }
@@ -866,7 +862,7 @@ mod tests {
 
     #[test]
     fn a_failed_write_is_returned() {
-        let mut chain = FilterChain::encoder(&[X86, DELTA]).unwrap();
+        let mut chain = FilterCoder::encoder(&[X86, DELTA]).unwrap();
         let mut write = |_: &[u8]| -> Result<()> { Err(Error::Mem) };
         assert_eq!(chain.push(&code(100), &mut write), Err(Error::Mem));
     }

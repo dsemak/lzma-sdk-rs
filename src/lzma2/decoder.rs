@@ -10,17 +10,17 @@ use crate::error::{map_status, Result};
 use crate::lzma::{self, FinishMode};
 use crate::{fmt_coder, Filter, Lzma2Property, LzmaAction};
 
-/// The largest sum of `lc` and `lp` in `LZMA2` data. The SDK always allocates the probabilities for it.
-const ALLOCATED_LC_LP: u32 = 4;
+use super::MAX_LC_LP;
 
 /// Returns the most memory that [`SdkDecoder`] requests for a dictionary of `dict_size` bytes.
 pub(crate) fn decoder_memory(dict_size: u32) -> u64 {
-    lzma::decoder_memory(ALLOCATED_LC_LP, dict_size)
+    // The SDK always allocates the probabilities for the largest sum of `lc` and `lp`.
+    lzma::decoder_memory(MAX_LC_LP, dict_size)
 }
 
 /// Returns the same as [`lzma::stream_decoder_memory`] for `LZMA2` data.
 pub(crate) fn stream_decoder_memory(dict_size: u32, filter_count: usize) -> u64 {
-    lzma::stream_decoder_memory(ALLOCATED_LC_LP, dict_size, filter_count)
+    lzma::stream_decoder_memory(MAX_LC_LP, dict_size, filter_count)
 }
 
 /// The decoder of the SDK with its memory. It has none until the first stream starts.

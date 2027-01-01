@@ -6,7 +6,9 @@
 use std::fmt;
 
 use crate::checksum::Crc32;
-use crate::decode::{check_memory_limit, FieldBuffer, Progress, Step, StepState, BASE_MEMORY};
+use crate::decode::{
+    check_memory_limit, take_byte, FieldBuffer, Progress, Step, StepState, BASE_MEMORY,
+};
 use crate::error::{Error, Result};
 use crate::lzma::{LiteralContextBits, LiteralPosBits, PosBits, SdkDecoder, StreamEnd};
 use crate::xz::Check;
@@ -398,12 +400,6 @@ impl Container {
         };
         Ok(None)
     }
-}
-
-fn take_byte(input: &mut &[u8]) -> Option<u8> {
-    let (byte, rest) = input.split_first()?;
-    *input = rest;
-    Some(*byte)
 }
 
 /// Returns the dictionary size for its code in the header, or `None` if it is not between 4 KiB and

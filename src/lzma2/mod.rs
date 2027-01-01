@@ -21,6 +21,9 @@ pub(crate) use decoder::{decoder_memory, stream_decoder_memory, SdkDecoder};
 
 pub use Property as Lzma2Property;
 
+/// Largest sum of `lc` and `lp` in `LZMA2` data. `xz` has the same limit for `.lzma` files.
+pub(crate) const MAX_LC_LP: u32 = 4;
+
 /// Encoded one-byte `LZMA2` property value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Property(u8);

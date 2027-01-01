@@ -3,6 +3,7 @@
 use std::mem;
 
 use crate::error::{Error, Result};
+use crate::reserve_exact;
 
 /// Number of items in a full chunk.
 const CHUNK_LEN: usize = 1 << 12;
@@ -51,7 +52,7 @@ impl<T> ChunkedList<T> {
         let expected = usize::try_from(expected).unwrap_or(CHUNK_LEN);
         if self.last.len() == CHUNK_LEN {
             let mut chunk = Vec::new();
-            reserve(&mut chunk, expected.clamp(1, CHUNK_LEN))?;
+            reserve_exact(&mut chunk, expected.clamp(1, CHUNK_LEN))?;
             self.full.try_reserve(1).map_err(|_| Error::Mem)?;
             self.full.push(mem::replace(&mut self.last, chunk));
         } else if self.last.len() == self.last.capacity() {
@@ -61,7 +62,7 @@ impl<T> ChunkedList<T> {
                 expected
             };
             let room = room.min(CHUNK_LEN - self.last.len());
-            reserve(&mut self.last, room)?;
+            reserve_exact(&mut self.last, room)?;
         }
         self.last.push(item);
         Ok(())
@@ -129,16 +130,6 @@ impl<T> Default for ChunkedList<T> {
     fn default() -> Self {
         Self::new()
     }
-}
-
-fn reserve<T>(chunk: &mut Vec<T>, room: usize) -> Result<()> {
-    let is_reserved = chunk.try_reserve_exact(room).is_ok();
-    #[cfg(test)]
-    let is_reserved = is_reserved && crate::test_alloc::take_allocation();
-    if !is_reserved {
-        return Err(Error::Mem);
-    }
-    Ok(())
 }
 
 #[cfg(test)]

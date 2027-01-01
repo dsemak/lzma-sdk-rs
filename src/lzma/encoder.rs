@@ -3,7 +3,7 @@
 use std::fmt;
 
 use crate::alloc;
-use crate::chain::FilterChain;
+use crate::chain::FilterCoder;
 use crate::encode::{
     encoder_memory, max_queued_input, Chunk, ChunkCoder, ChunkEncoder, LzmaEnc, LOOKAHEAD,
 };
@@ -118,7 +118,7 @@ impl Encoder {
     /// [`Error::UnsupportedFeature`](crate::Error::UnsupportedFeature) if the selected SDK version does
     /// not have a filter.
     pub fn with_filters(options: LzmaOptions, filters: &[Filter]) -> Result<Self> {
-        let filters = FilterChain::encoder(filters)?;
+        let filters = FilterCoder::encoder(filters)?;
         let mut enc = LzmaEnc::new(&options.to_raw_encoder_props()?, filters)?;
         enc.reserve_input(MAX_STEP_INPUT as u64)?;
         let props = enc.properties()?;

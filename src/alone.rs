@@ -5,6 +5,7 @@ use std::fmt;
 use crate::decode::{check_memory_limit, FieldBuffer, Progress, Step, StepState, BASE_MEMORY};
 use crate::error::{invalid_option, Error, Result};
 use crate::lzma::{round_dict_size, SdkDecoder, StreamEnd};
+use crate::lzma2::MAX_LC_LP;
 use crate::xz::Check;
 use crate::{
     fmt_coder, CheckNotice, DecoderOptions, LzmaAction, LzmaOptions, LzmaProps, RawEncoder,
@@ -14,9 +15,6 @@ use crate::{
 pub const LZMA_ALONE_HEADER_SIZE: usize = 1 + 4 + 8;
 
 const UNKNOWN_UNCOMPRESSED_SIZE: u64 = u64::MAX;
-
-/// Largest sum of `lc` and `lp` that `xz` accepts.
-const MAX_LC_LP: u32 = 4;
 
 /// Known sizes from here on are a sign that a file is not a `.lzma` file.
 const FIRST_UNLIKELY_SIZE: u64 = 1 << 38;
@@ -463,7 +461,7 @@ fn encode_header(props: [u8; crate::LZMA_PROPS_SIZE]) -> [u8; LZMA_ALONE_HEADER_
 #[cfg(test)]
 mod tests {
     use super::{encode_header, Decoder, Encoder, LZMA_ALONE_HEADER_SIZE};
-    use crate::chain::FilterChain;
+    use crate::chain::FilterCoder;
     use crate::encode::testing::{mixed, run_stream};
     use crate::encode::LzmaEnc;
     use crate::lzma::{EndMarkerMode, LiteralContextBits, LiteralPosBits};
@@ -618,7 +616,7 @@ mod tests {
     /// Returns the dictionary size in the header without allocating the dictionary.
     fn header_dict_size(options: &LzmaOptions) -> u32 {
         let props = options.to_raw_encoder_props().unwrap();
-        let enc = LzmaEnc::new(&props, FilterChain::encoder(&[]).unwrap()).unwrap();
+        let enc = LzmaEnc::new(&props, FilterCoder::encoder(&[]).unwrap()).unwrap();
         let header = encode_header(enc.properties().unwrap());
         u32::from_le_bytes(header[1..5].try_into().unwrap())
     }

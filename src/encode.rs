@@ -12,7 +12,7 @@ use std::sync::Arc;
 use lzma_sdk_c_sys::{CLzmaEncHandle, CLzmaEncProps, ISeqInStream, ISeqOutStream, SRes};
 
 use crate::alloc;
-use crate::chain::FilterChain;
+use crate::chain::FilterCoder;
 use crate::error::{map_status, Error, Result};
 use crate::lzma::LZMA_PROPS_SIZE;
 use crate::stream::{InputQueue, OutputQueue};
@@ -96,7 +96,7 @@ pub(crate) struct LzmaEnc {
     /// Like `input`.
     output: NonNull<OutputQueue>,
     /// Filters before the input queue.
-    filters: FilterChain,
+    filters: FilterCoder,
     /// Whether the input queue ends in a flush, and not at the end of the stream or block.
     is_flushing: bool,
     /// Stops the SDK when it is set. The SDK has a pointer to it.
@@ -115,7 +115,7 @@ unsafe extern "C" fn read_stop_flag(data: *const c_void) -> c_int {
 }
 
 impl LzmaEnc {
-    pub(crate) fn new(props: &CLzmaEncProps, filters: FilterChain) -> Result<Self> {
+    pub(crate) fn new(props: &CLzmaEncProps, filters: FilterCoder) -> Result<Self> {
         // SAFETY: The allocator is a static.
         let handle = unsafe { lzma_sdk_c_sys::LzmaEnc_Create(alloc()) };
         if handle.is_null() {
@@ -218,12 +218,12 @@ impl LzmaEnc {
         self.input().restart();
     }
 
-    pub(crate) fn filters(&self) -> &FilterChain {
+    pub(crate) fn filters(&self) -> &FilterCoder {
         &self.filters
     }
 
     /// Replaces the filters. The input must have ended.
-    pub(crate) fn set_filters(&mut self, filters: FilterChain) {
+    pub(crate) fn set_filters(&mut self, filters: FilterCoder) {
         self.filters = filters;
     }
 

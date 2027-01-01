@@ -3,6 +3,7 @@
 use std::mem;
 
 use crate::checksum::{Crc32, Sha256};
+use crate::decode::take_byte;
 use crate::error::{Error, Result};
 
 use super::container::{padding_size, take_padding, BlockTotals};
@@ -172,12 +173,6 @@ impl IndexParser {
         }
         Ok(None)
     }
-}
-
-fn take_byte(input: &mut &[u8]) -> Option<u8> {
-    let (&byte, rest) = input.split_first()?;
-    *input = rest;
-    Some(byte)
 }
 
 /// A list of blocks of which only the totals and a hash are kept.

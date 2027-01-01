@@ -8,7 +8,7 @@ use std::mem;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-use crate::chain::FilterChain;
+use crate::chain::FilterCoder;
 use crate::encode::{self, Chunk, ChunkCoder, ChunkEncoder, LzmaEnc, Taken};
 use crate::error::{invalid_option, Error, Result};
 use crate::lzma2::{check_only_lc_lp_pb_differ, encoder_memory, Lzma2ChunkCoder};
@@ -359,7 +359,7 @@ impl Encoder {
 
     fn without_stream_header(options: XzOptions) -> Result<Self> {
         let props = options.to_encoder_props()?;
-        let filters = FilterChain::encoder(&props.filters)?;
+        let filters = FilterCoder::encoder(&props.filters)?;
         let (mut enc, lzma2, property) = Lzma2ChunkCoder::create(props.lzma2, filters)?;
         enc.reserve_input(max_chunk_input(props.block_size))?;
         let coder = XzChunkCoder {
@@ -509,7 +509,7 @@ impl Encoder {
             coder.lzma2.set_lc_lp_pb(enc, options.lzma2().lzma())?;
         } else {
             let props = options.to_encoder_props()?;
-            let chain = FilterChain::encoder(&props.filters)?;
+            let chain = FilterCoder::encoder(&props.filters)?;
             if options
                 .lzma2()
                 .differs_only_in_lc_lp_pb(self.options.lzma2())

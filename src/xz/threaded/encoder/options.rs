@@ -3,7 +3,7 @@
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use crate::chain::FilterChain;
+use crate::chain::FilterCoder;
 use crate::error::{invalid_option, Error, Result};
 use crate::lzma2::{check_props, encoder_memory};
 use crate::xz::encoder::{max_encoded_block, max_queued_input};
@@ -125,7 +125,7 @@ impl ThreadedOptions {
 /// Checks everything about `options` that a worker would find out only later.
 pub(super) fn check_options(options: &XzOptions) -> Result<()> {
     let props = options.to_encoder_props()?;
-    FilterChain::encoder(&props.filters)?;
+    FilterCoder::encoder(&props.filters)?;
     check_props(props.lzma2)
 }
 

@@ -165,6 +165,17 @@ pub(crate) fn drain_pending(pending: &[u8], offset: &mut usize, output: &mut [u8
     to_write
 }
 
+/// Makes room in `buffer` for exactly `additional` more items, or returns [`Error::Mem`].
+pub(crate) fn reserve_exact<T>(buffer: &mut Vec<T>, additional: usize) -> Result<()> {
+    let is_reserved = buffer.try_reserve_exact(additional).is_ok();
+    #[cfg(test)]
+    let is_reserved = is_reserved && crate::test_alloc::take_allocation();
+    if !is_reserved {
+        return Err(Error::Mem);
+    }
+    Ok(())
+}
+
 /// Writes the state of an encoder or a decoder for `Debug`, without its buffers.
 pub(crate) fn fmt_coder(
     formatter: &mut fmt::Formatter<'_>,
@@ -220,4 +231,23 @@ pub fn crc32(data: &[u8]) -> u32 {
 /// usually corresponds to the SDK's upstream release or commit.
 pub fn sdk_version() -> &'static str {
     lzma_sdk_c_sys::SDK_VERSION
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{reserve_exact, Error};
+    use crate::test_alloc::with_allocations;
+
+    #[test]
+    fn reserve_exact_makes_room_or_returns_an_error() {
+        let mut buffer = vec![1_u16; 100];
+        with_allocations(1, || {
+            assert_eq!(reserve_exact(&mut buffer, 1), Ok(()));
+            // Amortized growth would double the capacity.
+            assert!((101..200).contains(&buffer.capacity()));
+            assert_eq!(reserve_exact(&mut buffer, 2000), Err(Error::Mem));
+        });
+        assert_eq!(reserve_exact(&mut buffer, usize::MAX), Err(Error::Mem));
+        assert_eq!(buffer, [1; 100]);
+    }
 }

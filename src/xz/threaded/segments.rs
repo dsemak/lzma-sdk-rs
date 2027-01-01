@@ -5,6 +5,7 @@ use std::mem;
 
 use crate::drain_pending;
 use crate::error::{Error, Result};
+use crate::reserve_exact;
 
 /// Size of the pieces in which the data of a block is allocated and passed on.
 pub(super) const SEGMENT_SIZE: usize = 1 << 16;
@@ -12,12 +13,7 @@ pub(super) const SEGMENT_SIZE: usize = 1 << 16;
 /// Returns an empty buffer with room for `size` bytes.
 pub(super) fn new_segment(size: usize) -> Result<Vec<u8>> {
     let mut segment = Vec::new();
-    let is_reserved = segment.try_reserve_exact(size).is_ok();
-    #[cfg(test)]
-    let is_reserved = is_reserved && crate::test_alloc::take_allocation();
-    if !is_reserved {
-        return Err(Error::Mem);
-    }
+    reserve_exact(&mut segment, size)?;
     Ok(segment)
 }
 

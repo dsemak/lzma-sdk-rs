@@ -3,6 +3,7 @@
 use std::error::Error;
 use std::fmt;
 
+use crate::lzma2::MAX_LC_LP;
 use crate::Preset;
 
 use super::table::{
@@ -12,7 +13,6 @@ use super::table::{
 use super::{Chain, FilterKind, FilterSet};
 
 const MAX_PARTS: usize = 4;
-const MAX_LC_LP: u32 = 4;
 
 const UNSUPPORTED_PRESET: &str = "Unsupported preset";
 const OUT_OF_RANGE: &str = "Value out of range";

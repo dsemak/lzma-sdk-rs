@@ -1,14 +1,16 @@
 //! Reads the indexes of `.xz` files without decoding the data.
 
-use std::fs;
+mod common;
+
 use std::io::{self, Cursor, ErrorKind, Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
 
 use lzma_sdk::xz::{BlockHeader, BlockInfo, Check, StreamFlags, StreamFooter, StreamInfo};
 use lzma_sdk::{
     Decoder, Error, FileIndex, FileInfoDecoder, FileInfoStatus, IndexDecoder, LzmaAction, Preset,
     XzOptions,
 };
+
+use common::{file_names, read_file};
 
 const MAX_SIZE: u64 = (1 << 63) - 1;
 
@@ -95,14 +97,6 @@ const LISTED: [(&str, [u64; 5]); 53] = [
     ("unsupported-filter_flags-2.xz", [1, 1, 13, 1, 0]),
     ("unsupported-filter_flags-3.xz", [1, 1, 13, 1, 0]),
 ];
-
-fn data_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/xz")
-}
-
-fn read_file(name: &str) -> Vec<u8> {
-    fs::read(data_dir().join(name)).unwrap_or_else(|error| panic!("{name}: {error}"))
-}
 
 /// Runs the decoder until it has finished or fails, with input of `piece_len` bytes. Returns the number
 /// of seeks.
@@ -225,13 +219,9 @@ fn three_streams() -> Vec<u8> {
 
 #[test]
 fn all_files_give_the_numbers_of_xz_utils() {
-    let mut count = 0;
-    for entry in fs::read_dir(data_dir()).unwrap() {
-        let name = entry.unwrap().file_name().into_string().unwrap();
-        if !name.ends_with(".xz") {
-            continue;
-        }
-        count += 1;
+    let names = file_names("xz");
+    assert_eq!(names.len(), REFUSED.len() + LISTED.len());
+    for name in names {
         let file = read_file(&name);
         let listed = LISTED.iter().find(|(listed, _)| *listed == name);
         for piece_len in [1, 7, 100, usize::MAX] {
@@ -256,7 +246,6 @@ fn all_files_give_the_numbers_of_xz_utils() {
             assert_eq!(result, expected, "{name} by {piece_len}");
         }
     }
-    assert_eq!(count, REFUSED.len() + LISTED.len());
 }
 
 #[test]

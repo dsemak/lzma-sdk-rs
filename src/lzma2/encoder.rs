@@ -4,13 +4,15 @@ use std::fmt;
 use std::ptr;
 use std::slice;
 
-use crate::chain::FilterChain;
+use crate::chain::FilterCoder;
 use crate::encode::{self, max_queued_input, Chunk, ChunkCoder, ChunkEncoder, LzmaEnc, LOOKAHEAD};
 use crate::error::{invalid_option, map_status, Error, Result};
 #[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04"))]
 use crate::stream::SliceInStream;
 use crate::stream::VecOutStream;
 use crate::{alloc, fmt_coder, Filter, Lzma2Options, Lzma2Property, LzmaAction, LzmaOptions};
+
+use super::MAX_LC_LP;
 
 /// Slack added to the input length to allocate the output buffer.
 const ENCODE_OUTPUT_CAPACITY_SLACK: usize = 1024;
@@ -91,9 +93,6 @@ const CHUNK_BUFFER_SIZE: usize = MAX_PACKED_SIZE + 16;
 /// the check that `build.rs` adds ends the chunk before a match could cross the limit.
 const MAX_CHUNK_INPUT: usize = MAX_CHUNK_SIZE + LOOKAHEAD;
 
-/// Largest sum of `lc` and `lp` in `LZMA2` data.
-const MAX_LC_LP: u32 = 4;
-
 /// Fills in the automatic values.
 fn normalize(props: &mut lzma_sdk_c_sys::CLzma2EncProps) {
     // SAFETY: `props` is a valid props struct.
@@ -104,7 +103,7 @@ fn normalize(props: &mut lzma_sdk_c_sys::CLzma2EncProps) {
 pub(crate) fn check_props(mut props: lzma_sdk_c_sys::CLzma2EncProps) -> Result<()> {
     EncoderHandle::new(&props)?;
     normalize(&mut props);
-    LzmaEnc::new(&props.lzmaProps, FilterChain::encoder(&[])?)?;
+    LzmaEnc::new(&props.lzmaProps, FilterCoder::encoder(&[])?)?;
     Ok(())
 }
 
@@ -160,7 +159,7 @@ impl Lzma2ChunkCoder {
     /// Creates a coder with its SDK encoder, and returns the property byte that a decoder needs.
     pub(crate) fn create(
         mut props: lzma_sdk_c_sys::CLzma2EncProps,
-        filters: FilterChain,
+        filters: FilterCoder,
     ) -> Result<(LzmaEnc, Self, Lzma2Property)> {
         let property = EncoderHandle::new(&props)?.property();
 
@@ -472,7 +471,7 @@ impl Encoder {
     /// filters or a filter has an option that is not valid, or [`Error::UnsupportedFeature`] if the
     /// selected SDK version does not have a filter.
     pub fn with_filters(options: Lzma2Options, filters: &[Filter]) -> Result<Self> {
-        let filters = FilterChain::encoder(filters)?;
+        let filters = FilterCoder::encoder(filters)?;
         let (mut enc, coder, property) = Lzma2ChunkCoder::create(options.to_raw_props()?, filters)?;
         enc.reserve_input(MAX_CHUNK_INPUT as u64)?;
         Ok(Self {
@@ -689,7 +688,7 @@ mod tests {
     use super::{
         compress, Encoder, EncoderHandle, Lzma2ChunkCoder, MAX_CHUNK_INPUT, MAX_CHUNK_SIZE,
     };
-    use crate::chain::FilterChain;
+    use crate::chain::FilterCoder;
     use crate::encode::testing::{better_matches, mixed, noise, run_stream, text};
     use crate::encode::{ChunkCoder, LzmaEnc};
     use crate::lzma::{Algorithm, LiteralContextBits, LiteralPosBits, MatchFinder};
@@ -885,7 +884,7 @@ mod tests {
     #[test]
     fn a_chunk_that_resets_the_state_can_follow_a_cut_run() {
         let data = better_matches(70_000, 9_000);
-        let filters = FilterChain::encoder(&[]).unwrap();
+        let filters = FilterCoder::encoder(&[]).unwrap();
         let mut enc =
             LzmaEnc::new(&fast_options().to_raw_props().unwrap().lzmaProps, filters).unwrap();
         let mut coder = Lzma2ChunkCoder::new(&mut enc, u64::MAX).unwrap();
@@ -937,7 +936,7 @@ mod tests {
     /// number of bytes coded.
     fn code_until_stop(data: &[u8], options: &Lzma2Options, count: usize) -> (i32, usize) {
         let left = Cell::new(count);
-        let filters = FilterChain::encoder(&[]).unwrap();
+        let filters = FilterCoder::encoder(&[]).unwrap();
         let props = options.to_raw_props().unwrap().lzmaProps;
         let mut enc = LzmaEnc::new(&props, filters).unwrap();
         let mut coder = Lzma2ChunkCoder::new(&mut enc, u64::MAX).unwrap();
@@ -1020,7 +1019,7 @@ mod tests {
         let data = text(1000);
         for is_late in [false, true] {
             let props = fast_options().to_raw_props().unwrap();
-            let filters = FilterChain::encoder(&[]).unwrap();
+            let filters = FilterCoder::encoder(&[]).unwrap();
             let (mut enc, mut coder, _) = Lzma2ChunkCoder::create(props, filters).unwrap();
             let stop = Arc::new(AtomicBool::new(!is_late));
             enc.set_stop_flag(Arc::clone(&stop));

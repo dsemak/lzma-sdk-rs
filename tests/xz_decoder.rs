@@ -1,8 +1,8 @@
 //! Options of the `.xz` decoder and the parts of a file around the blocks.
 
-use std::fs;
+mod common;
+
 use std::num::NonZeroU32;
-use std::path::Path;
 
 use lzma_sdk::xz::Check;
 use lzma_sdk::{
@@ -10,7 +10,7 @@ use lzma_sdk::{
     LzmaAction, LzmaOptions, ThreadedDecoder, ThreadedDecoderOptions, XzOptions,
 };
 
-const HELLO: &[u8] = b"Hello\nWorld!\n";
+use common::{decode, raise_limit, read_file, BUFFER_SIZES, HELLO};
 
 /// `HELLO` with every check.
 const HELLO_FILES: [(&str, u8); 5] = [
@@ -20,13 +20,6 @@ const HELLO_FILES: [(&str, u8); 5] = [
     ("good-1-check-crc64.xz", 4),
     ("good-1-check-sha256.xz", 10),
 ];
-
-fn read_file(name: &str) -> Vec<u8> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/data/xz")
-        .join(name);
-    fs::read(path).unwrap_or_else(|error| panic!("{name}: {error}"))
-}
 
 fn text(len: usize) -> Vec<u8> {
     let line = b"the decoder reads blocks and streams; ";
@@ -41,48 +34,16 @@ fn compress(data: &[u8], dict_size: u32, filters: &[Filter]) -> Vec<u8> {
     lzma_sdk::xz::compress(data, &options).unwrap().compressed
 }
 
-/// Decodes until the decoder is finished or fails. Returns the output, also from before the error.
-fn decode(
-    decoder: &mut Decoder,
-    input: &[u8],
-    input_len: usize,
-    output_len: usize,
-) -> (Vec<u8>, Result<(), Error>) {
-    let mut buffer = vec![0_u8; output_len];
-    let mut output = Vec::new();
-    let mut offset = 0;
-    while !decoder.is_finished() {
-        let end = input.len().min(offset + input_len);
-        let action = if end == input.len() {
-            LzmaAction::Finish
-        } else {
-            LzmaAction::Run
-        };
-        match decoder.process(&input[offset..end], &mut buffer, action) {
-            Ok((consumed, written)) => {
-                let progress = consumed != 0 || written != 0 || decoder.is_finished();
-                assert!(progress, "no progress and no error");
-                offset += consumed;
-                output.extend_from_slice(&buffer[..written]);
-            }
-            Err(error) => return (output, Err(error)),
-        }
-    }
-    (output, Ok(()))
-}
-
-const BUFFER_SIZES: [(usize, usize); 4] = [(usize::MAX / 2, 1 << 16), (1, 1), (1, 100), (7, 13)];
-
 #[test]
 fn streams_with_different_checks_and_padding_decode() {
     for (first, _) in HELLO_FILES {
         for (second, second_id) in HELLO_FILES {
             for padding in [0, 3, 4, 5, 8] {
                 let input = [read_file(first), vec![0; padding], read_file(second)].concat();
-                for (input_len, output_len) in BUFFER_SIZES {
-                    let context = format!("{first}, {padding} bytes, {second} by {input_len}");
+                for sizes in BUFFER_SIZES {
+                    let context = format!("{first}, {padding} bytes, {second} by {sizes:?}");
                     let mut decoder = Decoder::new().unwrap();
-                    let (output, result) = decode(&mut decoder, &input, input_len, output_len);
+                    let (output, result) = decode(&mut decoder, &input, sizes);
                     if padding % 4 == 0 {
                         assert_eq!(result, Ok(()), "{context}");
                         assert_eq!(output, [HELLO, HELLO].concat(), "{context}");
@@ -135,23 +96,23 @@ fn a_file_must_start_with_a_stream() {
         b"not an .xz file",
         &[[0; 4].as_slice(), &read_file("good-0-empty.xz")].concat(),
     ] {
-        for (input_len, output_len) in BUFFER_SIZES {
+        for sizes in BUFFER_SIZES {
             let mut decoder = Decoder::new().unwrap();
-            let (_, result) = decode(&mut decoder, input, input_len, output_len);
+            let (_, result) = decode(&mut decoder, input, sizes);
             assert_eq!(result, Err(Error::NoArchive));
             assert_eq!(decoder.check_id(), None);
         }
     }
     let mut decoder = Decoder::new().unwrap();
-    assert_eq!(decode(&mut decoder, &[], 1, 1).1, Err(Error::InputEof));
+    assert_eq!(decode(&mut decoder, &[], (1, 1)).1, Err(Error::InputEof));
 }
 
 #[test]
 fn other_data_after_a_stream_is_damaged_data() {
     let input = [&read_file("good-1-check-crc32.xz")[..], b"something else"].concat();
-    for (input_len, output_len) in BUFFER_SIZES {
+    for sizes in BUFFER_SIZES {
         let mut decoder = Decoder::new().unwrap();
-        let (output, result) = decode(&mut decoder, &input, input_len, output_len);
+        let (output, result) = decode(&mut decoder, &input, sizes);
         assert_eq!(result, Err(Error::Data));
         assert_eq!(output, HELLO);
     }
@@ -168,9 +129,9 @@ fn one_stream_ends_right_after_its_footer() {
         let stream = read_file(name);
         for tail in [&[0; 3][..], b"other data", &stream] {
             let input = [stream.as_slice(), tail].concat();
-            for (input_len, output_len) in BUFFER_SIZES {
+            for sizes in BUFFER_SIZES {
                 let mut decoder = Decoder::with_options(options.clone()).unwrap();
-                let (output, result) = decode(&mut decoder, &input, input_len, output_len);
+                let (output, result) = decode(&mut decoder, &input, sizes);
                 assert_eq!(result, Ok(()), "{name}");
                 assert_eq!(output, expected, "{name}");
                 assert_eq!(decoder.total_in(), stream.len() as u64, "{name}");
@@ -311,9 +272,9 @@ fn reserved_checks_are_skipped() {
     for (size, ids) in sizes {
         for &id in ids {
             let input = hello_with_check(id, size);
-            for (input_len, output_len) in BUFFER_SIZES {
+            for sizes in BUFFER_SIZES {
                 let mut decoder = Decoder::new().unwrap();
-                let decoded = decode(&mut decoder, &input, input_len, output_len);
+                let decoded = decode(&mut decoder, &input, sizes);
                 assert_eq!(decoded, (HELLO.to_vec(), Ok(())), "check {id}");
                 assert_eq!(decoder.check_id(), Some(id));
             }
@@ -328,12 +289,12 @@ fn a_wrong_check_can_be_ignored() {
         "bad-1-check-crc64.xz",
         "bad-1-check-sha256.xz",
     ] {
-        for (input_len, output_len) in BUFFER_SIZES {
+        for sizes in BUFFER_SIZES {
             for ignore in [false, true] {
                 let options = DecoderOptions::new().with_ignore_check(ignore);
                 let mut decoder = Decoder::with_options(options).unwrap();
                 let input = read_file(name);
-                let (output, result) = decode(&mut decoder, &input, input_len, output_len);
+                let (output, result) = decode(&mut decoder, &input, sizes);
                 let expected = if ignore { Ok(()) } else { Err(Error::Crc) };
                 assert_eq!(result, expected, "{name}");
                 assert_eq!(output, HELLO, "{name}");
@@ -345,39 +306,7 @@ fn a_wrong_check_can_be_ignored() {
     let options = DecoderOptions::new().with_ignore_check(true);
     let mut decoder = Decoder::with_options(options).unwrap();
     let input = read_file("bad-0-index-1.xz");
-    assert_eq!(decode(&mut decoder, &input, 100, 100).1, Err(Error::Data));
-}
-
-/// Expects the memory limit error, raises the limit and returns the memory that was needed.
-fn raise_limit(decoder: &mut Decoder, error: Error) -> u64 {
-    let old_limit = decoder.memory_limit();
-    let Error::MemoryLimit { required, limit } = error else {
-        panic!("{error}");
-    };
-    assert_eq!(limit, old_limit);
-    assert!(required > limit);
-    assert_eq!(decoder.memory_usage(), required);
-
-    // The error comes again, with and without input.
-    for input in [&[][..], b"x"] {
-        for action in [LzmaAction::Run, LzmaAction::Finish] {
-            let result = decoder.process(input, &mut [0; 9], action);
-            assert_eq!(result, Err(Error::MemoryLimit { required, limit }));
-        }
-    }
-
-    let too_low = required - 1;
-    let result = decoder.set_memory_limit(too_low);
-    assert_eq!(
-        result,
-        Err(Error::MemoryLimit {
-            required,
-            limit: too_low
-        })
-    );
-    assert_eq!(decoder.memory_limit(), old_limit);
-    assert_eq!(decoder.set_memory_limit(required), Ok(()));
-    required
+    assert_eq!(decode(&mut decoder, &input, (100, 100)).1, Err(Error::Data));
 }
 
 #[test]
@@ -392,14 +321,14 @@ fn decoding_goes_on_after_the_memory_limit_was_raised() {
     ];
     let input = streams.concat();
 
-    for (input_len, output_len) in BUFFER_SIZES {
+    for sizes in BUFFER_SIZES {
         let options = DecoderOptions::new().with_memory_limit(1);
         let mut decoder = Decoder::with_options(options).unwrap();
         let mut output = Vec::new();
         let mut needed = Vec::new();
         loop {
             let offset = usize::try_from(decoder.total_in()).unwrap();
-            let (part, result) = decode(&mut decoder, &input[offset..], input_len, output_len);
+            let (part, result) = decode(&mut decoder, &input[offset..], sizes);
             output.extend_from_slice(&part);
             match result {
                 Ok(()) => break,
@@ -419,7 +348,7 @@ fn decoding_goes_on_after_the_memory_limit_was_raised() {
         decoder.reset();
         assert_eq!(decoder.memory_limit(), needed[2].1);
         assert_eq!(decoder.memory_usage(), needed[2].1);
-        assert!(decode(&mut decoder, &input, input_len, output_len) == (output, Ok(())));
+        assert!(decode(&mut decoder, &input, sizes) == (output, Ok(())));
     }
 }
 
@@ -428,7 +357,7 @@ fn a_stream_without_blocks_needs_no_memory_limit() {
     let options = DecoderOptions::new().with_memory_limit(0);
     let mut decoder = Decoder::with_options(options).unwrap();
     let input = read_file("good-0-empty.xz");
-    assert_eq!(decode(&mut decoder, &input, 5, 5), (Vec::new(), Ok(())));
+    assert_eq!(decode(&mut decoder, &input, (5, 5)), (Vec::new(), Ok(())));
 }
 
 #[test]
@@ -436,19 +365,19 @@ fn a_reset_drops_the_block_that_needs_too_much_memory() {
     let options = DecoderOptions::new().with_memory_limit(1 << 20);
     let mut decoder = Decoder::with_options(options).unwrap();
     let small = compress(HELLO, 1 << 16, &[]);
-    assert_eq!(decode(&mut decoder, &small, 100, 100).1, Ok(()));
+    assert_eq!(decode(&mut decoder, &small, (100, 100)).1, Ok(()));
     let usage = decoder.memory_usage();
 
     decoder.reset();
     let large = compress(HELLO, 1 << 22, &[]);
-    let result = decode(&mut decoder, &large, 100, 100).1;
+    let result = decode(&mut decoder, &large, (100, 100)).1;
     assert!(matches!(result, Err(Error::MemoryLimit { .. })));
     assert!(decoder.memory_usage() > 1 << 22);
 
     decoder.reset();
     assert_eq!(decoder.memory_usage(), usage);
     assert_eq!(
-        decode(&mut decoder, &small, 100, 100),
+        decode(&mut decoder, &small, (100, 100)),
         (HELLO.to_vec(), Ok(()))
     );
 }
@@ -464,7 +393,7 @@ fn unsupported_options_come_before_the_memory_limit() {
     ] {
         let options = DecoderOptions::new().with_memory_limit(1);
         let mut decoder = Decoder::with_options(options).unwrap();
-        let result = decode(&mut decoder, &read_file(name), 100, 100).1;
+        let result = decode(&mut decoder, &read_file(name), (100, 100)).1;
         assert_eq!(result, Err(Error::Unsupported), "{name}");
     }
 }
@@ -489,7 +418,7 @@ fn a_reset_at_any_place_starts_a_new_stream() {
             assert_eq!((decoder.total_in(), decoder.total_out()), (0, 0));
             let result = decoder.process(&second, &mut [0; 40], LzmaAction::Run);
             assert_eq!(result, Ok((12, 0)), "the options are lost");
-            let decoded = decode(&mut decoder, &second[12..], 100, 100);
+            let decoded = decode(&mut decoder, &second[12..], (100, 100));
             assert!(decoded == (text(300), Ok(())), "{filters:?}, {len} bytes");
             decoder.reset();
         }
@@ -506,17 +435,16 @@ fn a_file_cut_at_any_byte_is_truncated_and_can_go_on() {
         read_file("good-1-block_header-1.xz"),
     ];
     for input in streams {
-        let expected = decode(&mut Decoder::new().unwrap(), &input, 100, 1 << 12).0;
+        let expected = decode(&mut Decoder::new().unwrap(), &input, (100, 1 << 12)).0;
         for len in 0..input.len() {
-            for (input_len, output_len) in BUFFER_SIZES {
+            for sizes in BUFFER_SIZES {
                 let mut decoder = Decoder::new().unwrap();
-                let (mut output, result) =
-                    decode(&mut decoder, &input[..len], input_len, output_len);
+                let (mut output, result) = decode(&mut decoder, &input[..len], sizes);
                 assert_eq!(result, Err(Error::InputEof), "{len} bytes");
                 assert!(expected.starts_with(&output), "{len} bytes");
                 assert_eq!(decoder.total_in(), len as u64);
 
-                let (rest, result) = decode(&mut decoder, &input[len..], input_len, output_len);
+                let (rest, result) = decode(&mut decoder, &input[len..], sizes);
                 output.extend_from_slice(&rest);
                 assert_eq!(result, Ok(()), "{len} bytes");
                 assert!(output == expected, "{len} bytes");
@@ -532,7 +460,7 @@ fn empty_buffers_do_not_change_the_result() {
         read_file("good-2-lzma2.xz"),
     ]
     .concat();
-    let expected = decode(&mut Decoder::new().unwrap(), &input, 100, 100).0;
+    let expected = decode(&mut Decoder::new().unwrap(), &input, (100, 100)).0;
     let mut decoder = Decoder::new().unwrap();
     let mut output = Vec::new();
     let mut offset = 0;
@@ -595,7 +523,7 @@ fn the_input_count_at_wrong_padding_does_not_depend_on_the_pieces() {
     let footer = [2, 0, 0, 0, 0, 0];
     file.extend(lzma_sdk::crc32(&footer).to_le_bytes());
     file.extend([&footer[..], b"YZ"].concat());
-    let decoded = decode(&mut Decoder::new().unwrap(), &file, 1000, 1000);
+    let decoded = decode(&mut Decoder::new().unwrap(), &file, (1000, 1000));
     assert_eq!(decoded, (vec![b'x'; DATA_LEN.into()], Ok(())));
 
     let positions = (block_padding..index).chain(index_padding..index_padding + 2);
