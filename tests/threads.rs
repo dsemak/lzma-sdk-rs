@@ -5,9 +5,35 @@ use std::thread;
 
 use lzma_sdk::lzma::EndMarkerMode;
 use lzma_sdk::{
-    AloneDecoder, AloneEncoder, AutoDecoder, Decoder, DecoderOptions, Encoder, Error, Lzma2Decoder,
-    Lzma2Encoder, Lzma2Options, LzmaAction, LzmaOptions, LzmaProps, RawDecoder, RawEncoder, Stream,
-    ThreadedDecoder, ThreadedDecoderOptions, ThreadedEncoder, ThreadedOptions, XzOptions,
+    AloneDecoder, AloneEncoder, Archive, AutoDecoder, BranchConverter, Crc64, Decoder,
+    DecoderOptions, DeltaFilter, Encoder, Error, FileIndex, FileInfoDecoder, IndexDecoder,
+    LzipDecoder, Lzma2Decoder, Lzma2Encoder, Lzma2Options, LzmaAction, LzmaOptions, LzmaProps,
+    RawDecoder, RawEncoder, Sha256, Stream, ThreadedDecoder, ThreadedDecoderOptions,
+    ThreadedEncoder, ThreadedOptions, XzOptions,
+};
+
+const _: () = {
+    const fn assert_send<T: Send>() {}
+    assert_send::<AloneDecoder>();
+    assert_send::<AloneEncoder>();
+    assert_send::<Archive>();
+    assert_send::<AutoDecoder>();
+    assert_send::<BranchConverter>();
+    assert_send::<Crc64>();
+    assert_send::<Decoder>();
+    assert_send::<DeltaFilter>();
+    assert_send::<Encoder>();
+    assert_send::<FileIndex>();
+    assert_send::<FileInfoDecoder>();
+    assert_send::<IndexDecoder>();
+    assert_send::<LzipDecoder>();
+    assert_send::<Lzma2Decoder>();
+    assert_send::<Lzma2Encoder>();
+    assert_send::<RawDecoder>();
+    assert_send::<RawEncoder>();
+    assert_send::<Sha256>();
+    assert_send::<ThreadedDecoder>();
+    assert_send::<ThreadedEncoder>();
 };
 
 /// The `process` method of an encoder or a decoder.

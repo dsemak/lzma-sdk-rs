@@ -8,7 +8,7 @@ use crate::error::{Error, Result};
 use crate::lzma2::{decoder_memory, SdkDecoder};
 use crate::Filter;
 
-use super::container::{check_size, padding_size, BlockCheck, MAX_SIZE};
+use super::container::{check_size, padding_size, take_padding, BlockCheck, MAX_SIZE};
 use super::index::Record;
 use super::parse::{max_compressed_size, BlockHeader};
 use super::Check;
@@ -238,12 +238,7 @@ impl BlockDecoder {
     /// Reads the padding and the check. Returns `true` if they are complete.
     fn read_end(&mut self, input: &mut &[u8]) -> Result<bool> {
         if let Phase::Padding { left } = &mut self.phase {
-            let (padding, rest) = input.split_at(input.len().min(*left));
-            if padding.iter().any(|byte| *byte != 0) {
-                return Err(Error::Data);
-            }
-            *input = rest;
-            *left -= padding.len();
+            *left -= take_padding(input, *left)?;
             if *left != 0 {
                 return Ok(false);
             }

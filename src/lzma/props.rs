@@ -61,6 +61,9 @@ impl Props {
 
     /// Decodes the five-byte raw property block produced by the SDK.
     ///
+    /// A dictionary size below 4 KiB is returned as 4 KiB. The stored size is in the last four bytes of
+    /// `encoded`, in little endian.
+    ///
     /// # Arguments
     ///
     /// * `encoded` - The five-byte raw `LZMA` properties block to decode.
@@ -121,7 +124,8 @@ impl Props {
         self.pb
     }
 
-    /// Returns the configured dictionary size in bytes.
+    /// Returns the dictionary size in bytes, which is at least 4 KiB. [`Self::decode`] raises smaller
+    /// sizes to 4 KiB.
     pub fn dict_size(self) -> u32 {
         self.dict_size
     }
@@ -201,6 +205,21 @@ mod tests {
         assert_eq!(decoded.lp(), LiteralPosBits::new(1).unwrap());
         assert_eq!(decoded.pb(), PosBits::new(2).unwrap());
         assert_eq!(decoded.dict_size(), 1 << 20);
+    }
+
+    #[test]
+    fn decode_raises_small_dictionary_sizes() {
+        for (size, expected) in [
+            (0, 4096),
+            (1000, 4096),
+            (4095, 4096),
+            (4096, 4096),
+            (4097, 4097),
+        ] {
+            let [a, b, c, d] = u32::to_le_bytes(size);
+            let decoded = Props::decode(&[0x5d, a, b, c, d]).unwrap();
+            assert_eq!(decoded.dict_size(), expected, "{size}");
+        }
     }
 
     #[test]

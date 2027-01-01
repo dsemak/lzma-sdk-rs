@@ -63,6 +63,18 @@ pub(crate) fn padding_size(size: u64) -> usize {
     (size.wrapping_neg() % 4) as usize
 }
 
+/// Takes up to `left` bytes of padding from `input` and returns their number. A wrong byte is taken
+/// too, so that the position of the error does not depend on the size of the input.
+pub(super) fn take_padding(input: &mut &[u8], left: usize) -> Result<usize> {
+    let (padding, rest) = input.split_at(input.len().min(left));
+    if let Some(wrong) = padding.iter().position(|byte| *byte != 0) {
+        *input = &input[wrong + 1..];
+        return Err(Error::Data);
+    }
+    *input = rest;
+    Ok(padding.len())
+}
+
 fn stream_flags(check: Check) -> [u8; 2] {
     [0, check.id()]
 }

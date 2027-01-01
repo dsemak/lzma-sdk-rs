@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::blocks::{workers_memory, BlockMemory, Room, Shared, Waited, Wanted};
-use super::{ThreadedDecoder, ThreadedDecoderOptions, SEGMENT_SIZE};
+use super::{ThreadedDecoder, ThreadedDecoderOptions, MAX_THREADS, SEGMENT_SIZE};
 use crate::decode::{StepState, BASE_MEMORY};
 use crate::encode::testing::{mixed, noise};
 use crate::stream::OutputQueue;
@@ -622,6 +622,29 @@ fn progress_follows_the_workers() {
 }
 
 #[test]
+fn an_error_keeps_the_progress() {
+    let data = mixed(40_000);
+    let mut input = file(&data, 10_000);
+    let last = block_offset(&input, 3);
+    input[last + 100] ^= 0x55;
+    let mut decoder = new_decoder(2);
+    let gate = hold_blocks(&mut decoder, |number| number == 3);
+    let mut output = vec![0; data.len()];
+    let result = decoder.process(&input, &mut output[..30_000], LzmaAction::Run);
+    let (consumed, _) = result.unwrap();
+    decoder.driver.shared.wait_until_unfinished(1);
+    let before = decoder.progress();
+    assert!(before.0 >= last as u64 && before.1 >= 30_000);
+
+    drop(gate);
+    let (_, result) = decode_all(&mut decoder, &input[consumed..]);
+    assert_eq!(result, Err(Error::Data));
+    let after = decoder.progress();
+    assert!(after.0 >= before.0 && after.1 >= before.1);
+    assert!(after.0 <= decoder.total_in() && after.1 >= decoder.total_out());
+}
+
+#[test]
 fn an_idle_decoder_keeps_its_dictionary() {
     let sizes = Arc::new(std::sync::Mutex::new(Vec::new()));
     let hook_sizes = Arc::clone(&sizes);
@@ -904,6 +927,140 @@ fn a_drained_block_leaves_no_memory_behind() {
     );
 }
 
+/// Checks that a decoder that has failed uses no more memory than it says.
+fn assert_no_memory_left(decoder: &mut ThreadedDecoder) {
+    assert_eq!(decoder.driver.workers.len(), 0);
+    assert_eq!(decoder.memory_usage(), BASE_MEMORY);
+    decoder.driver.hook = None;
+    let used = current_meter().unwrap().used_size();
+    assert!(used <= BASE_MEMORY, "{used} bytes");
+    assert_eq!(decoder.set_memory_limit(BASE_MEMORY), Ok(()));
+}
+
+#[test]
+fn an_error_frees_the_idle_decoders() {
+    let data = mixed(40_000);
+    let mut input = file(&data, 10_000);
+    // Only after the last block no other one can use the idle decoders.
+    let last = block_offset(&input, 3) + 100;
+    input[last] ^= 0x55;
+    let mut output = vec![0; data.len()];
+    measure_memory(|| {
+        let meter = current_meter().unwrap();
+        let mut decoder = Box::new(new_decoder(2));
+        decoder.driver.hook = Some(Arc::new(move |_| meter.join()));
+        let mut offset = 0;
+        let error = loop {
+            match decoder.process(&input[offset..], &mut output, LzmaAction::Finish) {
+                Ok((consumed, _)) => offset += consumed,
+                Err(error) => break error,
+            }
+        };
+        assert_eq!(error, Error::Data);
+        assert_no_memory_left(&mut decoder);
+    });
+}
+
+#[test]
+fn an_error_waits_for_the_workers_of_later_blocks() {
+    // The first block has a control byte that does not exist, the second one a dictionary of 16 MiB.
+    let mut bad = one_byte_block(0, true);
+    let header_size = bad.len() - 8;
+    bad[header_size] = 3;
+    let input = [
+        &stream_header(Check::None)[..],
+        &bad,
+        &one_byte_block(24, true),
+    ]
+    .concat();
+    measure_memory(|| {
+        let meter = current_meter().unwrap();
+        let mut decoder = Box::new(new_decoder(2));
+        let shared = Arc::clone(&decoder.driver.shared);
+        let (hook, gate) = testing::hold_blocks(|number| number == 0);
+        decoder.driver.hook = Some(Arc::new(move |number| {
+            meter.join();
+            hook(number);
+            // The worker has the block, and allocates the dictionary when nobody wants it any more.
+            while number == 1 && !shared.is_stopped() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }));
+        let result = decoder.process(&input, &mut [], LzmaAction::Run);
+        assert_eq!(result, Ok((input.len(), 0)));
+        let shared = Arc::clone(&decoder.driver.shared);
+        // The first worker is at the gate. Without the block of the other one nothing would be allocated.
+        shared.wait_until_taken();
+        drop(gate);
+        let result = decoder.process(&[], &mut [0; 9], LzmaAction::Finish);
+        assert_eq!(result, Err(Error::Data));
+        drop(shared);
+        assert_no_memory_left(&mut decoder);
+    });
+}
+
+#[test]
+fn an_error_frees_the_output_that_was_not_written() {
+    let data = noise(200_000);
+    let input = file(&data, 100_000);
+    measure_memory(|| {
+        let meter = current_meter().unwrap();
+        let mut decoder = Box::new(new_decoder(2));
+        let (hook, gate) = testing::hold_blocks(|number| number == 1);
+        decoder.driver.hook = Some(Arc::new(move |number| {
+            meter.join();
+            hook(number);
+            if number == 1 {
+                resume_unwind(Box::new(()));
+            }
+        }));
+        let end = block_offset(&input, 2);
+        let result = decoder.process(&input[..end], &mut [], LzmaAction::Run);
+        assert_eq!(result, Ok((end, 0)));
+        decoder.driver.shared.wait_until_unfinished(1);
+        let result = decoder.process(&[], &mut [0; 9], LzmaAction::Run);
+        assert_eq!(result, Ok((0, 9)));
+        assert!(!decoder.driver.draining.is_empty());
+
+        drop(gate);
+        decoder.driver.shared.wait_for_error();
+        let result = decoder.process(&[], &mut [0; 9], LzmaAction::Run);
+        assert_eq!(result, Ok((0, 9)));
+        let result = decoder.process(&[], &mut [0; 9], LzmaAction::Run);
+        assert_eq!(result, Err(Error::Thread));
+        assert_no_memory_left(&mut decoder);
+    });
+}
+
+#[test]
+fn the_number_of_threads_has_an_upper_bound() {
+    const BLOCKS: usize = MAX_THREADS + 20;
+    let input = [
+        stream_header(Check::None),
+        one_byte_block(0, true).repeat(BLOCKS),
+    ]
+    .concat();
+    // The last blocks wait for a thread, and no thread ends its block before the gate opens.
+    let options = options(u32::MAX, NO_LIMIT).with_timeout(Duration::ZERO);
+    let mut decoder = ThreadedDecoder::new(options).unwrap();
+    let gate = hold_blocks(&mut decoder, |_| true);
+    let (mut offset, _) = decoder.process(&input, &mut [], LzmaAction::Run).unwrap();
+    assert_eq!(decoder.driver.workers.len(), MAX_THREADS);
+    assert_eq!(decoder.driver.shared.block_count(), MAX_THREADS);
+    drop(gate);
+    decoder.driver.options.timeout = None;
+    let mut output = Vec::new();
+    while output.len() < BLOCKS {
+        let mut buffer = [0; 100];
+        let result = decoder.process(&input[offset..], &mut buffer, LzmaAction::Run);
+        let (consumed, written) = result.unwrap();
+        offset += consumed;
+        output.extend_from_slice(&buffer[..written]);
+    }
+    assert_eq!(output, [b'x'; BLOCKS]);
+    assert_eq!(decoder.driver.workers.len(), MAX_THREADS);
+}
+
 #[test]
 fn a_block_that_waits_for_the_direct_mode_uses_no_memory() {
     let small = one_byte_block(0, true);
@@ -956,6 +1113,30 @@ fn the_need_of_the_next_block_counts_after_the_error() {
     assert_eq!(result, Ok((consumed - 12, 0)));
     let usage = decoder.memory_usage();
     assert!(usage <= limit, "{usage} of {limit}");
+}
+
+#[test]
+fn the_memory_limit_comes_after_the_last_byte_of_the_block_before() {
+    let small = one_byte_block(0, true);
+    let limit = need(&BlockHeader::parse(&small, 0).unwrap(), 1);
+    let large = one_byte_block(24, true);
+    let required = BlockHeader::parse(&large, 0).unwrap().memory_usage();
+    let input = [&stream_header(Check::None)[..], &small, &large].concat();
+    let decoder_options = DecoderOptions::new().with_memory_limit(limit);
+    let options = ThreadedDecoderOptions::new(decoder_options, NonZeroU32::new(2).unwrap());
+    let mut decoder = ThreadedDecoder::new(options).unwrap();
+    let (consumed, _) = decoder.process(&input, &mut [], LzmaAction::Run).unwrap();
+    decoder.driver.shared.wait_until_unfinished(0);
+
+    let rest = &input[consumed..];
+    for _ in 0..2 {
+        let result = decoder.process(rest, &mut [], LzmaAction::Finish);
+        assert_eq!(result, Err(Error::OutputEof));
+    }
+    let result = decoder.process(rest, &mut [0; 9], LzmaAction::Finish);
+    assert_eq!(result, Ok((0, 1)));
+    let result = decoder.process(rest, &mut [], LzmaAction::Finish);
+    assert_eq!(result, Err(Error::MemoryLimit { required, limit }));
 }
 
 #[test]

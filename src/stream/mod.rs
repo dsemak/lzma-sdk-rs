@@ -120,6 +120,13 @@ impl Stream {
         AloneDecoder::with_memory_limit(limit)
     }
 
+    /// Creates a new `.lzma` decoder with a memory limit in bytes that refuses files with a sum of `lc`
+    /// and `lp` of more than 4.
+    pub fn alone_decoder_with_lc_lp_check(self, limit: u64) -> Result<AloneDecoder> {
+        let _ = self;
+        AloneDecoder::with_lc_lp_check(limit)
+    }
+
     /// Creates a new `.lz` decoder.
     pub fn lzip_decoder(self) -> Result<LzipDecoder> {
         let _ = self;
@@ -175,6 +182,7 @@ mod tests {
         let xz_decoder = stream.decoder().unwrap();
         let alone_decoder = stream.alone_decoder().unwrap();
         let limited_decoder = stream.alone_decoder_with_memory_limit(1 << 19).unwrap();
+        let checking_decoder = stream.alone_decoder_with_lc_lp_check(1 << 16).unwrap();
         let options = DecoderOptions::new().with_memory_limit(1 << 18);
         let lzip_decoder = stream.lzip_decoder().unwrap();
         let limited_lzip_decoder = stream.lzip_decoder_with_options(options.clone()).unwrap();
@@ -195,6 +203,7 @@ mod tests {
         assert_eq!(xz_decoder.total_in(), 0);
         assert_eq!(alone_decoder.memory_limit(), u64::MAX);
         assert_eq!(limited_decoder.memory_limit(), 1 << 19);
+        assert_eq!(checking_decoder.memory_limit(), 1 << 16);
         assert_eq!(lzip_decoder.memory_limit(), u64::MAX);
         assert_eq!(limited_lzip_decoder.memory_limit(), 1 << 18);
         assert_eq!(auto_decoder.memory_limit(), u64::MAX);

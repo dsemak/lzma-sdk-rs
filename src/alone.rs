@@ -107,6 +107,7 @@ enum Stage {
 /// Incremental `.lzma` decoder.
 ///
 /// It accepts any dictionary size, and `lc` and `lp` with a sum of more than 4, which `xz` refuses.
+/// A decoder from [`Self::with_lc_lp_check`] refuses such a sum too.
 ///
 /// # Data after the stream
 ///
@@ -140,8 +141,23 @@ impl Decoder {
         Ok(Self {
             options,
             progress: Progress::default(),
-            container: Container::new(false),
+            container: Container::new(HeaderCheck::Valid),
         })
+    }
+
+    /// Creates a new `.lzma` decoder like [`Self::with_memory_limit`] that refuses files with a sum of
+    /// `lc` and `lp` of more than 4, as `xz` does.
+    ///
+    /// [`Self::process`] then returns [`Error::NoArchive`] for the first byte and does not consume it.
+    /// The option stays after [`Self::reset`].
+    ///
+    /// # Errors
+    ///
+    /// The same as for [`Self::with_memory_limit`].
+    pub fn with_lc_lp_check(limit: u64) -> Result<Self> {
+        let mut decoder = Self::with_memory_limit(limit)?;
+        decoder.container.header_check = HeaderCheck::LcLp;
+        Ok(decoder)
     }
 
     /// Creates a decoder for a file that has no other known format.
@@ -153,7 +169,7 @@ impl Decoder {
         Self {
             options,
             progress: Progress::default(),
-            container: Container::new(true),
+            container: Container::new(HeaderCheck::Likely),
         }
     }
 
@@ -175,7 +191,8 @@ impl Decoder {
     ///
     /// Errors in the input are:
     ///
-    /// - [`Error::NoArchive`] if the first byte is not valid, so this is not a `.lzma` file
+    /// - [`Error::NoArchive`] if the first byte is not valid or [`Self::with_lc_lp_check`] refuses it, so
+    ///   this is not a `.lzma` file
     /// - [`Error::Data`] if the data is damaged
     /// - [`Error::Mem`] if the allocation of the dictionary has failed
     ///
@@ -270,10 +287,20 @@ impl fmt::Debug for Decoder {
     }
 }
 
+/// Which headers to accept.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HeaderCheck {
+    /// All valid ones.
+    Valid,
+    /// Those with a sum of `lc` and `lp` of at most [`MAX_LC_LP`].
+    LcLp,
+    /// Those that `.lzma` files usually have, which includes the limit of `lc` and `lp`.
+    Likely,
+}
+
 /// The parser of the header and the end of the file.
 struct Container {
-    /// Whether to refuse headers that are valid but unlikely.
-    is_strict: bool,
+    header_check: HeaderCheck,
     stage: Stage,
     field: FieldBuffer<8>,
     data: SdkDecoder,
@@ -281,9 +308,9 @@ struct Container {
 }
 
 impl Container {
-    fn new(is_strict: bool) -> Self {
+    fn new(header_check: HeaderCheck) -> Self {
         Self {
-            is_strict,
+            header_check,
             stage: Stage::Properties,
             field: FieldBuffer::new(),
             data: SdkDecoder::new(),
@@ -349,6 +376,7 @@ impl Container {
         input: &mut &[u8],
         is_last_input: bool,
     ) -> Result<Option<StepState>> {
+        let is_likely_only = self.header_check == HeaderCheck::Likely;
         self.stage = match &mut self.stage {
             Stage::Properties => {
                 let Some((first, rest)) = input.split_first() else {
@@ -356,7 +384,8 @@ impl Container {
                 };
                 let props =
                     LzmaProps::decode(&[*first, 0, 0, 0, 0]).map_err(|_| Error::NoArchive)?;
-                if self.is_strict && props.lc().get() + props.lp().get() > MAX_LC_LP {
+                let is_lc_lp_checked = self.header_check != HeaderCheck::Valid;
+                if is_lc_lp_checked && props.lc().get() + props.lp().get() > MAX_LC_LP {
                     return Err(Error::NoArchive);
                 }
                 *input = rest;
@@ -370,7 +399,7 @@ impl Container {
                     return Ok(Some(StepState::InProgress));
                 };
                 let size = u32::from_le_bytes(*size);
-                if self.is_strict && round_dict_size(size) != size {
+                if is_likely_only && round_dict_size(size) != size {
                     return Err(Error::NoArchive);
                 }
                 Stage::UncompressedSize(with_dict_size(props, size)?)
@@ -382,7 +411,7 @@ impl Container {
                 };
                 match u64::from_le_bytes(*size) {
                     UNKNOWN_UNCOMPRESSED_SIZE => Stage::Start(*props, StreamEnd::Marker),
-                    size if self.is_strict && size >= FIRST_UNLIKELY_SIZE => {
+                    size if is_likely_only && size >= FIRST_UNLIKELY_SIZE => {
                         return Err(Error::NoArchive);
                     }
                     size => {

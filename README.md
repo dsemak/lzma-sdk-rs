@@ -349,7 +349,8 @@ assert_eq!(&decoded[..decoded_len], b"lzma payload");
 ```
 
 `DecoderOptions` are the same for `Decoder`, `LzipDecoder` and `AutoDecoder`. `AloneDecoder` has only a
-memory limit. The formats differ in what may follow after the data:
+memory limit and the check of `lc` and `lp` described below. The formats differ in what may follow after
+the data:
 
 - `.xz`: padding and other streams.
 - `.lz`: other members, and then any data. The decoder is finished at the first byte that cannot be a part
@@ -360,7 +361,8 @@ memory limit. The formats differ in what may follow after the data:
 With `with_concatenated(false)` a decoder is finished after the first stream and leaves the rest.
 
 A `.lzma` file has no magic bytes, so `AutoDecoder` refuses files with an unlikely header, as
-`liblzma` does. `AloneDecoder` reads them.
+`liblzma` does. `AloneDecoder` reads them. `AloneDecoder::with_lc_lp_check` refuses only files with a sum of
+`lc` and `lp` of more than 4, which `xz` does not read either.
 
 ### Listing `.xz` Files
 
@@ -445,7 +447,7 @@ included, so the process can use somewhat more. `LzmaAction::SyncFlush` is not s
 
 `ThreadedDecoder` decodes the blocks of an `.xz` file in several threads. The output and the errors are
 the same as those of `Decoder`. A thread can only decode a block that has its sizes in the header, as in
-files from `ThreadedEncoder` and `xz -T`.
+files from `ThreadedEncoder` and `xz -T`. The decoder uses at most 256 threads.
 
 ```rust
 use std::num::NonZeroU32;

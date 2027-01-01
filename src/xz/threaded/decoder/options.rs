@@ -23,7 +23,7 @@ pub struct ThreadedDecoderOptions {
 
 impl ThreadedDecoderOptions {
     /// Creates options for up to `threads` threads. `options` mean the same as for
-    /// [`Decoder`](crate::Decoder).
+    /// [`Decoder`](crate::Decoder). The decoder never uses more than 256 threads.
     ///
     /// By default there is no limit for the memory of the threads. Set one with
     /// [`Self::with_threading_memory_limit`]: the memory use depends on the block sizes, which the file
@@ -55,7 +55,8 @@ impl ThreadedDecoderOptions {
 
     /// Sets how long a call of [`ThreadedDecoder::process`](super::ThreadedDecoder::process) may wait
     /// for the threads. Without a timeout it waits as long as that can help. Blocks that are decoded
-    /// without threads do not look at the timeout.
+    /// without threads do not look at the timeout. A call that finds an error also waits until the
+    /// threads have stopped, however long the timeout is.
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
         self

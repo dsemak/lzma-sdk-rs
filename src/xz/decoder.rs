@@ -117,7 +117,8 @@ impl Decoder {
     /// With SDK 9.20 the number of bytes decoded before damaged `LZMA2` data depends on the buffer
     /// sizes. Before SDK 23.01 the input count may leave out the input used just before such data. With
     /// newer versions it can differ by up to 4 bytes if the first byte of the `LZMA` data in a chunk is
-    /// wrong.
+    /// wrong. If a block has filters and its data goes on after the uncompressed size from the header, the
+    /// input count can also include input after that place, up to what gives 16 KiB of data.
     ///
     /// If the input is truncated, the output may lack the last literal or match, which is at most 273
     /// bytes. The SDK can ask for more input before it writes them.

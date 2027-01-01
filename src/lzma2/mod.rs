@@ -27,6 +27,8 @@ pub struct Property(u8);
 
 impl Property {
     /// Creates a property wrapper from the raw SDK byte.
+    ///
+    /// Valid bytes are 0 to 40. The byte is not checked here: [`Lzma2Decoder::new`] refuses the others.
     pub fn new(raw: u8) -> Self {
         Self(raw)
     }

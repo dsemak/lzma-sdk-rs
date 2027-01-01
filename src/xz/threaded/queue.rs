@@ -237,6 +237,8 @@ impl<T, E> Shared<T, E> {
             if let Some(block) = state.block(number) {
                 let taken = take(&mut block.data);
                 state.next_block += 1;
+                #[cfg(test)]
+                self.changed.notify_all();
                 return Some((number, taken));
             }
             state = self

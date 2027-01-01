@@ -37,6 +37,12 @@ impl Meter {
         self.max_used_size.fetch_max(used, Ordering::Relaxed);
     }
 
+    /// Returns the memory in use now.
+    pub(crate) fn used_size(&self) -> u64 {
+        let used = self.used_size.load(Ordering::Relaxed);
+        used.max(0).unsigned_abs() as u64
+    }
+
     /// Counts the memory of this thread from now on.
     pub(crate) fn join(&'static self) {
         METER.set(Some(self));

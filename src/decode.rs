@@ -180,7 +180,8 @@ impl Progress {
         }
 
         match state {
-            StepState::Blocked(error) => return Err(error),
+            // The byte that is held back comes before the error.
+            StepState::Blocked(error) if self.held.is_none() => return Err(error),
             StepState::TimedOut => return Ok((0, 0)),
             _ => {}
         }
@@ -295,6 +296,52 @@ mod tests {
             assert_eq!(result, Err(Error::Data));
         }
         assert_eq!(progress.total_out(), 1);
+    }
+
+    #[test]
+    fn a_byte_held_back_comes_before_an_error_that_the_caller_can_fix() {
+        let blocked = Error::MemoryLimit {
+            required: 2,
+            limit: 1,
+        };
+        let mut progress = Progress::default();
+        let mut has_written = false;
+        let mut decode = |_: &[u8], output: &mut [u8]| {
+            let Some(first) = output.first_mut().filter(|_| !has_written) else {
+                let state = if has_written {
+                    StepState::Blocked(blocked.clone())
+                } else {
+                    StepState::InProgress
+                };
+                return Step {
+                    consumed: 0,
+                    written: 0,
+                    state,
+                };
+            };
+            *first = 7;
+            has_written = true;
+            Step {
+                consumed: 0,
+                written: 1,
+                state: StepState::Blocked(blocked.clone()),
+            }
+        };
+
+        for _ in 0..2 {
+            let result = progress.process(b"x", &mut [], LzmaAction::Finish, &mut decode);
+            assert_eq!(result, Err(Error::OutputEof));
+        }
+        let result = progress.process(b"x", &mut [], LzmaAction::Run, &mut decode);
+        assert_eq!(result, Ok((0, 0)));
+        let mut output = [0_u8; 4];
+        let result = progress.process(b"x", &mut output, LzmaAction::Finish, &mut decode);
+        assert_eq!((result, output[0]), (Ok((0, 1)), 7));
+        for output_len in [0, 4] {
+            let output = &mut output[..output_len];
+            let result = progress.process(b"x", output, LzmaAction::Finish, &mut decode);
+            assert_eq!(result, Err(blocked.clone()));
+        }
     }
 
     #[test]

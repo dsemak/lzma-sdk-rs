@@ -103,13 +103,7 @@ impl Filter {
             start_offset,
         } = self
         {
-            let alignment = branch_alignment(filter);
-            if start_offset as usize % alignment != 0 {
-                return Err(invalid_option(
-                    "start_offset".to_string(),
-                    format!("start offset must be a multiple of {alignment}"),
-                ));
-            }
+            check_alignment(filter, "start_offset", start_offset)?;
         }
         Ok(())
     }
@@ -209,6 +203,10 @@ impl BranchConverter {
     /// [`Self::transform_in_place`] panics. Use [`Self::try_new`] if the filter comes from
     /// untrusted data.
     ///
+    /// `start_pc` must be a multiple of 16 for IA-64, of 4 for ARM, ARM64, PowerPC and SPARC, and of 2
+    /// for ARM Thumb and RISC-V. This is not checked here. With another value, decoding may not restore
+    /// the data.
+    ///
     /// # Arguments
     ///
     /// * `filter` - The desired CPU ISA transformation (see [`BranchFilter`]).
@@ -226,7 +224,8 @@ impl BranchConverter {
         }
     }
 
-    /// Construct a new [`BranchConverter`], checking that the selected SDK version has the filter.
+    /// Construct a new [`BranchConverter`], checking `start_pc` and that the selected SDK version has the
+    /// filter.
     ///
     /// # Arguments
     ///
@@ -236,15 +235,22 @@ impl BranchConverter {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::UnsupportedFeature`] if [`BranchFilter::is_supported`] is `false`.
+    /// Returns [`Error::UnsupportedFeature`] if [`BranchFilter::is_supported`] is `false`, or
+    /// [`Error::InvalidOption`] if `start_pc` is not a multiple of the number that [`Self::new`] names
+    /// for the filter.
     pub fn try_new(filter: BranchFilter, mode: BranchMode, start_pc: u32) -> Result<Self> {
-        match filter.unsupported_message() {
-            Some(message) => Err(Error::UnsupportedFeature(message.to_string())),
-            None => Ok(Self::new(filter, mode, start_pc)),
+        if let Some(message) = filter.unsupported_message() {
+            return Err(Error::UnsupportedFeature(message.to_string()));
         }
+        check_alignment(filter, "start_pc", start_pc)?;
+        Ok(Self::new(filter, mode, start_pc))
     }
 
     /// Reset the converter's internal state and program counter to the beginning of a new stream or chunk.
+    ///
+    /// `start_pc` must be a multiple of 16 for IA-64, of 4 for ARM, ARM64, PowerPC and SPARC, and of 2
+    /// for ARM Thumb and RISC-V. This is not checked here. With another value, decoding may not restore
+    /// the data.
     ///
     /// # Arguments
     ///
@@ -405,6 +411,18 @@ fn branch_alignment(filter: BranchFilter) -> usize {
         BranchFilter::Arm | BranchFilter::Arm64 | BranchFilter::PowerPc | BranchFilter::Sparc => 4,
         BranchFilter::Ia64 => 16,
     }
+}
+
+/// Checks the address of the first byte of the data, which the option `name` has set.
+fn check_alignment(filter: BranchFilter, name: &str, address: u32) -> Result<()> {
+    let alignment = branch_alignment(filter);
+    if address as usize % alignment != 0 {
+        return Err(invalid_option(
+            name.to_string(),
+            format!("expected a multiple of {alignment}"),
+        ));
+    }
+    Ok(())
 }
 
 /// Helper function to convert branch instructions for other architectures.
@@ -731,6 +749,33 @@ mod tests {
             matches!(version, "23.01" | "26.00")
         );
         assert_eq!(BranchFilter::RiscV.is_supported(), version == "26.00");
+    }
+
+    #[test]
+    fn try_new_accepts_only_aligned_addresses() {
+        for filter in ALL_BRANCH_FILTERS {
+            let alignment = match filter {
+                BranchFilter::X86 => 1,
+                BranchFilter::ArmThumb | BranchFilter::RiscV => 2,
+                BranchFilter::Ia64 => 16,
+                _ => 4,
+            };
+            for start_pc in (0..=32).chain([u32::MAX - 15, u32::MAX]) {
+                for mode in [BranchMode::Encode, BranchMode::Decode] {
+                    let result = BranchConverter::try_new(filter, mode, start_pc);
+                    if !filter.is_supported() {
+                        assert!(matches!(result, Err(Error::UnsupportedFeature(_))));
+                    } else if start_pc % alignment == 0 {
+                        assert_eq!(result, Ok(BranchConverter::new(filter, mode, start_pc)));
+                    } else {
+                        assert!(
+                            matches!(&result, Err(Error::InvalidOption { .. })),
+                            "{filter:?} {start_pc}: {result:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04", feature = "sdk-19-00"))]

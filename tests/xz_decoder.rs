@@ -1,12 +1,13 @@
 //! Options of the `.xz` decoder and the parts of a file around the blocks.
 
 use std::fs;
+use std::num::NonZeroU32;
 use std::path::Path;
 
 use lzma_sdk::xz::Check;
 use lzma_sdk::{
-    BranchFilter, CheckNotice, Decoder, DecoderOptions, Error, Filter, Lzma2Options, LzmaAction,
-    LzmaOptions, XzOptions,
+    BranchFilter, CheckNotice, Decoder, DecoderOptions, Error, Filter, IndexDecoder, Lzma2Options,
+    LzmaAction, LzmaOptions, ThreadedDecoder, ThreadedDecoderOptions, XzOptions,
 };
 
 const HELLO: &[u8] = b"Hello\nWorld!\n";
@@ -554,4 +555,82 @@ fn empty_buffers_do_not_change_the_result() {
         assert!(totals != old_totals || decoder.is_finished(), "no progress");
     }
     assert!(output == expected);
+}
+
+/// Calls `process` with pieces of `input` until it fails with [`Error::Data`]. Returns the input count.
+fn consumed_before_error(
+    input: &[u8],
+    piece_len: usize,
+    mut process: impl FnMut(&[u8]) -> Result<usize, Error>,
+) -> usize {
+    let mut offset = 0;
+    loop {
+        let end = input.len().min(offset + piece_len);
+        match process(&input[offset..end]) {
+            Ok(consumed) => offset += consumed,
+            Err(error) => {
+                assert_eq!(error, Error::Data);
+                return offset;
+            }
+        }
+    }
+}
+
+#[test]
+fn the_input_count_at_wrong_padding_does_not_depend_on_the_pieces() {
+    const DATA_LEN: u8 = 201;
+    let with_crc = |bytes: &[u8]| [bytes, &lzma_sdk::crc32(bytes).to_le_bytes()].concat();
+    // One block with a stored chunk, and without a check. Its data needs 3 bytes of padding.
+    let mut file = [&b"\xfd7zXZ\0"[..], &with_crc(&[0, 0])].concat();
+    file.extend(with_crc(&[2, 0, 0x21, 1, 0, 0, 0, 0]));
+    file.extend([1, 0, DATA_LEN - 1]);
+    file.extend([b'x'; DATA_LEN as usize]);
+    file.push(0);
+    let block_padding = file.len();
+    file.extend([0; 3]);
+    // The record has the sizes 217 and 201 with two bytes each, so 2 bytes of padding follow.
+    let index = file.len();
+    file.extend(with_crc(&[0, 1, 0xd9, 1, 0xc9, 1, 0, 0]));
+    let index_padding = index + 6;
+    let footer = [2, 0, 0, 0, 0, 0];
+    file.extend(lzma_sdk::crc32(&footer).to_le_bytes());
+    file.extend([&footer[..], b"YZ"].concat());
+    let decoded = decode(&mut Decoder::new().unwrap(), &file, 1000, 1000);
+    assert_eq!(decoded, (vec![b'x'; DATA_LEN.into()], Ok(())));
+
+    let positions = (block_padding..index).chain(index_padding..index_padding + 2);
+    for position in positions {
+        let mut bad = file.clone();
+        bad[position] = 1;
+        for piece_len in [1, 2, 3, 5, bad.len()] {
+            let context = format!("byte {position}, pieces of {piece_len}");
+            let mut output = [0; 1000];
+            let mut decoder = Decoder::new().unwrap();
+            let consumed = consumed_before_error(&bad, piece_len, |input| {
+                let result = decoder.process(input, &mut output, LzmaAction::Run);
+                result.map(|(consumed, _)| consumed)
+            });
+            assert_eq!(consumed, position + 1, "{context}");
+            assert_eq!(decoder.total_in(), consumed as u64, "{context}");
+
+            // The block has no sizes in its header, so no thread decodes it.
+            let threads = NonZeroU32::new(2).unwrap();
+            let options = ThreadedDecoderOptions::new(DecoderOptions::new(), threads);
+            let mut decoder = ThreadedDecoder::new(options).unwrap();
+            let consumed = consumed_before_error(&bad, piece_len, |input| {
+                let result = decoder.process(input, &mut output, LzmaAction::Run);
+                result.map(|(consumed, _)| consumed)
+            });
+            assert_eq!(consumed, position + 1, "{context}, threaded");
+
+            if position >= index {
+                let mut decoder = IndexDecoder::new(u64::MAX);
+                let consumed = consumed_before_error(&bad[index..], piece_len, |input| {
+                    decoder.process(input, LzmaAction::Run)
+                });
+                assert_eq!(consumed, position + 1 - index, "{context}, only the index");
+                assert_eq!(decoder.total_in(), consumed as u64, "{context}");
+            }
+        }
+    }
 }

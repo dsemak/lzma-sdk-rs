@@ -490,6 +490,14 @@ impl Shared {
         });
     }
 
+    /// Waits until workers have taken all blocks in the queue.
+    pub(super) fn wait_until_taken(&self) {
+        self.wait_for(|state| {
+            let mut blocks = state.blocks.iter();
+            blocks.all(|block| block.data.job.is_none())
+        });
+    }
+
     /// Returns the memory for the data of all blocks in the queue.
     pub(super) fn data_capacity(&self) -> usize {
         let state = self.lock();

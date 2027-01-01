@@ -32,6 +32,52 @@ fn a_wrong_first_byte_means_another_format() {
 }
 
 #[test]
+fn the_lc_lp_check_refuses_only_large_sums() {
+    for first in 0..=u8::MAX {
+        let (lc, lp) = (first % 9, first / 9 % 5);
+        let is_accepted = first <= 224 && lc + lp <= 4;
+        for buffer_sizes in BUFFER_SIZES {
+            let mut decoder = AloneDecoder::with_lc_lp_check(u64::MAX).unwrap();
+            // The option stays after a reset.
+            for _ in 0..2 {
+                let (_, result) = decode(&mut decoder, &[first, 0, 0], buffer_sizes);
+                let (expected, total_in) = if is_accepted {
+                    (Error::InputEof, 3)
+                } else {
+                    (Error::NoArchive, 0)
+                };
+                assert_eq!(result, Err(expected), "{first:#x}");
+                assert_eq!(decoder.total_in(), total_in, "{first:#x}");
+                decoder.reset();
+            }
+        }
+    }
+}
+
+#[test]
+fn the_lc_lp_check_changes_nothing_else() {
+    let data = text(3000, 3000);
+    let compressed = lzma_file(&data, 1 << 12);
+    // `AutoDecoder` refuses these dictionary sizes.
+    for dict_size in [0, 1, 4097, 5_000_000] {
+        let input = [&lzma_header(dict_size, None)[..], &compressed[DATA_START..]].concat();
+        let mut decoder = AloneDecoder::with_lc_lp_check(1).unwrap();
+        let error = decode(&mut decoder, &input, (100, 100)).1.unwrap_err();
+        raise_limit(&mut decoder, error);
+        let input = [&input[DATA_START..], b"other data"].concat();
+        let decoded = decode(&mut decoder, &input, (100, 100));
+        assert!(decoded == (data.clone(), Ok(())), "{dict_size}");
+        assert_eq!(decoder.total_in(), compressed.len() as u64);
+    }
+
+    // `AutoDecoder` also refuses a known size of 256 GiB or more.
+    let mut decoder = AloneDecoder::with_lc_lp_check(u64::MAX).unwrap();
+    let header = lzma_header(1 << 12, Some(1 << 38));
+    let (_, result) = decode(&mut decoder, &header, (100, 100));
+    assert_eq!(result, Err(Error::InputEof));
+}
+
+#[test]
 fn a_dictionary_of_any_size_is_accepted() {
     let data = text(3000, 3000);
     let compressed = lzma_file(&data, 1 << 12);

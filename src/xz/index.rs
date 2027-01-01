@@ -5,7 +5,7 @@ use std::mem;
 use crate::checksum::{Crc32, Sha256};
 use crate::error::{Error, Result};
 
-use super::container::{padding_size, BlockTotals};
+use super::container::{padding_size, take_padding, BlockTotals};
 use super::parse::{IntegerReader, MAX_UNPADDED_SIZE};
 
 /// Smallest size of a block without its padding that the format allows.
@@ -144,12 +144,7 @@ impl IndexParser {
                 IndexState::Padding => {
                     // `size` gets the bytes of this call only after it returns, but the padding always
                     // starts in a new call, because an item comes before it.
-                    let missing = padding_size(self.size).min(input.len());
-                    let (padding, rest) = input.split_at(missing);
-                    if padding.iter().any(|byte| *byte != 0) {
-                        return Err(Error::Data);
-                    }
-                    *input = rest;
+                    take_padding(input, padding_size(self.size))?;
                     return Ok(None);
                 }
                 IndexState::Crc { .. } | IndexState::End => return Ok(None),

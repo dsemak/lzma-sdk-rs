@@ -127,6 +127,9 @@ pub struct Decoder {
 impl Decoder {
     /// Creates a new `LZMA2` decoder for the provided property byte.
     ///
+    /// The byte sets the size of the dictionary, which is allocated here. There is no memory limit, and
+    /// byte 40 asks for 4 GiB, so check a byte from untrusted data first.
+    ///
     /// # Arguments
     ///
     /// * `property` - The property byte to use for the decoding.
@@ -138,7 +141,8 @@ impl Decoder {
     ///
     /// # Errors
     ///
-    /// Returns an error if the decoder failed to initialize.
+    /// Returns [`Error::Unsupported`](crate::Error::Unsupported) if the property byte is more than 40, or
+    /// [`Error::Mem`](crate::Error::Mem) if there is not enough memory.
     pub fn new(property: Lzma2Property) -> Result<Self> {
         Self::with_filters(property, &[])
     }
@@ -264,7 +268,8 @@ impl fmt::Debug for Decoder {
 mod tests {
     use super::Decoder;
     use crate::lzma2::encoder::compress;
-    use crate::{Lzma2Options, LzmaAction};
+    use crate::test_alloc::without_memory;
+    use crate::{Error, Lzma2Options, Lzma2Property, LzmaAction};
 
     fn sample_payload() -> Vec<u8> {
         b"incremental lzma2 decode".repeat(64)
@@ -293,6 +298,20 @@ mod tests {
         }
 
         restored
+    }
+
+    #[test]
+    fn only_property_bytes_up_to_40_are_valid() {
+        // Without memory no byte allocates a large dictionary, and valid ones fail with another error.
+        for byte in 0..=u8::MAX {
+            let result = without_memory(|| Decoder::new(Lzma2Property::new(byte)));
+            let expected = if byte <= 40 {
+                Error::Mem
+            } else {
+                Error::Unsupported
+            };
+            assert_eq!(result.err(), Some(expected), "{byte}");
+        }
     }
 
     #[test]

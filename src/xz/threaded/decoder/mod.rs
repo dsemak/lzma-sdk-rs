@@ -193,8 +193,8 @@ impl ThreadedDecoder {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::MemoryLimit`] if `limit` is less than [`Self::memory_usage`]. The old limit
-    /// stays then.
+    /// Returns [`Error::MemoryLimit`] if `limit` is less than [`Self::memory_usage`], which can be too
+    /// low for a short time after a block has failed. The old limit stays then.
     pub fn set_memory_limit(&mut self, limit: u64) -> Result<()> {
         check_memory_limit(self.memory_usage(), limit)?;
         self.driver.options.decoder.memory_limit = limit;
@@ -207,6 +207,9 @@ impl ThreadedDecoder {
     /// idle threads keep for the next block, with 4 KiB more for every thread. After
     /// [`Error::MemoryLimit`] it is the memory that the next block needs. See
     /// [`ThreadedDecoderOptions::with_threading_memory_limit`] for what is not included.
+    ///
+    /// When a block fails, the blocks after it do not count any more, but their threads can keep the
+    /// memory for a short time. They have stopped when [`Self::process`] returns the error.
     pub fn memory_usage(&self) -> u64 {
         self.driver.memory_usage()
     }
@@ -361,8 +364,8 @@ impl Driver {
         );
         let state = result.unwrap_or_else(StepState::Failed);
         if matches!(state, StepState::Failed(_)) {
-            self.shared.stop();
-            self.shared.free_memory(0);
+            // The caller must not get the error while a worker still has memory that does not count.
+            self.stop_workers();
             self.draining = Segments::new();
         }
         self.was_output_filled = is_output_full || written == output.len();
@@ -601,10 +604,14 @@ impl Driver {
     }
 }
 
+/// Most workers. The caller goes through the whole queue for every block, which takes too long if there
+/// are many more.
+const MAX_THREADS: usize = 256;
+
 /// Returns the largest number of workers. One worker is not faster than the caller's thread.
 fn max_threads(options: &ThreadedDecoderOptions) -> usize {
     match options.threads.get() {
         1 => 0,
-        threads => usize::try_from(threads).unwrap_or(usize::MAX),
+        threads => usize::try_from(threads).map_or(MAX_THREADS, |threads| threads.min(MAX_THREADS)),
     }
 }

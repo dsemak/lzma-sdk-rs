@@ -465,12 +465,17 @@ impl Encoder {
 
     /// Sets the `LZMA2` options and the filters for the input that follows.
     ///
-    /// Everything may change while no block is open: before the first input and after a complete
+    /// Everything may change while no block is open: before the first input, after a complete
     /// [`LzmaAction::FullFlush`](crate::LzmaAction::FullFlush) or
-    /// [`LzmaAction::FullBarrier`](crate::LzmaAction::FullBarrier). After a complete
+    /// [`LzmaAction::FullBarrier`](crate::LzmaAction::FullBarrier), and when the input so far ends
+    /// exactly at the end of a block and that block has been coded. After a complete
     /// [`LzmaAction::SyncFlush`](crate::LzmaAction::SyncFlush) only `lc`, `lp` and `pb` may change.
-    /// In both cases the call must come before more input. The check and the block size of the stream
-    /// stay the same.
+    /// The call must come before more input. The check and the block size of the stream stay the same.
+    ///
+    /// A full block is coded only when `output` has room, and until then the call returns
+    /// [`Error::Param`]. To be sure, repeat [`Self::process`] with
+    /// [`LzmaAction::Run`](crate::LzmaAction::Run) and no input until it writes nothing, or use
+    /// [`LzmaAction::FullFlush`](crate::LzmaAction::FullFlush).
     ///
     /// If more than `lc`, `lp` and `pb` changes in `lzma2`, the call needs memory for a second encoder
     /// until it returns.
