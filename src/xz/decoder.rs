@@ -245,7 +245,10 @@ mod tests {
 
     use crate::decode::BASE_MEMORY;
     use crate::stream::OutputQueue;
-    use crate::test_alloc::{allocated_size, measure_memory, with_allocations};
+    use crate::testing::{
+        self,
+        alloc::{allocated_size, measure_memory, with_allocations},
+    };
     use crate::xz::container::{block_header, stream_header, BlockSizes, FilterFlags, Index};
     use crate::xz::parse::block_header_size;
     use crate::xz::Check;
@@ -278,28 +281,10 @@ mod tests {
     }
 
     fn decode_all(decoder: &mut Decoder, compressed: &[u8], output_chunk_len: usize) -> Vec<u8> {
-        let mut restored = Vec::new();
-        let mut offset = 0;
-        let mut output = vec![0_u8; output_chunk_len];
-
-        while !decoder.is_finished() {
-            let action = if offset == compressed.len() {
-                LzmaAction::Finish
-            } else {
-                LzmaAction::Run
-            };
-            let (consumed, written) = decoder
-                .process(&compressed[offset..], &mut output, action)
-                .unwrap();
-            assert!(
-                decoder.is_finished() || consumed != 0 || written != 0,
-                "decoder made no progress"
-            );
-            offset += consumed;
-            restored.extend_from_slice(&output[..written]);
-        }
-
-        restored
+        testing::decode_all(compressed, output_chunk_len, |input, output, action| {
+            let result = decoder.process(input, output, action);
+            (result, decoder.is_finished())
+        })
     }
 
     #[test]

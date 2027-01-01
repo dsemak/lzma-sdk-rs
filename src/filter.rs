@@ -635,7 +635,7 @@ fn ptr_diff(start: *mut u8, end: *mut u8) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use crate::encode::testing::{branch_heavy_data, ALL_BRANCH_FILTERS};
+    use crate::testing::{branch_heavy_data, ALL_BRANCH_FILTERS};
     use crate::Error;
 
     use super::{BranchConverter, BranchFilter, BranchMode, DeltaFilter};

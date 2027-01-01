@@ -135,7 +135,7 @@ impl<T> Default for ChunkedList<T> {
 #[cfg(test)]
 mod tests {
     use super::{ChunkedList, CHUNK_LEN};
-    use crate::test_alloc::{measure_memory, without_memory};
+    use crate::testing::alloc::{measure_memory, without_memory};
     use crate::Error;
 
     /// Lengths around the ends of the chunks.

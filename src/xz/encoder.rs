@@ -592,14 +592,15 @@ mod tests {
     use std::ops::Range;
 
     use super::{compress, Encoder};
-    use crate::encode::testing::{
-        branch_heavy_data, mixed, noise, run_stream, supported_filters, text, ALL_BRANCH_FILTERS,
-    };
     use crate::encode::ChunkCoder;
     use crate::lzma::{Algorithm, LiteralContextBits, LiteralPosBits, MatchFinder};
     use crate::lzma2::Lzma2ChunkCoder;
     use crate::stream::{SliceInStream, VecOutStream};
-    use crate::test_alloc::{allocated_size, with_allocations, without_memory};
+    use crate::testing::alloc::{allocated_size, with_allocations, without_memory};
+    use crate::testing::{
+        self, branch_heavy_data, mixed, noise, run_stream, supported_filters, text,
+        ALL_BRANCH_FILTERS,
+    };
     use crate::xz::Check;
     use crate::{
         crc32, crc64, sha256, BranchFilter, Decoder, Error, Filter, Lzma2Options, LzmaAction,
@@ -659,18 +660,11 @@ mod tests {
         output_len: usize,
     ) -> Vec<u8> {
         let mut encoder = Encoder::new(options.clone()).unwrap();
-        let mut totals = (0, 0);
-        let encoded = run_stream(input, input_len, output_len, |input, output, action| {
+        testing::encode_in_pieces(input, input_len, output_len, |input, output, action| {
             let result = encoder.process(input, output, action);
-            if let Ok((consumed, written)) = &result {
-                totals.0 += *consumed as u64;
-                totals.1 += *written as u64;
-            }
-            assert_eq!((encoder.total_in(), encoder.total_out()), totals);
-            (result, encoder.is_finished())
-        });
-        assert_eq!(totals, (input.len() as u64, encoded.len() as u64));
-        encoded
+            let totals = (encoder.total_in(), encoder.total_out());
+            (result, totals, encoder.is_finished())
+        })
     }
 
     fn decode(encoded: &[u8]) -> Vec<u8> {

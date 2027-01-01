@@ -6,11 +6,11 @@ use std::time::{Duration, Instant};
 use super::blocks::{workers_memory, BlockMemory, Room, Shared, Waited, Wanted};
 use super::{ThreadedDecoder, ThreadedDecoderOptions, MAX_THREADS, SEGMENT_SIZE};
 use crate::decode::{StepState, BASE_MEMORY};
-use crate::encode::testing::{mixed, noise};
 use crate::stream::OutputQueue;
-use crate::test_alloc::{
+use crate::testing::alloc::{
     allocated_size, current_meter, limit_allocations, measure_memory, with_allocations,
 };
+use crate::testing::{mixed, noise};
 use crate::xz::container::{block_header, stream_header, BlockSizes, FilterFlags, Index};
 use crate::xz::parse::{block_header_size, BlockHeader};
 use crate::xz::threaded::testing::{self, BlockHook, OpenOnDrop};

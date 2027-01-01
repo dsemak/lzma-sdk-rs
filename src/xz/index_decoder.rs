@@ -270,7 +270,7 @@ mod tests {
     use std::mem::size_of;
 
     use super::{required_memory, IndexDecoder, BASE_MEMORY};
-    use crate::test_alloc::{measure_memory, with_allocations};
+    use crate::testing::alloc::{measure_memory, with_allocations};
     use crate::{Error, FileIndex, LzmaAction, Result};
 
     fn field(block_count: u64) -> Vec<u8> {

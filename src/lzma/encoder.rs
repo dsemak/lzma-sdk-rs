@@ -213,12 +213,12 @@ mod tests {
     use std::ptr;
 
     use super::{Encoder, MAX_STEP_INPUT};
-    use crate::encode::testing::{better_matches, mixed, noise, run_stream, text};
     use crate::lzma::{
         Algorithm, EndMarkerMode, FastBytes, LiteralContextBits, LiteralPosBits, MatchFinder,
     };
     use crate::stream::{SliceInStream, VecOutStream};
-    use crate::test_alloc::{allocated_size, with_allocations};
+    use crate::testing::alloc::{allocated_size, with_allocations};
+    use crate::testing::{self, better_matches, mixed, noise, run_stream, text};
     use crate::{alloc, Error, LzmaAction, LzmaOptions, LzmaProps, RawDecoder};
 
     /// Encodes `input` with one call of `LzmaEnc_Encode`.
@@ -253,18 +253,11 @@ mod tests {
         output_len: usize,
     ) -> Vec<u8> {
         let mut encoder = Encoder::new(options.clone()).unwrap();
-        let mut totals = (0, 0);
-        let encoded = run_stream(input, input_len, output_len, |input, output, action| {
+        testing::encode_in_pieces(input, input_len, output_len, |input, output, action| {
             let result = encoder.process(input, output, action);
-            if let Ok((consumed, written)) = &result {
-                totals.0 += *consumed as u64;
-                totals.1 += *written as u64;
-            }
-            assert_eq!((encoder.total_in(), encoder.total_out()), totals);
-            (result, encoder.is_finished())
-        });
-        assert_eq!(totals, (input.len() as u64, encoded.len() as u64));
-        encoded
+            let totals = (encoder.total_in(), encoder.total_out());
+            (result, totals, encoder.is_finished())
+        })
     }
 
     fn decode(encoded: &[u8], options: &LzmaOptions) -> Vec<u8> {

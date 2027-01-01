@@ -564,7 +564,7 @@ mod tests {
     use std::mem::size_of;
 
     use super::{FileInfoDecoder, FileInfoStatus, BASE_MEMORY};
-    use crate::test_alloc::{measure_memory, with_allocations};
+    use crate::testing::alloc::{measure_memory, with_allocations};
     use crate::{Error, FileIndex, LzmaAction, Result};
 
     /// Returns a file of streams with these numbers of blocks. The blocks have 8 zeros and no output.

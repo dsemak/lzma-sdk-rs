@@ -462,10 +462,10 @@ fn encode_header(props: [u8; crate::LZMA_PROPS_SIZE]) -> [u8; LZMA_ALONE_HEADER_
 mod tests {
     use super::{encode_header, Decoder, Encoder, LZMA_ALONE_HEADER_SIZE};
     use crate::chain::FilterCoder;
-    use crate::encode::testing::{mixed, run_stream};
     use crate::encode::LzmaEnc;
     use crate::lzma::{EndMarkerMode, LiteralContextBits, LiteralPosBits};
-    use crate::test_alloc::{measure_memory, without_memory};
+    use crate::testing::alloc::{measure_memory, without_memory};
+    use crate::testing::{mixed, run_stream};
     use crate::{LzmaAction, LzmaOptions, Preset, RawEncoder};
 
     #[test]

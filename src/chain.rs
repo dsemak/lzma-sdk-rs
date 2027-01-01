@@ -315,11 +315,11 @@ impl FilterDecoder {
 mod tests {
     use super::{FilterCoder, FilterDecoder, BUFFER_SIZE};
     use crate::decode::{Step, StepState};
-    use crate::encode::testing::{
+    use crate::lzma::EndMarkerMode;
+    use crate::testing::alloc::with_allocations;
+    use crate::testing::{
         branch_heavy_data, mixed, run_stream, supported_filters, ALL_BRANCH_FILTERS,
     };
-    use crate::lzma::EndMarkerMode;
-    use crate::test_alloc::with_allocations;
     use crate::{
         BranchConverter, BranchFilter, BranchMode, DeltaFilter, Encoder, Error, Filter,
         Lzma2Decoder, Lzma2Encoder, Lzma2Options, LzmaAction, LzmaOptions, LzmaProps, RawDecoder,

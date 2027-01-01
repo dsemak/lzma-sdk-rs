@@ -6,14 +6,12 @@ use std::time::Duration;
 
 use super::options::check_options;
 use super::{ThreadedEncoder, ThreadedOptions, SEGMENT_SIZE};
-use crate::encode::testing::{
-    branch_heavy_data, mixed, noise, run_stream, supported_filters, text,
-};
 use crate::lzma::{Algorithm, LiteralContextBits, MatchFinder};
 use crate::lzma2::encoder_memory;
-use crate::test_alloc::{
+use crate::testing::alloc::{
     allocated_size, limit_allocations, refuse_large_allocations, with_allocations,
 };
+use crate::testing::{branch_heavy_data, mixed, noise, run_stream, supported_filters, text};
 use crate::xz::encoder::max_queued_input;
 use crate::xz::threaded::testing::{self, BlockHook, Gate, OpenOnDrop};
 use crate::xz::Check;

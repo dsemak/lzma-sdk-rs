@@ -493,7 +493,7 @@ impl fmt::Debug for FileIndex {
 #[cfg(test)]
 mod tests {
     use super::{BlockInfo, FileIndex, StreamInfo};
-    use crate::test_alloc::{measure_memory, with_allocations};
+    use crate::testing::alloc::{measure_memory, with_allocations};
     use crate::xz::container::{MAX_INDEX_SIZE, MAX_SIZE};
     use crate::xz::parse::MAX_UNPADDED_SIZE;
     use crate::{Error, Result};

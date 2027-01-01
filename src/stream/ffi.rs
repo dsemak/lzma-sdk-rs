@@ -221,7 +221,7 @@ unsafe extern "C" fn vec_out_stream_write(
         unsafe { (&mut *(*stream).output, &mut (*stream).is_out_of_memory) };
     let is_reserved = output.try_reserve(size).is_ok();
     #[cfg(test)]
-    let is_reserved = is_reserved && crate::test_alloc::take_allocation();
+    let is_reserved = is_reserved && crate::testing::alloc::take_allocation();
     if !is_reserved {
         *is_out_of_memory = true;
         return 0;
@@ -233,7 +233,7 @@ unsafe extern "C" fn vec_out_stream_write(
 #[cfg(test)]
 mod tests {
     use super::{vec_out_stream_write, VecOutStream};
-    use crate::test_alloc::without_memory;
+    use crate::testing::alloc::without_memory;
 
     #[test]
     fn a_write_without_memory_is_remembered() {

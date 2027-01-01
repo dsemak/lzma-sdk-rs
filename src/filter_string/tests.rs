@@ -1,6 +1,6 @@
-use crate::encode::testing::{mixed, supported_filters};
 use crate::lzma::{self, Algorithm, EndMarkerMode};
-use crate::test_alloc::measure_memory;
+use crate::testing::alloc::measure_memory;
+use crate::testing::{mixed, supported_filters};
 use crate::xz::Check;
 use crate::{
     AloneDecoder, BranchFilter, Decoder, DecoderOptions, Encoder, Error, Filter, Lzma2Decoder,

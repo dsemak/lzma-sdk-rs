@@ -112,7 +112,7 @@ pub mod lzma;
 pub mod lzma2;
 pub mod stream;
 #[cfg(test)]
-mod test_alloc;
+mod testing;
 pub mod xz;
 
 pub use alone::{Decoder as AloneDecoder, Encoder as AloneEncoder, LZMA_ALONE_HEADER_SIZE};
@@ -137,7 +137,7 @@ pub use xz::{
 };
 
 #[cfg(test)]
-pub(crate) use test_alloc::alloc;
+pub(crate) use testing::alloc::alloc;
 
 /// Compiles and runs the examples in the README.
 #[cfg(doctest)]
@@ -169,7 +169,7 @@ pub(crate) fn drain_pending(pending: &[u8], offset: &mut usize, output: &mut [u8
 pub(crate) fn reserve_exact<T>(buffer: &mut Vec<T>, additional: usize) -> Result<()> {
     let is_reserved = buffer.try_reserve_exact(additional).is_ok();
     #[cfg(test)]
-    let is_reserved = is_reserved && crate::test_alloc::take_allocation();
+    let is_reserved = is_reserved && crate::testing::alloc::take_allocation();
     if !is_reserved {
         return Err(Error::Mem);
     }
@@ -236,7 +236,7 @@ pub fn sdk_version() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::{reserve_exact, Error};
-    use crate::test_alloc::with_allocations;
+    use crate::testing::alloc::with_allocations;
 
     #[test]
     fn reserve_exact_makes_room_or_returns_an_error() {

@@ -541,7 +541,7 @@ fn bit_ntfs_time(values: &lzma_sdk_c_sys::CSzBitUi64s, index: usize) -> Option<u
 mod tests {
     use std::io::{self, Read, Seek, SeekFrom};
 
-    use crate::test_alloc::{allocated_size, sdk_memory_left};
+    use crate::testing::alloc::{allocated_size, sdk_memory_left};
     use crate::{crc32, Error};
 
     use super::{bit_ntfs_time, bit_u32, is_in_block, Archive};

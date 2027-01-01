@@ -268,36 +268,18 @@ impl fmt::Debug for Decoder {
 mod tests {
     use super::Decoder;
     use crate::lzma2::encoder::compress;
-    use crate::test_alloc::without_memory;
-    use crate::{Error, Lzma2Options, Lzma2Property, LzmaAction};
+    use crate::testing::{self, alloc::without_memory};
+    use crate::{Error, Lzma2Options, Lzma2Property};
 
     fn sample_payload() -> Vec<u8> {
         b"incremental lzma2 decode".repeat(64)
     }
 
     fn decode_all(decoder: &mut Decoder, compressed: &[u8], output_chunk_len: usize) -> Vec<u8> {
-        let mut restored = Vec::new();
-        let mut offset = 0;
-        let mut output = vec![0_u8; output_chunk_len];
-
-        while !decoder.is_finished() {
-            let action = if offset == compressed.len() {
-                LzmaAction::Finish
-            } else {
-                LzmaAction::Run
-            };
-            let (consumed, written) = decoder
-                .process(&compressed[offset..], &mut output, action)
-                .unwrap();
-            assert!(
-                decoder.is_finished() || consumed != 0 || written != 0,
-                "decoder made no progress"
-            );
-            offset += consumed;
-            restored.extend_from_slice(&output[..written]);
-        }
-
-        restored
+        testing::decode_all(compressed, output_chunk_len, |input, output, action| {
+            let result = decoder.process(input, output, action);
+            (result, decoder.is_finished())
+        })
     }
 
     #[test]

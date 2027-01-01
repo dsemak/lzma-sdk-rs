@@ -313,7 +313,7 @@ impl fmt::Debug for Decoder {
 mod tests {
     use std::mem::size_of;
 
-    use crate::test_alloc::{allocated_size, measure_memory, with_allocations};
+    use crate::testing::alloc::{allocated_size, measure_memory, with_allocations};
     use crate::{
         AloneEncoder, DecoderOptions, Error, Lzma2Options, LzmaAction, LzmaOptions, XzOptions,
     };

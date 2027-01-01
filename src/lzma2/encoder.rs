@@ -689,11 +689,11 @@ mod tests {
         compress, Encoder, EncoderHandle, Lzma2ChunkCoder, MAX_CHUNK_INPUT, MAX_CHUNK_SIZE,
     };
     use crate::chain::FilterCoder;
-    use crate::encode::testing::{better_matches, mixed, noise, run_stream, text};
     use crate::encode::{ChunkCoder, LzmaEnc};
     use crate::lzma::{Algorithm, LiteralContextBits, LiteralPosBits, MatchFinder};
     use crate::stream::{SliceInStream, VecOutStream};
-    use crate::test_alloc::{allocated_size, with_allocations, without_memory};
+    use crate::testing::alloc::{allocated_size, with_allocations, without_memory};
+    use crate::testing::{self, better_matches, mixed, noise, run_stream, text};
     use crate::{Error, Lzma2Decoder, Lzma2Options, LzmaAction, LzmaOptions, Preset};
 
     /// Encodes `input` from a stream of unknown size with one call of the SDK.
@@ -737,18 +737,11 @@ mod tests {
         output_len: usize,
     ) -> Vec<u8> {
         let mut encoder = Encoder::new(options.clone()).unwrap();
-        let mut totals = (0, 0);
-        let encoded = run_stream(input, input_len, output_len, |input, output, action| {
+        testing::encode_in_pieces(input, input_len, output_len, |input, output, action| {
             let result = encoder.process(input, output, action);
-            if let Ok((consumed, written)) = &result {
-                totals.0 += *consumed as u64;
-                totals.1 += *written as u64;
-            }
-            assert_eq!((encoder.total_in(), encoder.total_out()), totals);
-            (result, encoder.is_finished())
-        });
-        assert_eq!(totals, (input.len() as u64, encoded.len() as u64));
-        encoded
+            let totals = (encoder.total_in(), encoder.total_out());
+            (result, totals, encoder.is_finished())
+        })
     }
 
     fn decode(encoded: &[u8], options: &Lzma2Options) -> Vec<u8> {
