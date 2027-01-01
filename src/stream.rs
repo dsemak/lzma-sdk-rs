@@ -1,10 +1,5 @@
 //! [`Stream`], which creates the encoders and decoders of all formats.
 
-mod ffi;
-#[cfg(not(feature = "sdk-9-20"))]
-mod look;
-mod queue;
-
 use crate::error::Result;
 use crate::{
     AloneDecoder, AloneEncoder, AutoDecoder, Decoder, DecoderOptions, Encoder, FileInfoDecoder,
@@ -12,13 +7,6 @@ use crate::{
     LzmaOptions, LzmaProps, RawDecoder, RawEncoder, ThreadedDecoder, ThreadedDecoderOptions,
     ThreadedEncoder, ThreadedOptions, XzOptions,
 };
-
-#[cfg(any(test, feature = "sdk-9-20", feature = "sdk-16-04"))]
-pub(crate) use ffi::SliceInStream;
-pub(crate) use ffi::VecOutStream;
-#[cfg(not(feature = "sdk-9-20"))]
-pub(crate) use look::{LookStream, ReadSeek};
-pub(crate) use queue::{InputQueue, OutputQueue};
 
 /// Owned entrypoint used to construct encoders and decoders.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

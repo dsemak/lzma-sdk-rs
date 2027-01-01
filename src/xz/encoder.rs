@@ -595,7 +595,7 @@ mod tests {
     use crate::encode::ChunkCoder;
     use crate::lzma::{Algorithm, LiteralContextBits, LiteralPosBits, MatchFinder};
     use crate::lzma2::Lzma2ChunkCoder;
-    use crate::stream::{SliceInStream, VecOutStream};
+    use crate::sdk::{SliceInStream, VecOutStream};
     use crate::testing::alloc::{allocated_size, with_allocations, without_memory};
     use crate::testing::{
         self, branch_heavy_data, mixed, noise, run_stream, supported_filters, text,
@@ -611,8 +611,9 @@ mod tests {
 
     /// Encodes `input` from a stream of unknown size with one call of the SDK.
     fn encode_with_sdk(input: &[u8], options: &XzOptions) -> Vec<u8> {
-        crate::initialize_xz_crc_tables();
-        crate::checksum::initialize_sha256();
+        crate::sdk::initialize_xz_crc_tables();
+        // A hasher sets up the SHA-256 tables of the SDK.
+        sha256(&[]);
         let props = options.to_raw_props().unwrap();
         let mut output = Vec::new();
         let mut in_stream = SliceInStream::new(input);
@@ -1216,7 +1217,7 @@ mod tests {
 
     #[test]
     fn empty_input_gives_a_stream_without_blocks() {
-        crate::initialize_xz_crc_tables();
+        crate::sdk::initialize_xz_crc_tables();
         let mut expected = Vec::new();
         let mut out_stream = VecOutStream::new(&mut expected);
         // SAFETY: The CRC tables are initialized above, and `out_stream` is live during the call.

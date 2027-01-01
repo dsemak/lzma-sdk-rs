@@ -3,10 +3,11 @@
 use std::fmt;
 use std::mem;
 
+use crate::check::MAX_CHECK_ID;
 use crate::error::{Error, Result};
-use crate::stream::OutputQueue;
+use crate::sdk::OutputQueue;
 
-use super::container::{BlockTotals, Index, MAX_CHECK_ID, MAX_SIZE, STREAM_HEADER_SIZE};
+use super::container::{BlockTotals, Index, MAX_SIZE, STREAM_HEADER_SIZE};
 use super::index::{Record, MIN_UNPADDED_SIZE};
 use super::list::ChunkedList;
 

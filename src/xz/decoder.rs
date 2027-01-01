@@ -244,7 +244,7 @@ mod tests {
     use std::mem::size_of;
 
     use crate::decode::BASE_MEMORY;
-    use crate::stream::OutputQueue;
+    use crate::sdk::OutputQueue;
     use crate::testing::{
         self,
         alloc::{allocated_size, measure_memory, with_allocations},

@@ -3,12 +3,13 @@
 use std::mem;
 
 use crate::chain::FilterDecoder;
+use crate::check::check_size;
 use crate::decode::{FieldBuffer, Step, StepState};
 use crate::error::{Error, Result};
 use crate::lzma2::{decoder_memory, SdkDecoder};
 use crate::Filter;
 
-use super::container::{check_size, padding_size, take_padding, BlockCheck, MAX_SIZE};
+use super::container::{padding_size, take_padding, BlockCheck, MAX_SIZE};
 use super::index::Record;
 use super::parse::{max_compressed_size, BlockHeader};
 use super::Check;

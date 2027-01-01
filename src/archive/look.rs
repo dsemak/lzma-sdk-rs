@@ -44,7 +44,7 @@ const MAX_READ_SIZE: usize = 1 << 18;
 
 /// Marker trait ensuring a type is suitable for our stream wrappers: must support Read, Seek, and
 /// Send (which is required for safe boxing and FFI boundaries).
-pub(crate) trait ReadSeek: Read + Seek + Send {}
+pub(super) trait ReadSeek: Read + Seek + Send {}
 impl<T> ReadSeek for T where T: Read + Seek + Send {}
 
 /// Adapter struct providing an `ISeekInStream` implementation over any dynamically boxed type that
@@ -223,14 +223,14 @@ struct LookStreamState {
 ///
 /// The state is kept as a raw pointer and not as a `Box`: moving a `Box` would invalidate the
 /// pointers that the SDK holds into it.
-pub(crate) struct LookStream {
+pub(super) struct LookStream {
     /// Owned allocation from a leaked `Box`, freed in `Drop`.
     state: NonNull<LookStreamState>,
 }
 
 impl LookStream {
     /// Creates a lookahead stream for the native decoder.
-    pub(crate) fn new(reader: Box<dyn ReadSeek>) -> Self {
+    pub(super) fn new(reader: Box<dyn ReadSeek>) -> Self {
         let state = Box::new(LookStreamState {
             seek_stream: SeekInStream::new(reader),
             // SAFETY: The struct has only integers, nullable pointers and optional callbacks, for
@@ -262,19 +262,19 @@ impl LookStream {
 
     /// Return a pointer to the LZMA-compatible lookahead interface,
     /// suitable for native decoder consumption.
-    pub(crate) fn as_ptr(&mut self) -> LookInStreamApiPtr {
+    pub(super) fn as_ptr(&mut self) -> LookInStreamApiPtr {
         // SAFETY: `state` points to a live allocation owned by `self`.
         unsafe { (&raw mut (*self.state.as_ptr()).look_stream).cast() }
     }
 
     /// Expose the most recent I/O error, if present, from the underlying seekable reader.
-    pub(crate) fn last_error_kind(&self) -> Option<io::ErrorKind> {
+    pub(super) fn last_error_kind(&self) -> Option<io::ErrorKind> {
         // SAFETY: `state` is live, and the SDK does not use it between calls.
         unsafe { (*self.state.as_ptr()).seek_stream.last_error_kind }
     }
 
     /// Forgets the I/O error of an earlier SDK call.
-    pub(crate) fn clear_last_error(&mut self) {
+    pub(super) fn clear_last_error(&mut self) {
         // SAFETY: Same as in `last_error_kind`.
         unsafe {
             (*self.state.as_ptr()).seek_stream.last_error_kind = None;
@@ -282,7 +282,7 @@ impl LookStream {
     }
 
     /// Takes the panic caught in the reader during the last SDK call.
-    pub(crate) fn take_panic(&mut self) -> Option<Box<dyn Any + Send>> {
+    pub(super) fn take_panic(&mut self) -> Option<Box<dyn Any + Send>> {
         // SAFETY: Same as in `last_error_kind`, and `&mut self` makes the access exclusive.
         unsafe { (*self.state.as_ptr()).seek_stream.panic.take() }
     }

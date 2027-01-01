@@ -5,13 +5,13 @@ use std::mem::MaybeUninit;
 
 /// Helper function to initialize SHA-256.
 #[cfg(any(feature = "sdk-23-01", feature = "sdk-26-00"))]
-pub(crate) fn initialize_sha256() {
+fn initialize_sha256() {
     lzma_sdk_c_sys::initialize_sha256();
 }
 
 /// Helper function to initialize SHA-256.
 #[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04", feature = "sdk-19-00"))]
-pub(crate) fn initialize_sha256() {
+fn initialize_sha256() {
     // No initialization needed for older SDK versions.
 }
 
@@ -52,7 +52,7 @@ pub(crate) struct Crc32 {
 
 impl Crc32 {
     pub(crate) fn new() -> Self {
-        crate::initialize_xz_crc_tables();
+        crate::sdk::initialize_xz_crc_tables();
         Self { value: u32::MAX }
     }
 
@@ -82,7 +82,7 @@ impl Crc64 {
     ///
     /// A new [`Crc64`] hasher, ready for `update` calls.
     pub fn new() -> Self {
-        crate::initialize_xz_crc_tables();
+        crate::sdk::initialize_xz_crc_tables();
         Self { value: u64::MAX }
     }
 

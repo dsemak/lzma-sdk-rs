@@ -1,13 +1,14 @@
-//! # FFI Adapters for LZMA Stream Interfaces
+//! Stream callbacks of the SDK over slices and vectors.
 //!
-//! This module provides Rust implementations that act as bridges ("adapters") for
-//! callback-based stream interfaces required by the C-based LZMA SDK.
+//! The vtable is the first field of each struct, because the SDK passes back a pointer to it.
 
 use std::ffi::c_void;
 use std::ptr;
 use std::slice;
 
 use lzma_sdk_c_sys::{ISeqInStream, ISeqOutStream, SRes, SZ_OK};
+
+use super::{InStreamCallbackPtr, OutStreamCallbackPtr};
 
 /// FFI handle types for matching SDK variations (input).
 #[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04"))]
@@ -24,22 +25,6 @@ type OutStreamApiPtr = *mut ISeqOutStream;
 type OutStreamApiPtr = *mut ISeqOutStream;
 #[cfg(any(feature = "sdk-23-01", feature = "sdk-26-00"))]
 type OutStreamApiPtr = lzma_sdk_c_sys::ISeqOutStreamPtr;
-
-/// Callback pointer types for different SDK versions (input).
-#[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04"))]
-pub(super) type InStreamCallbackPtr = *mut c_void;
-#[cfg(feature = "sdk-19-00")]
-pub(super) type InStreamCallbackPtr = *const ISeqInStream;
-#[cfg(any(feature = "sdk-23-01", feature = "sdk-26-00"))]
-pub(super) type InStreamCallbackPtr = lzma_sdk_c_sys::ISeqInStreamPtr;
-
-/// Callback pointer types for different SDK versions (output).
-#[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04"))]
-pub(super) type OutStreamCallbackPtr = *mut c_void;
-#[cfg(feature = "sdk-19-00")]
-pub(super) type OutStreamCallbackPtr = *const ISeqOutStream;
-#[cfg(any(feature = "sdk-23-01", feature = "sdk-26-00"))]
-pub(super) type OutStreamCallbackPtr = lzma_sdk_c_sys::ISeqOutStreamPtr;
 
 /// FFI-safe struct adapter to present an immutable `[u8]` slice as a C-style LZMA
 /// ISeqInStream input source.
@@ -115,21 +100,23 @@ unsafe extern "C" fn slice_in_stream_read(
     #[cfg(any(feature = "sdk-19-00", feature = "sdk-23-01", feature = "sdk-26-00"))]
     let stream = stream.cast_mut().cast::<SliceInStream>();
 
-    // Fetch the number of bytes requested by SDK.
+    // SAFETY: `size` points to a variable of the SDK caller.
     let requested = unsafe { *size };
 
-    // Compute bytes remaining from current "pos" to end of slice.
+    // SAFETY: `stream` is the pointer given to the SDK, which points to a whole `SliceInStream`. Rust
+    // code does not use it while the SDK runs.
     let remaining = unsafe { (*stream).len - (*stream).pos };
 
     let count = remaining.min(requested);
     if count != 0 {
-        // Copy bytes from the slice data to the requested C buffer.
+        // SAFETY: `count` is not larger than the rest of the slice, which outlives the stream, or than
+        // `*size`, for which `buf` has room. The buffer is memory of the SDK, so they do not overlap.
         unsafe {
             ptr::copy_nonoverlapping((*stream).data.add((*stream).pos), buf.cast::<u8>(), count);
         }
     }
 
-    // Advance position and commit the actual count read.
+    // SAFETY: Both pointers are valid as above.
     unsafe {
         (*stream).pos += count;
         *size = count;
@@ -212,7 +199,7 @@ unsafe extern "C" fn vec_out_stream_write(
     #[cfg(any(feature = "sdk-19-00", feature = "sdk-23-01", feature = "sdk-26-00"))]
     let stream = stream.cast_mut().cast::<VecOutStream>();
 
-    // Turn the (void*, size) buffer into a Rust slice view.
+    // SAFETY: `buf` is not null, because `size` is not zero, and holds `size` bytes.
     let bytes = unsafe { slice::from_raw_parts(buf.cast::<u8>(), size) };
 
     // SAFETY: `stream` points to a whole `VecOutStream`, and its vector outlives it. Rust code uses

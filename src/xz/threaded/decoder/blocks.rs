@@ -4,10 +4,11 @@ use std::collections::VecDeque;
 use std::mem;
 use std::time::Instant;
 
+use crate::check::check_size;
 use crate::decode::BASE_MEMORY;
 use crate::error::{Error, Result};
 use crate::xz::block::DataDecoder;
-use crate::xz::container::{check_size, padding_size};
+use crate::xz::container::padding_size;
 use crate::xz::index::Record;
 use crate::xz::parse::BlockHeader;
 use crate::xz::threaded::queue::{self, max_blocks};

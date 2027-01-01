@@ -14,7 +14,7 @@ use std::time::Instant;
 
 use crate::encode::{Call, CallState};
 use crate::error::{Error, Result};
-use crate::stream::OutputQueue;
+use crate::sdk::OutputQueue;
 use crate::xz::container::{stream_header, Index};
 #[cfg(test)]
 use crate::xz::threaded::testing::BlockHook;

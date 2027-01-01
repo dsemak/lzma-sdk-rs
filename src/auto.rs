@@ -2,9 +2,10 @@
 
 use std::fmt;
 
+use crate::check::Check;
 use crate::decode::{check_memory_limit, BASE_MEMORY};
 use crate::error::{Error, Result};
-use crate::xz::{self, Check};
+use crate::xz;
 use crate::{fmt_coder, AloneDecoder, CheckNotice, DecoderOptions, LzipDecoder, LzmaAction};
 
 /// The file formats that [`Decoder`] can tell apart.

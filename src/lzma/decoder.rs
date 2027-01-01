@@ -3,11 +3,11 @@
 use std::fmt;
 use std::mem::MaybeUninit;
 
-use crate::alloc;
 use crate::chain::FilterDecoder;
 use crate::decode::{Progress, Step, StepState, BASE_MEMORY};
 use crate::error::{map_status, Error, Result};
 use crate::lzma::{round_dict_size, FinishMode};
+use crate::sdk::alloc;
 use crate::{fmt_coder, Filter, LzmaAction, LzmaOptions, LzmaProps};
 
 /// Outcome reported by raw `LZMA` decoding.

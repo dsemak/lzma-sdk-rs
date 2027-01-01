@@ -8,6 +8,8 @@
 //! [`Error::UnsupportedFeature`](crate::Error::UnsupportedFeature).
 
 #[cfg(not(feature = "sdk-9-20"))]
+mod look;
+#[cfg(not(feature = "sdk-9-20"))]
 mod reader;
 #[cfg(feature = "sdk-9-20")]
 mod unsupported;

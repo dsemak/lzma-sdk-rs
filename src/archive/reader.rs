@@ -5,10 +5,10 @@ use std::panic;
 use std::ptr;
 use std::slice;
 
+use super::look::{LookStream, ReadSeek};
 use super::{ArchiveEntry, ArchiveLimits};
 use crate::error::{map_status, Error, Result};
-use crate::stream::{LookStream, ReadSeek};
-use crate::{alloc, initialize_xz_crc_tables};
+use crate::sdk::{alloc, initialize_xz_crc_tables};
 
 /// Sentinel value indicating an empty solid block cache.
 const SOLID_CACHE_EMPTY: u32 = u32::MAX;

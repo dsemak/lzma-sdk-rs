@@ -95,10 +95,12 @@
 
 use std::fmt;
 
+mod action;
 pub mod alone;
 pub mod archive;
 pub mod auto;
 mod chain;
+mod check;
 pub mod checksum;
 mod decode;
 mod decoder_options;
@@ -110,11 +112,13 @@ pub mod hardware;
 pub mod lzip;
 pub mod lzma;
 pub mod lzma2;
+mod sdk;
 pub mod stream;
 #[cfg(test)]
 mod testing;
 pub mod xz;
 
+pub use action::Action as LzmaAction;
 pub use alone::{Decoder as AloneDecoder, Encoder as AloneEncoder, LZMA_ALONE_HEADER_SIZE};
 pub use archive::{Archive, ArchiveEntry, ArchiveLimits};
 pub use auto::{Decoder as AutoDecoder, Format};
@@ -125,8 +129,7 @@ pub use filter::{BranchConverter, BranchFilter, BranchMode, DeltaFilter, Filter}
 pub use filter_string::Chain as FilterChain;
 pub use lzip::Decoder as LzipDecoder;
 pub use lzma::{
-    LzmaAction, LzmaOptions, LzmaOptionsBuilder, LzmaProps, Preset, RawDecoder, RawEncoder,
-    LZMA_PROPS_SIZE,
+    LzmaOptions, LzmaOptionsBuilder, LzmaProps, Preset, RawDecoder, RawEncoder, LZMA_PROPS_SIZE,
 };
 pub use lzma2::{Lzma2Decoder, Lzma2Encoder, Lzma2Options, Lzma2OptionsBuilder, Lzma2Property};
 pub use stream::Stream;
@@ -136,34 +139,10 @@ pub use xz::{
     XzOptionsBuilder,
 };
 
-#[cfg(test)]
-pub(crate) use testing::alloc::alloc;
-
 /// Compiles and runs the examples in the README.
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
 struct ReadmeDoctests;
-
-/// Drains pending bytes from the input buffer into the output buffer.
-///
-/// # Arguments
-///
-/// - `pending`: The pending bytes to drain.
-/// - `offset`: The offset into the pending bytes.
-/// - `output`: The output buffer to write the drained bytes to.
-///
-/// # Returns
-///
-/// The number of bytes drained from the pending bytes.
-pub(crate) fn drain_pending(pending: &[u8], offset: &mut usize, output: &mut [u8]) -> usize {
-    let available = pending.len().saturating_sub(*offset);
-    let to_write = available.min(output.len());
-    if to_write != 0 {
-        output[..to_write].copy_from_slice(&pending[*offset..*offset + to_write]);
-        *offset += to_write;
-    }
-    to_write
-}
 
 /// Makes room in `buffer` for exactly `additional` more items, or returns [`Error::Mem`].
 pub(crate) fn reserve_exact<T>(buffer: &mut Vec<T>, additional: usize) -> Result<()> {
@@ -191,24 +170,6 @@ pub(crate) fn fmt_coder(
         .finish_non_exhaustive()
 }
 
-/// Returns a pointer to the SDK's default memory allocator.
-///
-/// # Safety
-///
-/// The returned pointer is expected to remain valid
-/// for the lifetime of all LZMA SDK operations in the process.
-#[cfg(not(test))]
-pub(crate) fn alloc() -> *mut lzma_sdk_c_sys::ISzAlloc {
-    lzma_sdk_c_sys::default_alloc()
-}
-
-/// Ensures that the XZ CRC tables are initialized in the SDK.
-///
-/// Should be called before any calls to checksum or decode using XZ format.
-pub(crate) fn initialize_xz_crc_tables() {
-    lzma_sdk_c_sys::initialize_xz_crc_tables()
-}
-
 /// Calculates the SDK's CRC32 checksum for a given byte slice.
 ///
 /// The result matches the checksum produced by the underlying LZMA SDK.
@@ -219,7 +180,7 @@ pub(crate) fn initialize_xz_crc_tables() {
 /// let sum = lzma_sdk::crc32(b"example");
 /// ```
 pub fn crc32(data: &[u8]) -> u32 {
-    initialize_xz_crc_tables();
+    sdk::initialize_xz_crc_tables();
     // SAFETY: The CRC tables are initialized above, and `data` is valid for `data.len()` bytes.
     unsafe { lzma_sdk_c_sys::CrcCalc(data.as_ptr().cast(), data.len()) }
 }

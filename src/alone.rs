@@ -2,11 +2,11 @@
 
 use std::fmt;
 
+use crate::check::Check;
 use crate::decode::{check_memory_limit, FieldBuffer, Progress, Step, StepState, BASE_MEMORY};
 use crate::error::{invalid_option, Error, Result};
 use crate::lzma::{round_dict_size, SdkDecoder, StreamEnd};
 use crate::lzma2::MAX_LC_LP;
-use crate::xz::Check;
 use crate::{
     fmt_coder, CheckNotice, DecoderOptions, LzmaAction, LzmaOptions, LzmaProps, RawEncoder,
 };

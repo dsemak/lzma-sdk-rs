@@ -1,6 +1,6 @@
 //! Options of the decoders that read the headers of a file.
 
-use crate::xz::Check;
+use crate::check::Check;
 
 /// Why a decoder has stopped after the start of a stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

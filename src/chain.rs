@@ -4,7 +4,7 @@ use crate::decode::{Step, StepState};
 use crate::error::{invalid_option, Error, Result};
 use crate::filter::{BranchConverter, BranchMode, DeltaFilter, Filter};
 use crate::reserve_exact;
-use crate::stream::OutputQueue;
+use crate::sdk::OutputQueue;
 
 /// Largest number of filters before `LZMA` or `LZMA2`, which is the fourth one.
 const MAX_FILTERS: usize = 3;

@@ -3,11 +3,11 @@
 use std::fmt;
 use std::mem::MaybeUninit;
 
-use crate::alloc;
 use crate::chain::FilterDecoder;
 use crate::decode::{Progress, Step, StepState};
 use crate::error::{map_status, Result};
 use crate::lzma::{self, FinishMode};
+use crate::sdk::alloc;
 use crate::{fmt_coder, Filter, Lzma2Property, LzmaAction};
 
 use super::MAX_LC_LP;

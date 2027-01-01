@@ -6,10 +6,30 @@ use std::slice;
 
 use lzma_sdk_c_sys::{ISeqInStream, ISeqOutStream, SRes, SZ_ERROR_READ, SZ_OK};
 
-use crate::drain_pending;
 use crate::error::{Error, Result};
 
-use super::ffi::{InStreamCallbackPtr, OutStreamCallbackPtr};
+use super::{InStreamCallbackPtr, OutStreamCallbackPtr};
+
+/// Drains pending bytes from the input buffer into the output buffer.
+///
+/// # Arguments
+///
+/// - `pending`: The pending bytes to drain.
+/// - `offset`: The offset into the pending bytes.
+/// - `output`: The output buffer to write the drained bytes to.
+///
+/// # Returns
+///
+/// The number of bytes drained from the pending bytes.
+pub(crate) fn drain_pending(pending: &[u8], offset: &mut usize, output: &mut [u8]) -> usize {
+    let available = pending.len().saturating_sub(*offset);
+    let to_write = available.min(output.len());
+    if to_write != 0 {
+        output[..to_write].copy_from_slice(&pending[*offset..*offset + to_write]);
+        *offset += to_write;
+    }
+    to_write
+}
 
 /// Input that was accepted from the caller and not yet read by the SDK.
 #[repr(C)]

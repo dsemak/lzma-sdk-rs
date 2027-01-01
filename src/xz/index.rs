@@ -263,7 +263,7 @@ impl IndexCheck {
 #[cfg(test)]
 mod tests {
     use super::{IndexCheck, IndexItem, IndexParser, Record};
-    use crate::stream::OutputQueue;
+    use crate::sdk::OutputQueue;
     use crate::xz::container::Index;
     use crate::xz::Check;
     use crate::{Error, Result};

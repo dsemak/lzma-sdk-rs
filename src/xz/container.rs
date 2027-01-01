@@ -2,7 +2,7 @@
 
 use crate::checksum::{Crc32, Crc64, Sha256};
 use crate::error::{Error, Result};
-use crate::stream::OutputQueue;
+use crate::sdk::OutputQueue;
 
 use super::Check;
 
@@ -11,9 +11,6 @@ pub(super) const FOOTER_MAGIC: [u8; 2] = *b"YZ";
 
 /// Size of a stream header, and also of a stream footer.
 pub const STREAM_HEADER_SIZE: usize = 12;
-
-/// Largest check ID that fits in the stream flags.
-pub(super) const MAX_CHECK_ID: u8 = 15;
 
 /// Filter ID of LZMA2.
 pub(super) const LZMA2_ID: u64 = 0x21;
@@ -43,19 +40,6 @@ fn push_integer(bytes: &mut Vec<u8>, mut value: u64) {
         value >>= 7;
     }
     bytes.push(value as u8);
-}
-
-/// Returns the size of the check with the number `id` in the stream flags. Reserved checks also have a
-/// fixed size.
-pub(super) fn check_size(id: u8) -> usize {
-    match id {
-        0 => 0,
-        1..=3 => 4,
-        4..=6 => 8,
-        7..=9 => 16,
-        10..=12 => 32,
-        _ => 64,
-    }
 }
 
 /// Returns the number of zero bytes after `size` bytes of data.
@@ -346,7 +330,7 @@ fn check_stream_size(blocks_size: u64, index_size: u64) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{check_stream_size, integer_len, push_integer, Index, MAX_INDEX_SIZE, MAX_SIZE};
-    use crate::stream::OutputQueue;
+    use crate::sdk::OutputQueue;
     use crate::xz::Check;
     use crate::Error;
 

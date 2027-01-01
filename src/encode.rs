@@ -11,11 +11,11 @@ use std::sync::Arc;
 
 use lzma_sdk_c_sys::{CLzmaEncHandle, CLzmaEncProps, ISeqInStream, ISeqOutStream, SRes};
 
-use crate::alloc;
 use crate::chain::FilterCoder;
 use crate::error::{map_status, Error, Result};
 use crate::lzma::LZMA_PROPS_SIZE;
-use crate::stream::{InputQueue, OutputQueue};
+use crate::sdk::alloc;
+use crate::sdk::{InputQueue, OutputQueue};
 use crate::LzmaAction;
 
 /// Number of bytes that the match finder reads past its position.

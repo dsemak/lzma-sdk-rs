@@ -2,12 +2,12 @@
 
 use std::fmt;
 
-use crate::alloc;
 use crate::chain::FilterCoder;
 use crate::encode::{
     encoder_memory, max_queued_input, Chunk, ChunkCoder, ChunkEncoder, LzmaEnc, LOOKAHEAD,
 };
 use crate::error::{Error, Result};
+use crate::sdk::alloc;
 use crate::{fmt_coder, Filter};
 
 use super::{Action, LzmaOptions, LZMA_PROPS_SIZE};
@@ -216,10 +216,10 @@ mod tests {
     use crate::lzma::{
         Algorithm, EndMarkerMode, FastBytes, LiteralContextBits, LiteralPosBits, MatchFinder,
     };
-    use crate::stream::{SliceInStream, VecOutStream};
+    use crate::sdk::{alloc, SliceInStream, VecOutStream};
     use crate::testing::alloc::{allocated_size, with_allocations};
     use crate::testing::{self, better_matches, mixed, noise, run_stream, text};
-    use crate::{alloc, Error, LzmaAction, LzmaOptions, LzmaProps, RawDecoder};
+    use crate::{Error, LzmaAction, LzmaOptions, LzmaProps, RawDecoder};
 
     /// Encodes `input` with one call of `LzmaEnc_Encode`.
     fn encode_with_sdk(input: &[u8], options: &LzmaOptions) -> Vec<u8> {

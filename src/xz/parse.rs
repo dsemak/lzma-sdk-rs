@@ -4,12 +4,11 @@
 
 use std::mem;
 
+use crate::check::{check_size, MAX_CHECK_ID};
 use crate::error::{Error, Result};
 use crate::{Filter, Lzma2Property};
 
-use super::container::{
-    check_size, FOOTER_MAGIC, HEADER_MAGIC, LZMA2_ID, MAX_CHECK_ID, MAX_SIZE, STREAM_HEADER_SIZE,
-};
+use super::container::{FOOTER_MAGIC, HEADER_MAGIC, LZMA2_ID, MAX_SIZE, STREAM_HEADER_SIZE};
 
 /// Largest size of a block without its padding, so that the padded size is still a valid integer.
 pub(super) const MAX_UNPADDED_SIZE: u64 = MAX_SIZE & !3;

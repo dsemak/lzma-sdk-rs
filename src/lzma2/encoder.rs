@@ -8,9 +8,9 @@ use crate::chain::FilterCoder;
 use crate::encode::{self, max_queued_input, Chunk, ChunkCoder, ChunkEncoder, LzmaEnc, LOOKAHEAD};
 use crate::error::{invalid_option, map_status, Error, Result};
 #[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04"))]
-use crate::stream::SliceInStream;
-use crate::stream::VecOutStream;
-use crate::{alloc, fmt_coder, Filter, Lzma2Options, Lzma2Property, LzmaAction, LzmaOptions};
+use crate::sdk::SliceInStream;
+use crate::sdk::{alloc, VecOutStream};
+use crate::{fmt_coder, Filter, Lzma2Options, Lzma2Property, LzmaAction, LzmaOptions};
 
 use super::MAX_LC_LP;
 
@@ -691,7 +691,7 @@ mod tests {
     use crate::chain::FilterCoder;
     use crate::encode::{ChunkCoder, LzmaEnc};
     use crate::lzma::{Algorithm, LiteralContextBits, LiteralPosBits, MatchFinder};
-    use crate::stream::{SliceInStream, VecOutStream};
+    use crate::sdk::{SliceInStream, VecOutStream};
     use crate::testing::alloc::{allocated_size, with_allocations, without_memory};
     use crate::testing::{self, better_matches, mixed, noise, run_stream, text};
     use crate::{Error, Lzma2Decoder, Lzma2Options, LzmaAction, LzmaOptions, Preset};
