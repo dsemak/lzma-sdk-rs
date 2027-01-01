@@ -6,13 +6,13 @@ use std::mem;
 
 use crate::coder::{check_memory_limit, fmt_coder};
 use crate::error::{Error, Result};
+use crate::xz::format::{MAX_SIZE, STREAM_HEADER_SIZE};
+use crate::xz::header::{StreamFlags, StreamFooter};
 use crate::LzmaAction;
 
-use super::container::{MAX_SIZE, STREAM_HEADER_SIZE};
+use super::decoder::IndexReader;
 use super::file_index::{index_memory, FileIndex, StreamEntry};
-use super::index_decoder::IndexReader;
 use super::list::ChunkedList;
-use super::parse::{StreamFlags, StreamFooter};
 
 /// Size of the parts in which the decoder reads the file.
 const WINDOW_SIZE: usize = 1 << 13;

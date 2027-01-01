@@ -5,19 +5,19 @@ use std::mem;
 use crate::checksum::{Crc32, Sha256};
 use crate::coder::take_byte;
 use crate::error::{Error, Result};
+use crate::xz::format::{padding_size, take_padding, IntegerReader, MAX_UNPADDED_SIZE};
 
-use super::container::{padding_size, take_padding, BlockTotals};
-use super::parse::{IntegerReader, MAX_UNPADDED_SIZE};
+use super::totals::BlockTotals;
 
 /// Smallest size of a block without its padding that the format allows.
 pub(super) const MIN_UNPADDED_SIZE: u64 = 5;
 
 /// Sizes of one block in the index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Record {
+pub(crate) struct Record {
     /// Size of the block from the header to the check, without the padding.
-    pub(super) unpadded_size: u64,
-    pub(super) uncompressed_size: u64,
+    pub(crate) unpadded_size: u64,
+    pub(crate) uncompressed_size: u64,
 }
 
 /// What [`IndexParser`] has found.
@@ -201,14 +201,14 @@ impl BlockList {
 }
 
 /// Compares the index of a stream with its blocks. The memory use does not depend on their number.
-pub(super) struct IndexCheck {
+pub(crate) struct IndexCheck {
     blocks: BlockList,
     records: BlockList,
     parser: IndexParser,
 }
 
 impl IndexCheck {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             blocks: BlockList::default(),
             records: BlockList::default(),
@@ -217,12 +217,12 @@ impl IndexCheck {
     }
 
     /// Adds a decoded block. Fails if the stream gets larger than the format allows.
-    pub(super) fn add_block(&mut self, block: Record) -> Result<()> {
+    pub(crate) fn add_block(&mut self, block: Record) -> Result<()> {
         self.blocks.add(block)
     }
 
     /// Takes the index from `input` and returns `true` at its end. All blocks must have been added.
-    pub(super) fn read(&mut self, input: &mut &[u8]) -> Result<bool> {
+    pub(crate) fn read(&mut self, input: &mut &[u8]) -> Result<bool> {
         while let Some(item) = self.parser.next(input)? {
             match item {
                 IndexItem::RecordCount(count) if count == self.blocks.totals.count => {}
@@ -255,7 +255,7 @@ impl IndexCheck {
     }
 
     /// Returns the size that the index of the added blocks has, with its padding and CRC32.
-    pub(super) fn index_size(&self) -> u64 {
+    pub(crate) fn index_size(&self) -> u64 {
         self.blocks.totals.index_field_size()
     }
 }
@@ -264,7 +264,7 @@ impl IndexCheck {
 mod tests {
     use super::{IndexCheck, IndexItem, IndexParser, Record};
     use crate::sdk::OutputQueue;
-    use crate::xz::container::Index;
+    use crate::xz::index::Index;
     use crate::xz::Check;
     use crate::{Error, Result};
 

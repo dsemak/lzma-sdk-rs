@@ -6,16 +6,14 @@
 //! it, and returns a [`FileIndex`]. [`BlockHeader`] tells more about one block.
 
 mod block;
-mod container;
+mod block_check;
+mod compress;
 mod decoder;
 mod encoder;
-mod file_index;
-mod file_info;
+mod format;
+mod header;
 mod index;
-mod index_decoder;
-mod list;
 mod options;
-mod parse;
 mod reader;
 mod threaded;
 
@@ -28,14 +26,12 @@ pub use crate::filter::Filter;
 
 pub use decoder::Decoder;
 
-pub use container::{MAX_BLOCK_HEADER_SIZE, STREAM_HEADER_SIZE};
-pub use file_index::{BlockInfo, FileIndex, StreamInfo};
-pub use file_info::{FileInfoDecoder, FileInfoStatus};
-pub use index_decoder::IndexDecoder;
-pub use parse::{BlockHeader, StreamFlags, StreamFooter};
+pub use format::{MAX_BLOCK_HEADER_SIZE, STREAM_HEADER_SIZE};
+pub use header::{BlockHeader, StreamFlags, StreamFooter};
+pub use index::{BlockInfo, FileIndex, FileInfoDecoder, FileInfoStatus, IndexDecoder, StreamInfo};
 
-pub use encoder::compress;
-pub use encoder::CompressedData as XzCompressedData;
+pub use compress::compress;
+pub use compress::CompressedData as XzCompressedData;
 pub use encoder::Encoder;
 
 pub use threaded::{ThreadedDecoder, ThreadedDecoderOptions, ThreadedEncoder, ThreadedOptions};

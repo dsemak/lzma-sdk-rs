@@ -249,15 +249,16 @@ mod tests {
         self,
         alloc::{allocated_size, measure_memory, with_allocations},
     };
-    use crate::xz::container::{block_header, stream_header, BlockSizes, FilterFlags, Index};
-    use crate::xz::parse::block_header_size;
-    use crate::xz::Check;
+    use crate::xz::header::{
+        block_header, block_header_size, stream_header, BlockSizes, FilterFlags,
+    };
+    use crate::xz::index::Index;
+    use crate::xz::{compress, Check};
     use crate::{
-        BranchFilter, DecoderOptions, Error, Filter, Lzma2Options, LzmaAction, LzmaOptions,
-        XzOptions,
+        BranchFilter, DecoderOptions, Error, Filter, Lzma2Options, Lzma2Property, LzmaAction,
+        LzmaOptions, XzOptions,
     };
 
-    use super::super::encoder::compress;
     use super::Decoder;
 
     const HELLO: &[u8] = b"hello hello hello hello\n";
@@ -509,8 +510,7 @@ mod tests {
     /// Returns a stream without a check. Every block has 5 bytes of compressed data and the output `x`,
     /// and `sizes` in its header.
     fn stream_of_small_blocks(block_count: usize, sizes: Option<BlockSizes>) -> Vec<u8> {
-        let mut filters = FilterFlags::new();
-        filters.push(0x21, &[0]);
+        let filters = FilterFlags::new(&[], Lzma2Property::new(0));
         let header = block_header(&filters, sizes);
         // One stored byte, the end of the LZMA2 data and three bytes of padding.
         let block = [&header[..], &[1, 0, 0, b'x', 0, 0, 0, 0]].concat();

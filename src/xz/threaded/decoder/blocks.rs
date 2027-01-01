@@ -8,9 +8,9 @@ use crate::check::check_size;
 use crate::coder::BASE_MEMORY;
 use crate::error::{Error, Result};
 use crate::xz::block::DataDecoder;
-use crate::xz::container::padding_size;
+use crate::xz::format::padding_size;
+use crate::xz::header::BlockHeader;
 use crate::xz::index::Record;
-use crate::xz::parse::BlockHeader;
 use crate::xz::threaded::queue::{self, max_blocks};
 use crate::xz::threaded::segments::{Segments, SEGMENT_SIZE};
 

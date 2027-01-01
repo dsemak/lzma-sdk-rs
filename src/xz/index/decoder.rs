@@ -4,11 +4,12 @@ use std::fmt;
 
 use crate::coder::{check_memory_limit, fmt_coder, Progress, Step, StepState};
 use crate::error::{Error, Result};
+use crate::xz::format::integer_len;
 use crate::LzmaAction;
 
-use super::container::{integer_len, MAX_INDEX_SIZE};
 use super::file_index::{index_memory, FileIndex, StreamEntry};
-use super::index::{IndexItem, IndexParser};
+use super::parser::{IndexItem, IndexParser};
+use super::totals::MAX_INDEX_SIZE;
 
 /// Memory for the decoder itself, if it is on the heap.
 const BASE_MEMORY: u64 = 1 << 9;
@@ -96,7 +97,7 @@ fn smallest_index_size(block_count: u64) -> u64 {
 
 /// Decoder of the index field of one stream, from its first byte to its CRC32.
 ///
-/// [`FileInfoDecoder`](super::FileInfoDecoder) finds the indexes of a whole file.
+/// [`FileInfoDecoder`](crate::xz::FileInfoDecoder) finds the indexes of a whole file.
 pub struct IndexDecoder {
     memory_limit: u64,
     progress: Progress,

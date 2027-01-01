@@ -9,9 +9,11 @@ use crate::error::{Error, Result};
 use crate::{CheckNotice, DecoderOptions};
 
 use super::block::{BlockDecoder, DataDecoder};
-use super::container::{MAX_BLOCK_HEADER_SIZE, STREAM_HEADER_SIZE};
+use super::format::{MAX_BLOCK_HEADER_SIZE, STREAM_HEADER_SIZE};
+use super::header::{
+    block_header_size, parse_block_header, BlockHeader, StreamFlags, StreamFooter,
+};
 use super::index::{IndexCheck, Record};
-use super::parse::{block_header_size, parse_block_header, BlockHeader, StreamFlags, StreamFooter};
 
 /// The part of the input that comes next.
 // A decoder has only one stage, so its size does not matter.

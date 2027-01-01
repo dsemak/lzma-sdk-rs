@@ -11,13 +11,15 @@ use crate::testing::alloc::{
     allocated_size, current_meter, limit_allocations, measure_memory, with_allocations,
 };
 use crate::testing::{mixed, noise};
-use crate::xz::container::{block_header, stream_header, BlockSizes, FilterFlags, Index};
-use crate::xz::parse::{block_header_size, BlockHeader};
+use crate::xz::header::{
+    block_header, block_header_size, stream_header, BlockHeader, BlockSizes, FilterFlags,
+};
+use crate::xz::index::Index;
 use crate::xz::threaded::testing::{self, BlockHook, OpenOnDrop};
 use crate::xz::Check;
 use crate::{
-    Decoder, DecoderOptions, Error, Filter, Lzma2Options, LzmaAction, LzmaOptions, Result,
-    XzOptions,
+    Decoder, DecoderOptions, Error, Filter, Lzma2Options, Lzma2Property, LzmaAction, LzmaOptions,
+    Result, XzOptions,
 };
 
 const NO_LIMIT: u64 = u64::MAX;
@@ -111,8 +113,7 @@ fn block_offset(file: &[u8], number: usize) -> usize {
 
 /// Returns the start of a stream without a check, with the header of a block with these sizes.
 fn stream_start(compressed: u64, uncompressed: u64) -> Vec<u8> {
-    let mut filters = FilterFlags::new();
-    filters.push(0x21, &[0]);
+    let filters = FilterFlags::new(&[], Lzma2Property::new(0));
     let sizes = BlockSizes {
         compressed,
         uncompressed,
@@ -761,8 +762,7 @@ fn the_memory_stays_below_both_limits() {
 
 /// Returns a block without a check that has one stored byte. `dictionary` is the property from its header.
 fn one_byte_block(dictionary: u8, has_sizes: bool) -> Vec<u8> {
-    let mut filters = FilterFlags::new();
-    filters.push(0x21, &[dictionary]);
+    let filters = FilterFlags::new(&[], Lzma2Property::new(dictionary));
     let sizes = BlockSizes {
         compressed: 5,
         uncompressed: 1,

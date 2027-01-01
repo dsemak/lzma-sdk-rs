@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::error::Result;
-use crate::xz::container::Index;
+use crate::xz::index::Index;
 use crate::xz::threaded::queue::{self, max_blocks, State};
 use crate::xz::threaded::segments::Segments;
 use crate::XzOptions;

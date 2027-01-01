@@ -15,7 +15,8 @@ use std::time::Instant;
 use crate::coder::{fmt_coder, Call, CallState};
 use crate::error::{Error, Result};
 use crate::sdk::OutputQueue;
-use crate::xz::container::{stream_header, Index};
+use crate::xz::header::stream_header;
+use crate::xz::index::Index;
 #[cfg(test)]
 use crate::xz::threaded::testing::BlockHook;
 use crate::{Filter, Lzma2Options, LzmaAction, XzOptions};

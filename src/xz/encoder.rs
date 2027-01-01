@@ -1,4 +1,4 @@
-//! Streaming `XZ` encoder and one-shot compression.
+//! Streaming `XZ` encoder.
 //!
 //! The SDK only codes the `LZMA2` data. Everything around it is written here, because `Xz_Encode`
 //! needs all of its input in one call.
@@ -13,10 +13,10 @@ use crate::error::{invalid_option, Error, Result};
 use crate::lzma2::{check_only_lc_lp_pb_differ, encoder_memory, Lzma2ChunkCoder};
 use crate::{Filter, Lzma2Options, Lzma2Property, LzmaAction, XzOptions};
 
-use super::container::{
-    block_header, padding_size, stream_header, BlockCheck, BlockSizes, FilterFlags, Index,
-    LZMA2_ID, MAX_BLOCK_HEADER_SIZE,
-};
+use super::block_check::BlockCheck;
+use super::format::{padding_size, MAX_BLOCK_HEADER_SIZE};
+use super::header::{block_header, stream_header, BlockSizes, FilterFlags};
+use super::index::Index;
 use super::Check;
 
 /// Returns the largest number of bytes that a chunk reads with blocks of `block_size` bytes.
@@ -67,15 +67,6 @@ pub(super) fn memory_usage(options: &XzOptions) -> Result<u64> {
     Ok(memory.saturating_add(held_block))
 }
 
-/// Output of an `XZ` encode operation.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CompressedData {
-    /// Number of bytes in the original uncompressed payload.
-    pub uncompressed_len: usize,
-    /// Encoded `XZ` payload bytes.
-    pub compressed: Vec<u8>,
-}
-
 /// The block that is being written.
 struct Block {
     check: BlockCheck,
@@ -84,16 +75,6 @@ struct Block {
     /// Number of input bytes taken and number of LZMA2 bytes written.
     sizes: BlockSizes,
     is_input_ended: bool,
-}
-
-/// Returns the filters of a block header, with LZMA2 as the last one.
-fn block_filter_flags(filters: &[Filter], property: Lzma2Property) -> FilterFlags {
-    let mut flags = FilterFlags::new();
-    for filter in filters {
-        flags.push(filter.id().into(), &filter.properties());
-    }
-    flags.push(LZMA2_ID, &[property.raw()]);
-    flags
 }
 
 /// How the header of a block is written.
@@ -365,7 +346,7 @@ impl Encoder {
             lzma2,
             property,
             check: props.check,
-            filter_flags: block_filter_flags(&props.filters, property),
+            filter_flags: FilterFlags::new(&props.filters, property),
             block_size: props.block_size,
             header_mode: if props.has_sizes_in_header {
                 HeaderMode::WithSizes
@@ -515,13 +496,13 @@ impl Encoder {
             {
                 coder.lzma2.set_lc_lp_pb(enc, options.lzma2().lzma())?;
                 enc.set_filters(chain);
-                coder.filter_flags = block_filter_flags(&props.filters, coder.property);
+                coder.filter_flags = FilterFlags::new(&props.filters, coder.property);
             } else {
                 let (mut enc, lzma2, property) = Lzma2ChunkCoder::create(props.lzma2, chain)?;
                 enc.reserve_input(max_chunk_input(props.block_size))?;
                 coder.lzma2 = lzma2;
                 coder.property = property;
-                coder.filter_flags = block_filter_flags(&props.filters, property);
+                coder.filter_flags = FilterFlags::new(&props.filters, property);
                 self.inner.replace_enc(enc);
             }
         }
@@ -554,43 +535,13 @@ impl fmt::Debug for Encoder {
     }
 }
 
-/// Compresses a slice of raw input data to a complete `.xz` stream.
-///
-/// # Arguments
-///
-/// * `input` - The raw data to be compressed.
-/// * `options` - Compression settings to use.
-///
-/// # Errors
-///
-/// Returns the errors of [`Encoder::new`], or [`Error::Mem`] if there is not enough memory for the
-/// output.
-pub fn compress(input: &[u8], options: &XzOptions) -> Result<CompressedData> {
-    let mut encoder = Encoder::new(options.clone())?;
-    let mut compressed = Vec::new();
-    let mut buffer = [0_u8; 1 << 14];
-    let mut rest = input;
-
-    while !encoder.is_finished() {
-        let (consumed, written) = encoder.process(rest, &mut buffer, LzmaAction::Finish)?;
-        rest = &rest[consumed..];
-        compressed.try_reserve(written).map_err(|_| Error::Mem)?;
-        compressed.extend_from_slice(&buffer[..written]);
-    }
-
-    Ok(CompressedData {
-        uncompressed_len: input.len(),
-        compressed,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
     use std::num::NonZeroU32;
     use std::ops::Range;
 
-    use super::{compress, Encoder};
+    use super::Encoder;
     use crate::coder::ChunkCoder;
     use crate::lzma::{Algorithm, LiteralContextBits, LiteralPosBits, MatchFinder};
     use crate::lzma2::Lzma2ChunkCoder;
@@ -600,7 +551,8 @@ mod tests {
         self, branch_heavy_data, mixed, noise, run_stream, supported_filters, text,
         ALL_BRANCH_FILTERS,
     };
-    use crate::xz::Check;
+    use crate::xz::header::{filter_id, filter_properties};
+    use crate::xz::{compress, Check};
     use crate::{
         crc32, crc64, sha256, BranchFilter, Decoder, Error, Filter, Lzma2Options, LzmaAction,
         LzmaOptions, LzmaOptionsBuilder, XzOptions,
@@ -1133,7 +1085,7 @@ mod tests {
                 for block in parse(&encoded, Check::Crc32) {
                     let filters: Vec<_> = chain
                         .iter()
-                        .map(|filter| (u64::from(filter.id()), filter.properties()))
+                        .map(|filter| (filter_id(*filter).into(), filter_properties(*filter)))
                         .collect();
                     assert_eq!(block.filters[..chain.len()], filters, "{context}");
                 }

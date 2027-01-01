@@ -8,9 +8,10 @@ use crate::error::{Error, Result};
 use crate::lzma2::{decoder_memory, SdkDecoder};
 use crate::Filter;
 
-use super::container::{padding_size, take_padding, BlockCheck, MAX_SIZE};
+use super::block_check::BlockCheck;
+use super::format::{padding_size, take_padding, MAX_SIZE};
+use super::header::{max_compressed_size, BlockHeader};
 use super::index::Record;
-use super::parse::{max_compressed_size, BlockHeader};
 use super::Check;
 
 /// Largest size of a check.
