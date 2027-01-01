@@ -5,7 +5,7 @@ use std::mem;
 use std::time::Instant;
 
 use crate::check::check_size;
-use crate::decode::BASE_MEMORY;
+use crate::coder::BASE_MEMORY;
 use crate::error::{Error, Result};
 use crate::xz::block::DataDecoder;
 use crate::xz::container::padding_size;

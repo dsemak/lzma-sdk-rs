@@ -22,7 +22,7 @@
 
 use std::num::NonZeroU32;
 
-use crate::chain::check_count;
+use crate::coder::check_count;
 use crate::error::{invalid_option, Result};
 use crate::lzma::{self, Algorithm, FastBytes, LiteralContextBits, LiteralPosBits, PosBits};
 use crate::xz::BlockHeader;

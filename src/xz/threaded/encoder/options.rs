@@ -3,7 +3,7 @@
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use crate::chain::FilterCoder;
+use crate::coder::FilterCoder;
 use crate::error::{invalid_option, Error, Result};
 use crate::lzma2::{check_props, encoder_memory};
 use crate::xz::encoder::{max_encoded_block, max_queued_input};

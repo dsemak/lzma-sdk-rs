@@ -2,8 +2,8 @@
 
 use std::mem;
 
+use crate::coder::reserve_exact;
 use crate::error::{Error, Result};
-use crate::reserve_exact;
 
 /// Number of items in a full chunk.
 const CHUNK_LEN: usize = 1 << 12;

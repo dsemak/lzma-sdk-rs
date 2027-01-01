@@ -2,9 +2,9 @@
 
 use std::fmt;
 
-use crate::decode::{check_memory_limit, Progress, Step, StepState};
+use crate::coder::{check_memory_limit, fmt_coder, Progress, Step, StepState};
 use crate::error::{Error, Result};
-use crate::{fmt_coder, LzmaAction};
+use crate::LzmaAction;
 
 use super::container::{integer_len, MAX_INDEX_SIZE};
 use super::file_index::{index_memory, FileIndex, StreamEntry};

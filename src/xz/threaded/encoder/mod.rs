@@ -12,13 +12,13 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Instant;
 
-use crate::encode::{Call, CallState};
+use crate::coder::{fmt_coder, Call, CallState};
 use crate::error::{Error, Result};
 use crate::sdk::OutputQueue;
 use crate::xz::container::{stream_header, Index};
 #[cfg(test)]
 use crate::xz::threaded::testing::BlockHook;
-use crate::{fmt_coder, Filter, Lzma2Options, LzmaAction, XzOptions};
+use crate::{Filter, Lzma2Options, LzmaAction, XzOptions};
 
 use super::queue::Input;
 use super::segments::{new_segment, Segments, SEGMENT_SIZE};

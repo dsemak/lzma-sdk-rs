@@ -2,7 +2,7 @@
 
 use std::mem;
 
-use crate::decode::StepState;
+use crate::coder::StepState;
 use crate::error::{Error, Result};
 use crate::xz::block::{BlockDecoder, DataDecoder};
 use crate::xz::index::Record;

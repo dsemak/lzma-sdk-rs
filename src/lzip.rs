@@ -7,12 +7,12 @@ use std::fmt;
 
 use crate::check::Check;
 use crate::checksum::Crc32;
-use crate::decode::{
-    check_memory_limit, take_byte, FieldBuffer, Progress, Step, StepState, BASE_MEMORY,
+use crate::coder::{
+    check_memory_limit, fmt_coder, take_byte, FieldBuffer, Progress, Step, StepState, BASE_MEMORY,
 };
 use crate::error::{Error, Result};
 use crate::lzma::{LiteralContextBits, LiteralPosBits, PosBits, SdkDecoder, StreamEnd};
-use crate::{fmt_coder, CheckNotice, DecoderOptions, LzmaAction, LzmaProps};
+use crate::{CheckNotice, DecoderOptions, LzmaAction, LzmaProps};
 
 const MAGIC: [u8; 4] = *b"LZIP";
 

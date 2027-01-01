@@ -3,13 +3,13 @@
 use std::fmt;
 
 use crate::check::Check;
-use crate::decode::{check_memory_limit, FieldBuffer, Progress, Step, StepState, BASE_MEMORY};
+use crate::coder::{
+    check_memory_limit, fmt_coder, FieldBuffer, Progress, Step, StepState, BASE_MEMORY,
+};
 use crate::error::{invalid_option, Error, Result};
 use crate::lzma::{round_dict_size, SdkDecoder, StreamEnd};
 use crate::lzma2::MAX_LC_LP;
-use crate::{
-    fmt_coder, CheckNotice, DecoderOptions, LzmaAction, LzmaOptions, LzmaProps, RawEncoder,
-};
+use crate::{CheckNotice, DecoderOptions, LzmaAction, LzmaOptions, LzmaProps, RawEncoder};
 
 /// Size of the legacy `.lzma` header in bytes.
 pub const LZMA_ALONE_HEADER_SIZE: usize = 1 + 4 + 8;
@@ -461,8 +461,7 @@ fn encode_header(props: [u8; crate::LZMA_PROPS_SIZE]) -> [u8; LZMA_ALONE_HEADER_
 #[cfg(test)]
 mod tests {
     use super::{encode_header, Decoder, Encoder, LZMA_ALONE_HEADER_SIZE};
-    use crate::chain::FilterCoder;
-    use crate::encode::LzmaEnc;
+    use crate::coder::{FilterCoder, LzmaEnc};
     use crate::lzma::{EndMarkerMode, LiteralContextBits, LiteralPosBits};
     use crate::testing::alloc::{measure_memory, without_memory};
     use crate::testing::{mixed, run_stream};

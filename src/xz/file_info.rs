@@ -4,9 +4,9 @@ use std::fmt;
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
 use std::mem;
 
-use crate::decode::check_memory_limit;
+use crate::coder::{check_memory_limit, fmt_coder};
 use crate::error::{Error, Result};
-use crate::{fmt_coder, LzmaAction};
+use crate::LzmaAction;
 
 use super::container::{MAX_SIZE, STREAM_HEADER_SIZE};
 use super::file_index::{index_memory, FileIndex, StreamEntry};

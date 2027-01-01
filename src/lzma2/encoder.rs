@@ -4,13 +4,15 @@ use std::fmt;
 use std::ptr;
 use std::slice;
 
-use crate::chain::FilterCoder;
-use crate::encode::{self, max_queued_input, Chunk, ChunkCoder, ChunkEncoder, LzmaEnc, LOOKAHEAD};
+use crate::coder::{
+    self, fmt_coder, max_queued_input, Chunk, ChunkCoder, ChunkEncoder, FilterCoder, LzmaEnc,
+    LOOKAHEAD,
+};
 use crate::error::{invalid_option, map_status, Error, Result};
 #[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04"))]
 use crate::sdk::SliceInStream;
 use crate::sdk::{alloc, VecOutStream};
-use crate::{fmt_coder, Filter, Lzma2Options, Lzma2Property, LzmaAction, LzmaOptions};
+use crate::{Filter, Lzma2Options, Lzma2Property, LzmaAction, LzmaOptions};
 
 use super::MAX_LC_LP;
 
@@ -117,7 +119,7 @@ pub(crate) fn effective_dict_size(mut props: lzma_sdk_c_sys::CLzma2EncProps) -> 
 /// Returns the most memory that an encoder uses with `props`, without the input queue.
 pub(crate) fn encoder_memory(mut props: lzma_sdk_c_sys::CLzma2EncProps) -> u64 {
     normalize(&mut props);
-    encode::encoder_memory(&props.lzmaProps, MAX_CHUNK_SIZE as u64)
+    coder::encoder_memory(&props.lzmaProps, MAX_CHUNK_SIZE as u64)
 }
 
 /// Returns the most memory that [`Encoder`] uses with `props`.
@@ -688,8 +690,7 @@ mod tests {
     use super::{
         compress, Encoder, EncoderHandle, Lzma2ChunkCoder, MAX_CHUNK_INPUT, MAX_CHUNK_SIZE,
     };
-    use crate::chain::FilterCoder;
-    use crate::encode::{ChunkCoder, LzmaEnc};
+    use crate::coder::{ChunkCoder, FilterCoder, LzmaEnc};
     use crate::lzma::{Algorithm, LiteralContextBits, LiteralPosBits, MatchFinder};
     use crate::sdk::{SliceInStream, VecOutStream};
     use crate::testing::alloc::{allocated_size, with_allocations, without_memory};

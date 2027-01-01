@@ -3,8 +3,8 @@
 use std::collections::VecDeque;
 use std::mem;
 
+use crate::coder::reserve_exact;
 use crate::error::{Error, Result};
-use crate::reserve_exact;
 use crate::sdk::drain_pending;
 
 /// Size of the pieces in which the data of a block is allocated and passed on.

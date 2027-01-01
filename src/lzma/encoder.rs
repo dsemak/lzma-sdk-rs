@@ -2,13 +2,13 @@
 
 use std::fmt;
 
-use crate::chain::FilterCoder;
-use crate::encode::{
-    encoder_memory, max_queued_input, Chunk, ChunkCoder, ChunkEncoder, LzmaEnc, LOOKAHEAD,
+use crate::coder::{
+    encoder_memory, fmt_coder, max_queued_input, Chunk, ChunkCoder, ChunkEncoder, FilterCoder,
+    LzmaEnc, LOOKAHEAD,
 };
 use crate::error::{Error, Result};
 use crate::sdk::alloc;
-use crate::{fmt_coder, Filter};
+use crate::Filter;
 
 use super::{Action, LzmaOptions, LZMA_PROPS_SIZE};
 

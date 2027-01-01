@@ -3,7 +3,7 @@
 use std::mem;
 
 use crate::checksum::{Crc32, Sha256};
-use crate::decode::take_byte;
+use crate::coder::take_byte;
 use crate::error::{Error, Result};
 
 use super::container::{padding_size, take_padding, BlockTotals};

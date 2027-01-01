@@ -2,9 +2,8 @@
 
 use std::mem;
 
-use crate::chain::FilterDecoder;
 use crate::check::check_size;
-use crate::decode::{FieldBuffer, Step, StepState};
+use crate::coder::{FieldBuffer, FilterDecoder, Step, StepState};
 use crate::error::{Error, Result};
 use crate::lzma2::{decoder_memory, SdkDecoder};
 use crate::Filter;

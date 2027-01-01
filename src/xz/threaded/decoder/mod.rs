@@ -14,12 +14,12 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Instant;
 
-use crate::decode::{self, check_memory_limit, Step, StepState};
+use crate::coder::{self, check_memory_limit, fmt_coder, Step, StepState};
 use crate::error::Result;
 use crate::xz::reader::{required_memory, Container, Event};
 #[cfg(test)]
 use crate::xz::threaded::testing::BlockHook;
-use crate::{fmt_coder, CheckNotice, Error, LzmaAction};
+use crate::{CheckNotice, Error, LzmaAction};
 
 use super::queue::{Input, Progress};
 use super::segments::{new_segment, Segments, SEGMENT_SIZE};
@@ -80,7 +80,7 @@ use worker::Worker;
 /// # Ok::<(), lzma_sdk::Error>(())
 /// ```
 pub struct ThreadedDecoder {
-    progress: decode::Progress,
+    progress: coder::Progress,
     driver: Driver,
 }
 
@@ -93,7 +93,7 @@ impl ThreadedDecoder {
     /// [`Error::Mem`].
     pub fn new(options: ThreadedDecoderOptions) -> Result<Self> {
         Ok(Self {
-            progress: decode::Progress::default(),
+            progress: coder::Progress::default(),
             driver: Driver::new(options),
         })
     }
@@ -321,7 +321,7 @@ impl Driver {
     }
 
     fn memory_usage(&self) -> u64 {
-        let used = decode::BASE_MEMORY
+        let used = coder::BASE_MEMORY
             .saturating_add(workers_memory(self.workers.len()))
             .saturating_add(self.container.data_memory_usage())
             .saturating_add(self.shared.memory_usage());

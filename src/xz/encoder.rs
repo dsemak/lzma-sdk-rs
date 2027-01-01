@@ -8,11 +8,10 @@ use std::mem;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-use crate::chain::FilterCoder;
-use crate::encode::{self, Chunk, ChunkCoder, ChunkEncoder, LzmaEnc, Taken};
+use crate::coder::{self, fmt_coder, Chunk, ChunkCoder, ChunkEncoder, FilterCoder, LzmaEnc, Taken};
 use crate::error::{invalid_option, Error, Result};
 use crate::lzma2::{check_only_lc_lp_pb_differ, encoder_memory, Lzma2ChunkCoder};
-use crate::{fmt_coder, Filter, Lzma2Options, Lzma2Property, LzmaAction, XzOptions};
+use crate::{Filter, Lzma2Options, Lzma2Property, LzmaAction, XzOptions};
 
 use super::container::{
     block_header, padding_size, stream_header, BlockCheck, BlockSizes, FilterFlags, Index,
@@ -27,7 +26,7 @@ fn max_chunk_input(block_size: u64) -> u64 {
 
 /// Returns the largest number of bytes that the input queue needs for blocks of `block_size` bytes.
 pub(super) fn max_queued_input(block_size: u64) -> u64 {
-    encode::max_queued_input(max_chunk_input(block_size))
+    coder::max_queued_input(max_chunk_input(block_size))
 }
 
 /// Returns the largest size of a block with `block_size` bytes of input.
@@ -592,7 +591,7 @@ mod tests {
     use std::ops::Range;
 
     use super::{compress, Encoder};
-    use crate::encode::ChunkCoder;
+    use crate::coder::ChunkCoder;
     use crate::lzma::{Algorithm, LiteralContextBits, LiteralPosBits, MatchFinder};
     use crate::lzma2::Lzma2ChunkCoder;
     use crate::sdk::{SliceInStream, VecOutStream};

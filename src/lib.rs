@@ -93,18 +93,14 @@
 //!   [`XzOptions::with_num_total_threads`] have no effect.
 #![deny(unsafe_op_in_unsafe_fn)]
 
-use std::fmt;
-
 mod action;
 pub mod alone;
 pub mod archive;
 pub mod auto;
-mod chain;
 mod check;
 pub mod checksum;
-mod decode;
+mod coder;
 mod decoder_options;
-mod encode;
 pub mod error;
 pub mod filter;
 pub mod filter_string;
@@ -144,32 +140,6 @@ pub use xz::{
 #[doc = include_str!("../README.md")]
 struct ReadmeDoctests;
 
-/// Makes room in `buffer` for exactly `additional` more items, or returns [`Error::Mem`].
-pub(crate) fn reserve_exact<T>(buffer: &mut Vec<T>, additional: usize) -> Result<()> {
-    let is_reserved = buffer.try_reserve_exact(additional).is_ok();
-    #[cfg(test)]
-    let is_reserved = is_reserved && crate::testing::alloc::take_allocation();
-    if !is_reserved {
-        return Err(Error::Mem);
-    }
-    Ok(())
-}
-
-/// Writes the state of an encoder or a decoder for `Debug`, without its buffers.
-pub(crate) fn fmt_coder(
-    formatter: &mut fmt::Formatter<'_>,
-    name: &str,
-    (total_in, total_out): (u64, u64),
-    is_finished: bool,
-) -> fmt::Result {
-    formatter
-        .debug_struct(name)
-        .field("total_in", &total_in)
-        .field("total_out", &total_out)
-        .field("is_finished", &is_finished)
-        .finish_non_exhaustive()
-}
-
 /// Calculates the SDK's CRC32 checksum for a given byte slice.
 ///
 /// The result matches the checksum produced by the underlying LZMA SDK.
@@ -192,23 +162,4 @@ pub fn crc32(data: &[u8]) -> u32 {
 /// usually corresponds to the SDK's upstream release or commit.
 pub fn sdk_version() -> &'static str {
     lzma_sdk_c_sys::SDK_VERSION
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{reserve_exact, Error};
-    use crate::testing::alloc::with_allocations;
-
-    #[test]
-    fn reserve_exact_makes_room_or_returns_an_error() {
-        let mut buffer = vec![1_u16; 100];
-        with_allocations(1, || {
-            assert_eq!(reserve_exact(&mut buffer, 1), Ok(()));
-            // Amortized growth would double the capacity.
-            assert!((101..200).contains(&buffer.capacity()));
-            assert_eq!(reserve_exact(&mut buffer, 2000), Err(Error::Mem));
-        });
-        assert_eq!(reserve_exact(&mut buffer, usize::MAX), Err(Error::Mem));
-        assert_eq!(buffer, [1; 100]);
-    }
 }

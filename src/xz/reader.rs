@@ -4,7 +4,7 @@
 
 use std::mem;
 
-use crate::decode::{check_memory_limit, FieldBuffer, StepState, BASE_MEMORY};
+use crate::coder::{check_memory_limit, FieldBuffer, StepState, BASE_MEMORY};
 use crate::error::{Error, Result};
 use crate::{CheckNotice, DecoderOptions};
 

@@ -2,9 +2,9 @@
 
 use std::fmt;
 
-use crate::decode::{check_memory_limit, Progress, Step};
+use crate::coder::{check_memory_limit, fmt_coder, Progress, Step};
 use crate::error::Result;
-use crate::{fmt_coder, CheckNotice, DecoderOptions, LzmaAction};
+use crate::{CheckNotice, DecoderOptions, LzmaAction};
 
 use super::reader::{Container, Event};
 
@@ -243,7 +243,7 @@ fn decode(
 mod tests {
     use std::mem::size_of;
 
-    use crate::decode::BASE_MEMORY;
+    use crate::coder::BASE_MEMORY;
     use crate::sdk::OutputQueue;
     use crate::testing::{
         self,
