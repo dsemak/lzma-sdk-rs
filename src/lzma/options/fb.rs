@@ -18,7 +18,7 @@ const DEFAULT_FAST_BYTES: u32 = 64;
 /// This is the nice length of liblzma, which also accepts 2 to 4. The SDK would use 5 for them, so they
 /// are an error here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct FastBytes(pub(super) u32);
+pub struct FastBytes(u32);
 
 impl FastBytes {
     /// Minimum [`FastBytes`] value supported by the encoder.

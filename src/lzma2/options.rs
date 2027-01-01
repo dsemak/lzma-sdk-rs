@@ -8,8 +8,9 @@ use std::mem::MaybeUninit;
 use std::num::NonZeroU32;
 
 use crate::error::Error;
-use crate::lzma2::decoder::stream_decoder_memory;
-use crate::lzma2::encoder::{effective_dict_size, memory_usage};
+use crate::lzma2::encoder::memory_usage;
+use crate::lzma2::sdk_decoder::stream_decoder_memory;
+use crate::lzma2::sdk_encoder::effective_dict_size;
 use crate::{LzmaOptions, Preset};
 
 /// High-level `LZMA2` compression options.
