@@ -270,6 +270,50 @@ fn all_hash_bits_round_trip() {
 }
 
 #[test]
+fn matches_up_to_the_end_of_the_input_are_found_in_full() {
+    // Checksum of the output of the SDK without the faster comparison in `LzFindFast.c`. A match that
+    // is too short still round trips.
+    const EXPECTED: u32 = if cfg!(any(feature = "sdk-9-20", feature = "sdk-16-04")) {
+        0x713b_44a1
+    } else {
+        0xfc55_e04c
+    };
+
+    let text = sample(300);
+    let mut checksums = Vec::new();
+    for fast_bytes in [5, 7, 8, 9, 15, 16, 17, 64, 273] {
+        for finder in [
+            MatchFinder::BinaryTree2,
+            MatchFinder::BinaryTree3,
+            MatchFinder::BinaryTree4,
+        ] {
+            let options = LzmaOptions::builder()
+                .dict_size(1 << 12)
+                .unwrap()
+                .match_finder(finder)
+                .fast_bytes(FastBytes::new(fast_bytes).unwrap())
+                .build();
+            let options = Lzma2Options::default().with_lzma_options(options);
+            for len in (1..40).chain([63, 64, 65, 272, 273, 274]) {
+                // One copy ends at a different byte, the other one at the end of the input. Since
+                // SDK 19.00 the encoder reads the slice itself. It has no spare capacity, so a
+                // sanitizer sees reads after it.
+                let data = [&text[..], b"1", &text[..len], b"2", &text[..len]].concat();
+                let data = data.into_boxed_slice();
+                let encoded = lzma_sdk::lzma2::compress(&data, &options).unwrap();
+                let decoder = Lzma2Decoder::new(encoded.property);
+                assert!(
+                    run!(decoder, &encoded.compressed) == *data,
+                    "{finder:?}, {fast_bytes} fast bytes, match of {len} bytes"
+                );
+                checksums.extend(lzma_sdk::crc32(&encoded.compressed).to_le_bytes());
+            }
+        }
+    }
+    assert_eq!(lzma_sdk::crc32(&checksums), EXPECTED);
+}
+
+#[test]
 fn hash_chains_follow_exactly_as_many_positions_as_asked() {
     // The long match at the end is only at the third position with the same four bytes.
     let long = [b"ABCD", &sample(200)[..]].concat();

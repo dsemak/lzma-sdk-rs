@@ -167,11 +167,65 @@ const LZMA_ENC_STOP_EXIT: &str = "
       return SZ_ERROR_PROGRESS;
     }";
 
-/// Reads a file from `c/` that goes to the end of an SDK source file.
+/// Compares matches in the binary trees with `GetMatchLen` from `c/LzFindFast.c`, 8 bytes at a time. The
+/// SDK compares single bytes. The first loop is the one of `GetMatchesSpec1`, the second one that of
+/// `SkipMatchesSpec`. The output stays the same.
+const LZ_FIND_COMPARE_FIXES: [Fix; 2] = [
+    (
+        "        if (++len != lenLimit && pb[len] == cur[len])
+          while (++len != lenLimit)
+            if (pb[len] != cur[len])
+              break;
+",
+        "        len = GetMatchLen(pb, cur, len + 1, lenLimit);
+",
+    ),
+    (
+        "        while (++len != lenLimit)
+          if (pb[len] != cur[len])
+            break;
+        {
+          if (len == lenLimit)
+          {
+            *ptr1",
+        "        len = GetMatchLen(pb, cur, len + 1, lenLimit);
+        {
+          if (len == lenLimit)
+          {
+            *ptr1",
+    ),
+];
+
+/// Returns the original and the fixed text of the start of a match finder `function` in `LzFind.c`. The
+/// fix loads the hash table entries of a later position into the cache, see `c/LzFindFast.c`.
+fn prefetch_fix(source: &str, function: &str) -> (String, String) {
+    const HASH: &str = "HASH4_CALC";
+    let start = source
+        .find(&format!("{function}("))
+        .unwrap_or_else(|| panic!("no {function} in LzFind.c"));
+    let end = source[start..]
+        .find(HASH)
+        .unwrap_or_else(|| panic!("no {HASH} in {function}"));
+    let head = &source[start..start + end];
+    (
+        format!("{head}{HASH}"),
+        format!("{head}PREFETCH_HASH4\n  {HASH}"),
+    )
+}
+
+/// Reads a file from `c/` that goes into a copy of an SDK source file.
 fn read_added_source(manifest_dir: &Path, name: &str) -> String {
     let path = manifest_dir.join("c").join(name);
     println!("cargo:rerun-if-changed={}", path.display());
     fs::read_to_string(&path).unwrap_or_else(|error| panic!("failed to read {name}: {error}"))
+}
+
+/// Reads an SDK source file with `\n` at the end of lines. The files have `\r\n`, and fixes of more than one
+/// line would not match that.
+fn read_sdk_source(c_root: &Path, name: &str) -> String {
+    fs::read_to_string(c_root.join(name))
+        .unwrap_or_else(|error| panic!("failed to read the SDK {name}: {error}"))
+        .replace("\r\n", "\n")
 }
 
 /// Writes a copy of an SDK source file with `fixes` applied and `added` at its end to `out_dir` and
@@ -183,8 +237,7 @@ fn write_fixed_source(
     fixes: &[Fix],
     added: &str,
 ) -> PathBuf {
-    let mut source = fs::read_to_string(c_root.join(name))
-        .unwrap_or_else(|error| panic!("failed to read the SDK {name}: {error}"));
+    let mut source = read_sdk_source(c_root, name);
     for (original, fixed) in fixes {
         assert_eq!(
             source.matches(original).count(),
@@ -248,11 +301,24 @@ fn main() {
         ],
     );
 
+    let finder_source = read_sdk_source(&c_root, "LzFind.c");
+    let get_matches = prefetch_fix(&finder_source, "Bt4_MatchFinder_GetMatches");
+    let skip = prefetch_fix(&finder_source, "Bt4_MatchFinder_Skip");
+    // The last of the includes.
+    let include = "#include \"LzHash.h\"";
+    let fast = read_added_source(&manifest_dir, "LzFindFast.c");
+    let include_fast = format!("{include}\n{fast}");
     sources.push(write_fixed_source(
         &c_root,
         &out_dir,
         "LzFind.c",
-        &[],
+        &[
+            LZ_FIND_COMPARE_FIXES[0],
+            LZ_FIND_COMPARE_FIXES[1],
+            (&get_matches.0, &get_matches.1),
+            (&skip.0, &skip.1),
+            (include, &include_fast),
+        ],
         &read_added_source(&manifest_dir, "LzFindFlush.c"),
     ));
 

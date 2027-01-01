@@ -48,7 +48,10 @@ For every version `build.rs` compiles a copy of `LzmaEnc.c` with four changes:
 - `c/LzmaEncStop.c` is added as well, with three fields in `CLzmaEnc`. It sets a function that can stop
   the encoder in the middle of a chunk. If no function is set, this does not change the output.
 
-It also compiles a copy of `LzFind.c` with `c/LzFindFlush.c` at the end, which the flush needs.
+It also compiles a copy of `LzFind.c`. `c/LzFindFlush.c` is added at the end, because the flush needs it.
+`c/LzFindFast.c` makes the match finders for binary trees faster. On x86-64 and ARM64 they compare 8
+bytes at a time. With GCC and Clang, the one for 4-byte hashes also loads hash table entries into the
+cache before they are needed. This does not change the output.
 
 `SzArEx_Open` in `9.20` reads and writes out of bounds on damaged archives. Do not call it on
 untrusted data.
