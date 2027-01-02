@@ -1,9 +1,9 @@
 //! The names and the values of the syntax, for parsing, printing and listing.
 
 use crate::lzma::Algorithm;
-use crate::{BranchFilter, Filter, LzmaOptions, Preset};
+use crate::{BranchFilter, Filter, LzmaOptions};
 
-use super::{Chain, FilterKind, LastFilter, LzmaFilterOptions, MatchFinder};
+use super::{FilterKind, LastFilter, LzmaFilterOptions, MatchFinder};
 
 /// Largest number of options of a filter.
 const MAX_OPTIONS: usize = 9;
@@ -155,59 +155,7 @@ pub(super) enum Part {
     Last(LastFilter),
 }
 
-impl Part {
-    pub(super) fn from_values(kind: FilterKind, values: &Values) -> Self {
-        match kind {
-            FilterKind::Lzma1 => Self::Last(LastFilter::Lzma1(lzma_options(values))),
-            FilterKind::Lzma2 => Self::Last(LastFilter::Lzma2(lzma_options(values))),
-            FilterKind::Branch(filter) => Self::Filter(Filter::Branch {
-                filter,
-                start_offset: values[0],
-            }),
-            FilterKind::Delta => Self::Filter(Filter::Delta {
-                distance: values[0],
-            }),
-        }
-    }
-
-    pub(super) fn kind(&self) -> FilterKind {
-        match self {
-            Self::Filter(Filter::Branch { filter, .. }) => FilterKind::Branch(*filter),
-            Self::Filter(Filter::Delta { .. }) => FilterKind::Delta,
-            Self::Last(LastFilter::Lzma1(_)) => FilterKind::Lzma1,
-            Self::Last(LastFilter::Lzma2(_)) => FilterKind::Lzma2,
-        }
-    }
-
-    pub(super) fn values(&self) -> Values {
-        let mut values = [0; MAX_OPTIONS];
-        match self {
-            Self::Filter(Filter::Branch { start_offset, .. }) => values[0] = *start_offset,
-            Self::Filter(Filter::Delta { distance }) => values[0] = *distance,
-            Self::Last(last) => values = lzma_values(last.options()),
-        }
-        values
-    }
-}
-
-/// Returns the values of a filter for which the string has no options.
-pub(super) fn default_values(kind: FilterKind) -> Values {
-    match kind {
-        FilterKind::Lzma1 | FilterKind::Lzma2 => preset_values(Preset::DEFAULT),
-        FilterKind::Branch(_) => [0; MAX_OPTIONS],
-        FilterKind::Delta => {
-            let mut values = [0; MAX_OPTIONS];
-            values[0] = 1;
-            values
-        }
-    }
-}
-
-pub(super) fn preset_values(preset: Preset) -> Values {
-    lzma_values(&LzmaFilterOptions::from_preset(preset))
-}
-
-fn lzma_values(options: &LzmaFilterOptions) -> Values {
+pub(super) fn lzma_values(options: &LzmaFilterOptions) -> Values {
     [
         0,
         options.dict_size,
@@ -225,7 +173,7 @@ fn lzma_values(options: &LzmaFilterOptions) -> Values {
 }
 
 /// The values of the names must come from [`LZMA_OPTIONS`] or [`lzma_values`].
-fn lzma_options(values: &Values) -> LzmaFilterOptions {
+pub(super) fn lzma_options(values: &Values) -> LzmaFilterOptions {
     let &[_, dict_size, lc, lp, pb, algorithm, nice_len, match_finder, depth] = values;
     LzmaFilterOptions {
         dict_size,
@@ -240,29 +188,5 @@ fn lzma_options(values: &Values) -> LzmaFilterOptions {
         nice_len,
         match_finder: MATCH_FINDERS[match_finder as usize],
         depth,
-    }
-}
-
-impl Chain {
-    /// Returns all filters with LZMA1 or LZMA2 as the last one.
-    pub(super) fn parts(&self) -> impl Iterator<Item = Part> + '_ {
-        let filters = self.filters.iter().map(|filter| Part::Filter(*filter));
-        filters.chain([Part::Last(self.last)])
-    }
-
-    /// Returns `None` if LZMA1 or LZMA2 is not the last part or not only there. The values of the filters
-    /// must be valid.
-    pub(super) fn from_parts(mut parts: Vec<Part>) -> Option<Self> {
-        let Some(Part::Last(last)) = parts.pop() else {
-            return None;
-        };
-        let filters = parts
-            .into_iter()
-            .map(|part| match part {
-                Part::Filter(filter) => Some(filter),
-                Part::Last(_) => None,
-            })
-            .collect::<Option<_>>()?;
-        Some(Self { filters, last })
     }
 }

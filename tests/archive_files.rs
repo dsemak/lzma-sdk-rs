@@ -192,6 +192,23 @@ where
     })
 }
 
+/// Dummy reader that always fails for testing error handling and propagation.
+struct FailingReader {
+    kind: io::ErrorKind,
+}
+
+impl Read for FailingReader {
+    fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+        Err(io::Error::from(self.kind))
+    }
+}
+
+impl Seek for FailingReader {
+    fn seek(&mut self, _pos: SeekFrom) -> io::Result<u64> {
+        Err(io::Error::from(self.kind))
+    }
+}
+
 #[test]
 fn stored_file_is_listed_and_extracted() {
     let data = blocks_archive(
@@ -659,4 +676,32 @@ fn block_size_limit_uses_the_streams_of_the_bcj2_block() {
 
     assert_eq!(read(&BCJ2_RANGE_CODER).unwrap(), BCJ2_DATA);
     assert_eq!(read(&[0; BCJ2_DATA.len() + 6]), Err(Error::Mem));
+}
+
+/// Test that open returns an archive-format error for non-7z input.
+#[test]
+fn rejects_non_archive_input() {
+    let error = Archive::open(b"not a 7z archive").err().unwrap();
+    assert!(matches!(
+        error,
+        Error::NoArchive | Error::Archive | Error::Data
+    ));
+}
+
+/// Test that I/O errors from the upstream reader are preserved during open.
+#[test]
+fn open_reader_preserves_io_error_context() {
+    let error = Archive::open_reader(FailingReader {
+        kind: io::ErrorKind::PermissionDenied,
+    })
+    .err()
+    .unwrap();
+
+    assert_eq!(
+        error,
+        Error::Io {
+            kind: io::ErrorKind::PermissionDenied,
+            context: "open archive".to_string(),
+        }
+    );
 }

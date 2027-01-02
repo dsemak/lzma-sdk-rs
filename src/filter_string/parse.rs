@@ -4,13 +4,12 @@ use std::error::Error;
 use std::fmt;
 
 use crate::lzma2::MAX_LC_LP;
-use crate::Preset;
+use crate::{Filter, Preset};
 
 use super::table::{
-    default_values, preset_values, supported_filters, FilterEntry, OptionEntry, Part, ValueKind,
-    Values,
+    lzma_options, lzma_values, supported_filters, FilterEntry, OptionEntry, Part, ValueKind, Values,
 };
-use super::{Chain, FilterKind, FilterSet};
+use super::{Chain, FilterKind, FilterSet, LastFilter, LzmaFilterOptions};
 
 const MAX_PARTS: usize = 4;
 
@@ -239,6 +238,57 @@ impl<'a> Parser<'a> {
             }
         }
     }
+}
+
+impl Part {
+    fn from_values(kind: FilterKind, values: &Values) -> Self {
+        match kind {
+            FilterKind::Lzma1 => Self::Last(LastFilter::Lzma1(lzma_options(values))),
+            FilterKind::Lzma2 => Self::Last(LastFilter::Lzma2(lzma_options(values))),
+            FilterKind::Branch(filter) => Self::Filter(Filter::Branch {
+                filter,
+                start_offset: values[0],
+            }),
+            FilterKind::Delta => Self::Filter(Filter::Delta {
+                distance: values[0],
+            }),
+        }
+    }
+}
+
+impl Chain {
+    /// Returns `None` if LZMA1 or LZMA2 is not the last part or not only there. The values of the filters
+    /// must be valid.
+    fn from_parts(mut parts: Vec<Part>) -> Option<Self> {
+        let Some(Part::Last(last)) = parts.pop() else {
+            return None;
+        };
+        let filters = parts
+            .into_iter()
+            .map(|part| match part {
+                Part::Filter(filter) => Some(filter),
+                Part::Last(_) => None,
+            })
+            .collect::<Option<_>>()?;
+        Some(Self { filters, last })
+    }
+}
+
+/// Returns the values of a filter for which the string has no options.
+fn default_values(kind: FilterKind) -> Values {
+    match kind {
+        FilterKind::Lzma1 | FilterKind::Lzma2 => preset_values(Preset::DEFAULT),
+        FilterKind::Branch(_) => Values::default(),
+        FilterKind::Delta => {
+            let mut values = Values::default();
+            values[0] = 1;
+            values
+        }
+    }
+}
+
+fn preset_values(preset: Preset) -> Values {
+    lzma_values(&LzmaFilterOptions::from_preset(preset))
 }
 
 /// Returns the number of bytes at the start of `bytes` for which `condition` is true.

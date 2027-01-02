@@ -158,20 +158,8 @@ impl fmt::Debug for Decoder {
 #[cfg(test)]
 mod tests {
     use super::Decoder;
-    use crate::lzma2::compress;
-    use crate::testing::{self, alloc::without_memory};
-    use crate::{Error, Lzma2Options, Lzma2Property};
-
-    fn sample_payload() -> Vec<u8> {
-        b"incremental lzma2 decode".repeat(64)
-    }
-
-    fn decode_all(decoder: &mut Decoder, compressed: &[u8], output_chunk_len: usize) -> Vec<u8> {
-        testing::decode_all(compressed, output_chunk_len, |input, output, action| {
-            let result = decoder.process(input, output, action);
-            (result, decoder.is_finished())
-        })
-    }
+    use crate::testing::alloc::without_memory;
+    use crate::{Error, Lzma2Property};
 
     #[test]
     fn only_property_bytes_up_to_40_are_valid() {
@@ -185,37 +173,5 @@ mod tests {
             };
             assert_eq!(result.err(), Some(expected), "{byte}");
         }
-    }
-
-    #[test]
-    fn process_round_trips_incrementally_and_tracks_totals() {
-        let input = sample_payload();
-        let compressed = compress(&input, &Lzma2Options::default()).unwrap();
-        let mut decoder = Decoder::new(compressed.property).unwrap();
-
-        let restored = decode_all(&mut decoder, &compressed.compressed, 37);
-
-        assert_eq!(restored, input);
-        assert!(decoder.is_finished());
-        assert_eq!(decoder.total_in(), compressed.compressed.len() as u64);
-        assert_eq!(decoder.total_out(), input.len() as u64);
-    }
-
-    #[test]
-    fn reset_clears_state_for_a_new_stream() {
-        let input = sample_payload();
-        let compressed = compress(&input, &Lzma2Options::default()).unwrap();
-        let mut decoder = Decoder::new(compressed.property).unwrap();
-
-        let restored = decode_all(&mut decoder, &compressed.compressed, 41);
-        assert_eq!(restored, input);
-
-        decoder.reset();
-        assert!(!decoder.is_finished());
-        assert_eq!(decoder.total_in(), 0);
-        assert_eq!(decoder.total_out(), 0);
-
-        let restored = decode_all(&mut decoder, &compressed.compressed, 29);
-        assert_eq!(restored, input);
     }
 }

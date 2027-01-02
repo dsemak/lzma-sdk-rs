@@ -583,30 +583,11 @@ fn compress_by_default(data: &[u8]) -> Vec<u8> {
     compressed.unwrap().compressed
 }
 
-/// Decodes with an output buffer of the given size. Only the calls after all input is used have
-/// [`LzmaAction::Finish`].
 fn decode_all(decoder: &mut Decoder, compressed: &[u8], output_len: usize) -> Vec<u8> {
-    let mut restored = Vec::new();
-    let mut offset = 0;
-    let mut output = vec![0_u8; output_len];
-
-    while !decoder.is_finished() {
-        let action = if offset == compressed.len() {
-            LzmaAction::Finish
-        } else {
-            LzmaAction::Run
-        };
-        let (consumed, written) = decoder
-            .process(&compressed[offset..], &mut output, action)
-            .unwrap();
-        assert!(
-            decoder.is_finished() || consumed != 0 || written != 0,
-            "decoder made no progress"
-        );
-        offset += consumed;
-        restored.extend_from_slice(&output[..written]);
-    }
-    restored
+    common::decode_all(compressed, output_len, |input, output, action| {
+        let result = decoder.process(input, output, action);
+        (result, decoder.is_finished())
+    })
 }
 
 #[test]

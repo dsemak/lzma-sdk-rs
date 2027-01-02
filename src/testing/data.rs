@@ -88,3 +88,12 @@ pub(crate) fn better_matches(start: usize, len: usize) -> Vec<u8> {
     data.resize(data.len() + 300_000, 0);
     data
 }
+
+/// Returns bytes with instructions of every filter, also of x86, which needs unaligned ones.
+pub(crate) fn code(len: usize) -> Vec<u8> {
+    let mut data = branch_heavy_data(len);
+    for (index, part) in data.chunks_exact_mut(11).enumerate() {
+        part[..5].copy_from_slice(&[0xe8, index as u8, 0x20, 0, 0]);
+    }
+    data
+}

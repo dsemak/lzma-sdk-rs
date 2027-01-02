@@ -8,9 +8,18 @@ use std::path::{Path, PathBuf};
 
 use lzma_sdk::lzma::EndMarkerMode;
 use lzma_sdk::{
-    AloneDecoder, AutoDecoder, Decoder, Error, LzipDecoder, LzmaAction, LzmaOptions, RawEncoder,
-    ThreadedDecoder,
+    AloneDecoder, AutoDecoder, BranchConverter, BranchFilter, BranchMode, Decoder, DeltaFilter,
+    Error, Filter, LzipDecoder, Lzma2Options, LzmaAction, LzmaOptions, LzmaProps, RawEncoder,
+    Result, ThreadedDecoder,
 };
+
+// The unit tests use these files too.
+#[path = "../../src/testing/data.rs"]
+pub mod data;
+#[path = "../../src/testing/filters.rs"]
+pub mod filters;
+#[path = "../../src/testing/stream.rs"]
+pub mod stream;
 
 pub const HELLO: &[u8] = b"Hello\nWorld!\n";
 
@@ -29,12 +38,12 @@ pub trait FileDecoder {
         input: &[u8],
         output: &mut [u8],
         action: LzmaAction,
-    ) -> Result<(usize, usize), Error>;
+    ) -> Result<(usize, usize)>;
     fn reset(&mut self);
     fn is_finished(&self) -> bool;
     fn totals(&self) -> (u64, u64);
     fn memory_limit(&self) -> u64;
-    fn set_memory_limit(&mut self, limit: u64) -> Result<(), Error>;
+    fn set_memory_limit(&mut self, limit: u64) -> Result<()>;
     fn memory_usage(&self) -> u64;
 }
 
@@ -46,7 +55,7 @@ macro_rules! file_decoder {
                 input: &[u8],
                 output: &mut [u8],
                 action: LzmaAction,
-            ) -> Result<(usize, usize), Error> {
+            ) -> Result<(usize, usize)> {
                 self.process(input, output, action)
             }
 
@@ -66,7 +75,7 @@ macro_rules! file_decoder {
                 self.memory_limit()
             }
 
-            fn set_memory_limit(&mut self, limit: u64) -> Result<(), Error> {
+            fn set_memory_limit(&mut self, limit: u64) -> Result<()> {
                 self.set_memory_limit(limit)
             }
 
@@ -90,7 +99,7 @@ pub fn decode(
     decoder: &mut dyn FileDecoder,
     input: &[u8],
     (input_len, output_len): (usize, usize),
-) -> (Vec<u8>, Result<(), Error>) {
+) -> (Vec<u8>, Result<()>) {
     let old_totals = decoder.totals();
     let mut buffer = vec![0_u8; output_len];
     let mut output = Vec::new();
@@ -218,6 +227,39 @@ pub fn raw_lzma(data: &[u8], dict_size: u32, end_marker: EndMarkerMode) -> Vec<u
         encoded.extend_from_slice(&buffer[..written]);
     }
     encoded
+}
+
+/// Decodes `compressed` with an output buffer of the given size. Only the calls after all input is
+/// used have [`LzmaAction::Finish`].
+///
+/// `process` returns the result of the call and whether the stream is finished.
+pub fn decode_all(
+    compressed: &[u8],
+    output_len: usize,
+    mut process: impl FnMut(&[u8], &mut [u8], LzmaAction) -> (Result<(usize, usize)>, bool),
+) -> Vec<u8> {
+    let mut restored = Vec::new();
+    let mut offset = 0;
+    let mut output = vec![0_u8; output_len];
+
+    loop {
+        let action = if offset == compressed.len() {
+            LzmaAction::Finish
+        } else {
+            LzmaAction::Run
+        };
+        let (counts, is_finished) = process(&compressed[offset..], &mut output, action);
+        let (consumed, written) = counts.unwrap();
+        assert!(
+            is_finished || consumed != 0 || written != 0,
+            "decoder made no progress"
+        );
+        offset += consumed;
+        restored.extend_from_slice(&output[..written]);
+        if is_finished {
+            return restored;
+        }
+    }
 }
 
 /// Returns an `.lz` member with a dictionary of `1 << dict_power` bytes.

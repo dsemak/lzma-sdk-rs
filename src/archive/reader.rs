@@ -539,29 +539,10 @@ fn bit_ntfs_time(values: &lzma_sdk_c_sys::CSzBitUi64s, index: usize) -> Option<u
 
 #[cfg(test)]
 mod tests {
-    use std::io::{self, Read, Seek, SeekFrom};
-
     use crate::testing::alloc::{allocated_size, sdk_memory_left};
     use crate::{crc32, Error};
 
     use super::{bit_ntfs_time, bit_u32, is_in_block, Archive};
-
-    /// Dummy reader that always fails for testing error handling and propagation.
-    struct FailingReader {
-        kind: io::ErrorKind,
-    }
-
-    impl Read for FailingReader {
-        fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
-            Err(io::Error::from(self.kind))
-        }
-    }
-
-    impl Seek for FailingReader {
-        fn seek(&mut self, _pos: SeekFrom) -> io::Result<u64> {
-            Err(io::Error::from(self.kind))
-        }
-    }
 
     /// Both files of the test archives have no data.
     const EMPTY_STREAMS: &[u8] = &[0x0e, 1, 0xc0];
@@ -666,34 +647,6 @@ mod tests {
         assert!(
             repeated_size < 2 * single_size,
             "{repeated_size} {single_size}"
-        );
-    }
-
-    /// Test that open returns an archive-format error for non-7z input.
-    #[test]
-    fn rejects_non_archive_input() {
-        let error = Archive::open(b"not a 7z archive").err().unwrap();
-        assert!(matches!(
-            error,
-            Error::NoArchive | Error::Archive | Error::Data
-        ));
-    }
-
-    /// Test that I/O errors from the upstream reader are preserved during open.
-    #[test]
-    fn open_reader_preserves_io_error_context() {
-        let error = Archive::open_reader(FailingReader {
-            kind: io::ErrorKind::PermissionDenied,
-        })
-        .err()
-        .unwrap();
-
-        assert_eq!(
-            error,
-            Error::Io {
-                kind: io::ErrorKind::PermissionDenied,
-                context: "open archive".to_string(),
-            }
         );
     }
 

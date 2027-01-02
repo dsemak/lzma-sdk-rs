@@ -1,7 +1,9 @@
 //! Printing of chains and of the list of filters.
 
-use super::table::{supported_filters, FilterEntry, ValueKind};
-use super::{Chain, FilterKind, FilterSet, ShownOptions, Style};
+use crate::Filter;
+
+use super::table::{lzma_values, supported_filters, FilterEntry, Part, ValueKind, Values};
+use super::{Chain, FilterKind, FilterSet, LastFilter, ShownOptions, Style};
 
 impl Style {
     fn option_count(self, entry: &FilterEntry) -> usize {
@@ -19,6 +21,35 @@ impl Style {
         } else {
             ':'
         }
+    }
+}
+
+impl Part {
+    fn kind(&self) -> FilterKind {
+        match self {
+            Self::Filter(Filter::Branch { filter, .. }) => FilterKind::Branch(*filter),
+            Self::Filter(Filter::Delta { .. }) => FilterKind::Delta,
+            Self::Last(LastFilter::Lzma1(_)) => FilterKind::Lzma1,
+            Self::Last(LastFilter::Lzma2(_)) => FilterKind::Lzma2,
+        }
+    }
+
+    fn values(&self) -> Values {
+        let mut values = Values::default();
+        match self {
+            Self::Filter(Filter::Branch { start_offset, .. }) => values[0] = *start_offset,
+            Self::Filter(Filter::Delta { distance }) => values[0] = *distance,
+            Self::Last(last) => values = lzma_values(last.options()),
+        }
+        values
+    }
+}
+
+impl Chain {
+    /// Returns all filters with LZMA1 or LZMA2 as the last one.
+    fn parts(&self) -> impl Iterator<Item = Part> + '_ {
+        let filters = self.filters.iter().map(|filter| Part::Filter(*filter));
+        filters.chain([Part::Last(self.last)])
     }
 }
 

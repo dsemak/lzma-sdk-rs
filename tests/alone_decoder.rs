@@ -230,3 +230,83 @@ fn files_with_other_literal_and_position_bits_decode_after_a_reset() {
         }
     }
 }
+
+#[test]
+fn rejects_truncated_header_on_finish() {
+    let mut decoder = AloneDecoder::new().unwrap();
+    let mut output = vec![0u8; 16];
+    let result = decoder.process(&[0u8; 4], &mut output, LzmaAction::Finish);
+    assert_eq!(result, Ok((4, 0)));
+    for _ in 0..2 {
+        let result = decoder.process(&[], &mut output, LzmaAction::Finish);
+        assert_eq!(result, Err(Error::InputEof));
+    }
+}
+
+#[test]
+fn decodes_known_size_without_end_marker() {
+    let encoded = [
+        93, 0, 16, 0, 0, 13, 0, 0, 0, 0, 0, 0, 0, 0, 36, 25, 73, 152, 111, 5, 21, 39, 39, 13, 118,
+        120, 208, 41, 29, 32, 0,
+    ];
+    let mut decoder = AloneDecoder::new().unwrap();
+    let mut output = vec![0u8; 64];
+    let (_, written) = decoder
+        .process(&encoded, &mut output, LzmaAction::Finish)
+        .unwrap();
+    assert_eq!(&output[..written], b"Hello\nWorld!\n");
+    assert!(decoder.is_finished());
+}
+
+#[test]
+fn rejects_mismatched_known_size_with_end_marker() {
+    let encoded = [
+        93, 0, 16, 0, 0, 14, 0, 0, 0, 0, 0, 0, 0, 0, 36, 25, 73, 152, 111, 5, 21, 39, 39, 13, 118,
+        120, 208, 42, 104, 23, 21, 255, 255, 117, 248, 0, 0,
+    ];
+    let mut decoder = AloneDecoder::new().unwrap();
+    let mut output = vec![0u8; 64];
+    let (consumed, written) = decoder
+        .process(&encoded, &mut output, LzmaAction::Finish)
+        .unwrap();
+    assert_eq!(&output[..written], b"Hello\nWorld!\n");
+    assert!(!decoder.is_finished());
+
+    let result = decoder.process(&encoded[consumed..], &mut output, LzmaAction::Finish);
+    assert_eq!(result, Err(Error::Data));
+}
+
+#[test]
+fn calls_after_the_end_of_a_stream_do_nothing() {
+    let with_size = [
+        93, 0, 16, 0, 0, 13, 0, 0, 0, 0, 0, 0, 0, 0, 36, 25, 73, 152, 111, 5, 21, 39, 39, 13, 118,
+        120, 208, 41, 29, 32, 0,
+    ];
+    let mut with_marker = [0_u8; 64];
+    let (_, len) = AloneEncoder::new(LzmaOptions::default())
+        .unwrap()
+        .process(b"abc", &mut with_marker, LzmaAction::Finish)
+        .unwrap();
+
+    for encoded in [&with_size[..], &with_marker[..len]] {
+        let mut decoder = AloneDecoder::new().unwrap();
+        let mut output = [0_u8; 64];
+        decoder
+            .process(encoded, &mut output, LzmaAction::Finish)
+            .unwrap();
+        assert!(decoder.is_finished());
+        let totals = (decoder.total_in(), decoder.total_out());
+
+        for input in [&[][..], &[0], b"more", encoded] {
+            for action in [LzmaAction::Run, LzmaAction::Finish] {
+                for output in [&mut output[..], &mut []] {
+                    assert_eq!(decoder.process(input, output, action), Ok((0, 0)));
+                    assert!(decoder.is_finished());
+                }
+            }
+        }
+        let result = decoder.process(&[], &mut output, LzmaAction::SyncFlush);
+        assert_eq!(result, Err(Error::Param));
+        assert_eq!((decoder.total_in(), decoder.total_out()), totals);
+    }
+}
