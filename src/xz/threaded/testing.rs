@@ -2,8 +2,8 @@
 
 use std::sync::{Arc, Condvar, Mutex};
 
-/// Lets a test wait, panic or make allocations fail in a worker before it codes a block. It gets the
-/// number of the block.
+/// Lets a test wait, panic or make allocations fail in a worker before it codes the block with this
+/// number.
 pub type BlockHook = Arc<dyn Fn(u64) + Send + Sync>;
 
 /// Stops workers until a test opens it.

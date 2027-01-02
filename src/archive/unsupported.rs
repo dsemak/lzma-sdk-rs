@@ -1,10 +1,12 @@
+//! The [`Archive`] for SDK 9.20, which cannot be opened.
+
 use std::convert::Infallible;
 use std::io::{Read, Seek};
 
 use super::{ArchiveEntry, ArchiveLimits};
 use crate::error::{Error, Result};
 
-/// Owned archive handle to a read-only `.7z` archive.
+/// A `.7z` archive.
 ///
 /// Archives need `sdk-16-04` or newer, so with `sdk-9-20` a value of this type cannot be created.
 #[derive(Debug)]
@@ -39,22 +41,22 @@ impl Archive {
         Err(unsupported())
     }
 
-    /// Returns an immutable slice of all archive entries.
+    /// Returns all entries in the order of the header.
     pub fn entries(&self) -> &[ArchiveEntry] {
         match self.never {}
     }
 
-    /// Returns a reference to a specific archive entry by index, or `None` if out-of-bounds.
+    /// Returns an entry, or `None` if the index is too large.
     pub fn entry(&self, _index: usize) -> Option<&ArchiveEntry> {
         match self.never {}
     }
 
-    /// Extracts a file entry by index and returns its uncompressed contents as a new `Vec<u8>`.
+    /// Extracts the file with this index.
     pub fn read_file(&mut self, _index: usize) -> Result<Vec<u8>> {
         match self.never {}
     }
 
-    /// Releases any current cached decompression buffer for solid blocks.
+    /// Frees the solid block that is kept for the next file.
     pub fn clear_cache(&mut self) {
         match self.never {}
     }

@@ -1,4 +1,4 @@
-//! The threads that code the blocks.
+//! Start and end of the worker threads.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;

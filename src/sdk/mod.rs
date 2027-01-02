@@ -17,7 +17,7 @@ pub use adapters::SliceInStream;
 pub use adapters::VecOutStream;
 pub use queue::{drain_pending, InputQueue, OutputQueue};
 
-/// Callback pointer types for different SDK versions (input).
+/// Stream pointer that the `Read` callback gets with this SDK version.
 #[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04"))]
 type InStreamCallbackPtr = *mut c_void;
 #[cfg(feature = "sdk-19-00")]
@@ -25,7 +25,7 @@ type InStreamCallbackPtr = *const ISeqInStream;
 #[cfg(any(feature = "sdk-23-01", feature = "sdk-26-00"))]
 type InStreamCallbackPtr = lzma_sdk_c_sys::ISeqInStreamPtr;
 
-/// Callback pointer types for different SDK versions (output).
+/// Stream pointer that the `Write` callback gets with this SDK version.
 #[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04"))]
 type OutStreamCallbackPtr = *mut c_void;
 #[cfg(feature = "sdk-19-00")]
@@ -33,20 +33,13 @@ type OutStreamCallbackPtr = *const ISeqOutStream;
 #[cfg(any(feature = "sdk-23-01", feature = "sdk-26-00"))]
 type OutStreamCallbackPtr = lzma_sdk_c_sys::ISeqOutStreamPtr;
 
-/// Returns a pointer to the SDK's default memory allocator.
-///
-/// # Safety
-///
-/// The returned pointer is expected to remain valid
-/// for the lifetime of all LZMA SDK operations in the process.
+/// Returns the default allocator of the SDK, which is a static.
 #[cfg(not(test))]
 pub fn alloc() -> *mut lzma_sdk_c_sys::ISzAlloc {
     lzma_sdk_c_sys::default_alloc()
 }
 
-/// Ensures that the XZ CRC tables are initialized in the SDK.
-///
-/// Should be called before any calls to checksum or decode using XZ format.
+/// Fills the CRC tables of the SDK, which the checksums and the `.xz` and `.7z` code need.
 pub fn initialize_xz_crc_tables() {
     lzma_sdk_c_sys::initialize_xz_crc_tables()
 }

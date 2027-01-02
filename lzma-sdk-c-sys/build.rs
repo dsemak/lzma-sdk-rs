@@ -1,3 +1,5 @@
+//! Compiles the SDK version that the Cargo feature selects, with fixes for its errors.
+
 use std::env;
 use std::fs;
 use std::path::Path;

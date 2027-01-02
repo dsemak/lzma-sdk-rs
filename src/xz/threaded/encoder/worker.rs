@@ -1,4 +1,4 @@
-//! The threads that code the blocks.
+//! Worker that encodes blocks.
 
 use crate::error::Result;
 use crate::xz::encoder::{BlockEnds, Encoder};

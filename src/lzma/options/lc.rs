@@ -1,14 +1,4 @@
-//! `LiteralContextBits` option for raw `LZMA` encoding.
-//
-//! The `LiteralContextBits` parameter, also known as `lc`, controls
-//! the number of high bits of the previous literal (byte) used to
-//! select a context for literal byte encoding in LZMA. This option
-//! influences how effectively the encoder can exploit redundancy in
-//! repeated byte patterns, which can be important for certain types of input.
-//
-//! The valid range for `LiteralContextBits` is 0 (minimum) to 8 (maximum).
-//! A value of 3 (`lc = 3`) is the default and generally provides balanced
-//! performance for most data.
+//! The `lc` option: number of literal context bits.
 
 use crate::error::{invalid_option, Error};
 
@@ -16,32 +6,25 @@ const MIN_LITERAL_CONTEXT_BITS: u32 = 0;
 const MAX_LITERAL_CONTEXT_BITS: u32 = 8;
 const DEFAULT_LITERAL_CONTEXT_BITS: u32 = 3;
 
-/// Number of literal context bits (`lc`) for raw `LZMA`.
+/// Number of literal context bits (`lc`), from 0 to 8. The default is 3.
+///
+/// This is how many high bits of the previous byte select the context for the next literal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LiteralContextBits(u32);
 
 impl LiteralContextBits {
-    /// Minimum [`LiteralContextBits`] value supported by the encoder.
+    /// Smallest value.
     pub const MIN: Self = Self(MIN_LITERAL_CONTEXT_BITS);
-    /// Maximum [`LiteralContextBits`] value supported by the encoder.
+    /// Largest value.
     pub const MAX: Self = Self(MAX_LITERAL_CONTEXT_BITS);
-    /// Default [`LiteralContextBits`] value used by the encoder.
+    /// Default value.
     pub const DEFAULT: Self = Self(DEFAULT_LITERAL_CONTEXT_BITS);
 
-    /// Creates [`LiteralContextBits`] from a raw `u32`.
-    ///
-    /// # Arguments
-    ///
-    /// * `value` - The value to create the [`LiteralContextBits`] from.
-    ///
-    /// # Returns
-    ///
-    /// A [`Result`] containing the [`LiteralContextBits`] or an [`Error`](crate::error::Error)
-    /// if the value is outside the supported range.
+    /// Creates the option.
     ///
     /// # Errors
     ///
-    /// Returns an error if the value is outside the supported range.
+    /// Returns [`Error::InvalidOption`] if `value` is not in the range of the type.
     pub fn new(value: u32) -> Result<Self, Error> {
         if (MIN_LITERAL_CONTEXT_BITS..=MAX_LITERAL_CONTEXT_BITS).contains(&value) {
             Ok(Self(value))
@@ -55,7 +38,7 @@ impl LiteralContextBits {
         }
     }
 
-    /// Returns the raw numeric value expected by the SDK.
+    /// Returns the number.
     pub fn get(self) -> u32 {
         self.0
     }
@@ -63,14 +46,14 @@ impl LiteralContextBits {
 
 impl From<LiteralContextBits> for i32 {
     fn from(value: LiteralContextBits) -> Self {
-        // SAFETY: literal context bits are always in the range of [0, 8].
+        // The value is at most 8.
         i32::try_from(value.0).unwrap()
     }
 }
 
 impl From<LiteralContextBits> for u8 {
     fn from(value: LiteralContextBits) -> Self {
-        // SAFETY: literal context bits are always in the range of [0, 8].
+        // The value is at most 8.
         u8::try_from(value.0).unwrap()
     }
 }

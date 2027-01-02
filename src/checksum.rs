@@ -1,51 +1,35 @@
-//! Checksum and digest utilities backed by the upstream LZMA SDK implementations.
+//! CRC32, CRC64 and SHA-256, calculated by the SDK.
 
 use std::fmt;
 use std::mem::MaybeUninit;
 
-/// Helper function to initialize SHA-256.
+/// Sets up SHA-256 in the SDK.
 #[cfg(any(feature = "sdk-23-01", feature = "sdk-26-00"))]
 fn initialize_sha256() {
     lzma_sdk_c_sys::initialize_sha256();
 }
 
-/// Helper function to initialize SHA-256.
+/// Sets up SHA-256 in the SDK.
 #[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04", feature = "sdk-19-00"))]
 fn initialize_sha256() {
-    // No initialization needed for older SDK versions.
+    // Older versions need no setup.
 }
 
-/// Computes the CRC64 digest of a byte slice in a single call using the upstream SDK's implementation.
-///
-/// # Arguments
-///
-/// * `data` - The input byte slice to hash.
-///
-/// # Returns
-///
-/// A 64-bit CRC64 checksum of the data.
+/// Returns the CRC64 of `data`, see [`Crc64`].
 pub fn crc64(data: &[u8]) -> u64 {
     let mut hasher = Crc64::new();
     hasher.update(data);
     hasher.finish()
 }
 
-/// Computes the SHA-256 digest of a byte slice in a single call using the upstream SDK's implementation.
-///
-/// # Arguments
-///
-/// * `data` - The input byte slice to hash.
-///
-/// # Returns
-///
-/// The 32-byte SHA-256 hash of the data.
+/// Returns the SHA-256 digest of `data`.
 pub fn sha256(data: &[u8]) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(data);
     hasher.finish()
 }
 
-/// Incremental CRC32 hasher backed by the LZMA SDK.
+/// CRC32 of data that arrives in pieces.
 pub(crate) struct Crc32 {
     value: u32,
 }
@@ -67,46 +51,27 @@ impl Crc32 {
     }
 }
 
-/// Stateful/incremental CRC64 hasher backed by the LZMA SDK logic.
+/// CRC64 of data that arrives in pieces. It is the same checksum as in `.xz` files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Crc64 {
-    /// The current CRC64 value (in-progress or finalized state).
     value: u64,
 }
 
 impl Crc64 {
-    /// Creates a new CRC64 hasher, initializing the SDK tables if required.
-    /// The starting value matches the SDK's expectations (`0xFFFF_FFFF_FFFF_FFFF`).
-    ///
-    /// # Returns
-    ///
-    /// A new [`Crc64`] hasher, ready for `update` calls.
+    /// Creates a hasher for new data.
     pub fn new() -> Self {
         crate::sdk::initialize_xz_crc_tables();
         Self { value: u64::MAX }
     }
 
-    /// Update the CRC64 digest with additional data.
-    ///
-    /// # Arguments
-    ///
-    /// * `data` - The input byte slice to add to the hash calculation.
-    ///
-    /// Safe to call repeatedly with zero or more chunks.
+    /// Adds `data` to the checksum.
     pub fn update(&mut self, data: &[u8]) {
         // SAFETY: `data` is a valid, live slice for the duration of the FFI call.
         self.value =
             unsafe { lzma_sdk_c_sys::Crc64Update(self.value, data.as_ptr().cast(), data.len()) };
     }
 
-    /// Finalizes and returns the CRC64 digest for all previously-updated bytes.
-    ///
-    /// This method is idempotent and non-mutating. Returns the CRC64 checksum that matches
-    /// the xz/LZMA/7-zip reference implementations.
-    ///
-    /// # Returns
-    ///
-    /// The finalized CRC64 value.
+    /// Returns the checksum of all data so far.
     pub fn finish(self) -> u64 {
         self.value ^ u64::MAX
     }
@@ -118,9 +83,8 @@ impl Default for Crc64 {
     }
 }
 
-/// Stateful/incremental SHA-256 hasher, backed by the LZMA SDK/7-zip implementation.
+/// SHA-256 of data that arrives in pieces.
 pub struct Sha256 {
-    /// SDK-internal hasher state.
     state: lzma_sdk_c_sys::CSha256,
 }
 
@@ -136,11 +100,7 @@ impl fmt::Debug for Sha256 {
 }
 
 impl Sha256 {
-    /// Creates a new SHA-256 hasher and initializes its internal state.
-    ///
-    /// # Returns
-    ///
-    /// A new [`Sha256`] ready for updates and digesting.
+    /// Creates a hasher for new data.
     pub fn new() -> Self {
         initialize_sha256();
 
@@ -154,13 +114,7 @@ impl Sha256 {
         Self { state }
     }
 
-    /// Update the SHA-256 digest with a byte slice.
-    ///
-    /// # Arguments
-    ///
-    /// * `data` - The input data to hash.
-    ///
-    /// Can be called zero or more times. Input is not buffered.
+    /// Adds `data` to the digest. It is not buffered as a whole.
     pub fn update(&mut self, data: &[u8]) {
         // SAFETY: `self.state` is fully initialized and `data` is a valid slice for FFI duration.
         unsafe {
@@ -168,13 +122,7 @@ impl Sha256 {
         }
     }
 
-    /// Finalizes the SHA-256 computation and returns the 32-byte hash.
-    ///
-    /// This method consumes the hasher; after calling, no more `update` is allowed.
-    ///
-    /// # Returns
-    ///
-    /// A `[u8; 32]` array containing the SHA-256 hash.
+    /// Returns the digest of all data so far.
     pub fn finish(mut self) -> [u8; 32] {
         let mut digest = [0_u8; 32];
         // SAFETY: `self.state` is initialized and `digest` points to 32 writable bytes.

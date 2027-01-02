@@ -1,24 +1,7 @@
 //! Filter chains as text, in the syntax of `xz --filters`.
 //!
-//! [`Chain::parse`] reads strings like `x86 lzma2:preset=9e,dict=32MiB` or `6e`, [`Chain::print`] writes
-//! them, and [`list_filters`] tells which filters and options there are. The accepted strings, the
-//! texts and the error messages are the same as in liblzma. Filters that the selected SDK version does
-//! not have are unknown names.
-//!
-//! ```
-//! use lzma_sdk::filter_string::{Chain, FilterSet, ShownOptions, Style};
-//!
-//! let chain = Chain::parse("x86 lzma2:preset=1,dict=3MiB", FilterSet::Xz)?;
-//! assert_eq!(chain.filters().len(), 1);
-//!
-//! let style = Style::new(ShownOptions::Decoder).with_long_options(true);
-//! assert_eq!(chain.print(style), "--x86 --lzma2=dict=3MiB");
-//!
-//! let error = Chain::parse("x86 lzma2:dict=1TiB", FilterSet::Xz).unwrap_err();
-//! assert_eq!(error.position(), 16);
-//! assert_eq!(error.to_string(), "Invalid multiplier suffix (KiB, MiB, or GiB)");
-//! # Ok::<(), lzma_sdk::filter_string::ParseError>(())
-//! ```
+//! The accepted strings, the texts and the error messages are the same as in liblzma. Filters that
+//! the selected SDK version does not have are unknown names.
 
 use std::num::NonZeroU32;
 
@@ -54,8 +37,8 @@ pub enum MatchFinder {
 
 /// The options of `lzma1` and `lzma2`, exactly as they are in a string.
 ///
-/// The syntax allows more than the SDK. [`Self::to_lzma_options`] returns the options for an encoder. The
-/// fields can have any value, but [`Chain::parse`] accepts only the ranges that are given here.
+/// The syntax allows more than the SDK. [`Self::to_lzma_options`] returns the options for an
+/// encoder. The fields can have any value, but [`Chain::parse`] accepts only the ranges given here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LzmaFilterOptions {
     /// Dictionary size in bytes, `dict`. From 4 KiB to 1536 MiB, or to
@@ -159,6 +142,8 @@ impl LastFilter {
 }
 
 /// Up to three filters and then `LZMA` or `LZMA2`.
+///
+/// [`list_filters`] tells which filters and options a chain can have as text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Chain {
     filters: Vec<Filter>,
@@ -190,12 +175,29 @@ impl Chain {
 
     /// Parses a chain or a preset in the syntax of `xz --filters`.
     ///
-    /// A preset like `6` or `9e` gives a chain with only `LZMA2`. An option that is not in the string has
-    /// the value of preset 6, a start offset of 0 or a distance of 1.
+    /// A preset like `6` or `9e` gives a chain with only `LZMA2`. An option that is not in the
+    /// string has the value of preset 6, a start offset of 0 or a distance of 1.
     ///
     /// # Errors
     ///
     /// Returns the message of liblzma and its position in `input`.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use lzma_sdk::filter_string::{Chain, FilterSet, ShownOptions, Style};
+    ///
+    /// let chain = Chain::parse("x86 lzma2:preset=1,dict=3MiB", FilterSet::Xz)?;
+    /// assert_eq!(chain.filters().len(), 1);
+    ///
+    /// let style = Style::new(ShownOptions::Decoder).with_long_options(true);
+    /// assert_eq!(chain.print(style), "--x86 --lzma2=dict=3MiB");
+    ///
+    /// let error = Chain::parse("x86 lzma2:dict=1TiB", FilterSet::Xz).unwrap_err();
+    /// assert_eq!(error.position(), 16);
+    /// assert_eq!(error.to_string(), "Invalid multiplier suffix (KiB, MiB, or GiB)");
+    /// # Ok::<(), lzma_sdk::filter_string::ParseError>(())
+    /// ```
     pub fn parse(input: &str, set: FilterSet) -> std::result::Result<Self, ParseError> {
         parse::parse_chain(input, set)
     }
@@ -250,12 +252,13 @@ impl Chain {
             .with_filters(&self.filters))
     }
 
-    /// Returns the most memory in bytes that an encoder with this chain requests.
+    /// Returns the most memory in bytes that an encoder with this chain requests. The index of an
+    /// `XZ` stream and the overhead of the system allocator are not included.
     ///
     /// With `LZMA` this is for [`RawEncoder`](crate::RawEncoder) and
-    /// [`AloneEncoder`](crate::AloneEncoder), and with `LZMA2` for [`Lzma2Encoder`](crate::Lzma2Encoder)
-    /// and an [`Encoder`](crate::Encoder) without a block size. The index of the `XZ` stream and the
-    /// overhead of the system allocator are not included.
+    /// [`AloneEncoder`](crate::AloneEncoder), and with `LZMA2` for
+    /// [`Lzma2Encoder`](crate::Lzma2Encoder) and an [`Encoder`](crate::Encoder) without a block
+    /// size.
     ///
     /// # Errors
     ///
@@ -267,16 +270,18 @@ impl Chain {
         }
     }
 
-    /// Returns the most memory in bytes that a decoder needs for data made with this chain.
+    /// Returns the most memory in bytes that a decoder needs for data made with this chain, without
+    /// the overhead of the system allocator.
     ///
     /// With `LZMA` this is for [`RawDecoder`](crate::RawDecoder) and
-    /// [`AloneDecoder`](crate::AloneDecoder), and with `LZMA2` for [`Lzma2Decoder`](crate::Lzma2Decoder)
-    /// and [`Decoder`](crate::Decoder). For a chain from a [`BlockHeader`] it is the same as
-    /// [`BlockHeader::memory_usage`]. The overhead of the system allocator is not included.
+    /// [`AloneDecoder`](crate::AloneDecoder), and with `LZMA2` for
+    /// [`Lzma2Decoder`](crate::Lzma2Decoder) and [`Decoder`](crate::Decoder). For a chain from a
+    /// [`BlockHeader`] it is the same as [`BlockHeader::memory_usage`].
     ///
     /// # Errors
     ///
-    /// Returns [`Error::InvalidOption`](crate::Error::InvalidOption) if `lc` or `lp` of `LZMA` is too large.
+    /// Returns [`Error::InvalidOption`](crate::Error::InvalidOption) if `lc` or `lp` of `LZMA` is
+    /// too large.
     pub fn decoder_memory_usage(&self) -> Result<u64> {
         let count = self.filters.len();
         Ok(match &self.last {

@@ -1,4 +1,4 @@
-//! A list in chunks, which never copies all of its items to grow.
+//! List in chunks that never copies all of its items to grow.
 
 use std::mem;
 
@@ -11,7 +11,7 @@ const CHUNK_LEN: usize = 1 << 12;
 /// Most memory that the list of chunks needs for each full chunk, also while it grows.
 const CHUNK_OVERHEAD: u64 = 4 * mem::size_of::<Vec<u8>>() as u64;
 
-/// Items in chunks of the same length. A long list never needs memory for a second copy of itself.
+/// Items in chunks of the same length.
 pub struct ChunkedList<T> {
     full: Vec<Vec<T>>,
     /// Has the end of the list. It is empty only if the list is.
@@ -30,8 +30,8 @@ impl<T> ChunkedList<T> {
         self.full.len() * CHUNK_LEN + self.last.len()
     }
 
-    /// Returns the most memory that a list of `len` items requests if every call of [`Self::push`] has
-    /// got the right number of items.
+    /// Returns the most memory that a list of `len` items requests if [`Self::push`] always got the
+    /// right number of items.
     pub fn memory_usage(len: u64) -> u64 {
         let chunks = len / CHUNK_LEN as u64 * CHUNK_OVERHEAD;
         len.saturating_mul(mem::size_of::<T>() as u64)
@@ -115,8 +115,8 @@ impl<T> ChunkedList<T> {
         }
     }
 
-    /// Returns the number of items at the start for which `is_before` is true. All of them must come
-    /// before the others.
+    /// Returns the number of items for which `is_before` is true. All of them must come before the
+    /// others.
     pub fn partition_point(&self, is_before: impl Fn(&T) -> bool) -> usize {
         let full_count = self
             .full

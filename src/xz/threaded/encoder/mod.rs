@@ -1,4 +1,4 @@
-//! `XZ` encoder that codes the blocks of a stream in several threads.
+//! Streaming `.xz` encoder that uses several threads.
 //!
 //! The workers code the blocks in the same way as the single-threaded [`Encoder`](crate::Encoder).
 
@@ -42,12 +42,12 @@ struct OpenBlock {
 /// Streaming `XZ` encoder that uses several threads.
 ///
 /// The input is cut into blocks, and each thread codes one block at a time. The output is the same for
-/// any number of threads. It is also the same as that of [`Encoder`](crate::Encoder) with the same block
-/// size and [`XzOptions::with_force_write_sizes_in_header`].
+/// any number of threads, and the same as that of [`Encoder`](crate::Encoder) with the same block size
+/// and [`XzOptions::with_force_write_sizes_in_header`].
 ///
-/// Threads start when there is a block for them. The memory use is limited by the options and the
-/// number of threads, see [`ThreadedOptions::memory_usage`]. Dropping the encoder stops the threads and
-/// waits for them. They stop soon, also in the middle of a block.
+/// Threads start when there is a block for them. The memory use depends on the options and the number
+/// of threads, see [`ThreadedOptions::memory_usage`]. Dropping the encoder stops the threads and waits
+/// for them. They stop soon, also in the middle of a block.
 ///
 /// # Example
 ///
@@ -113,9 +113,9 @@ impl ThreadedEncoder {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::MemoryLimit`] if not even one thread fits in the memory limit,
-    /// [`Error::InvalidOption`] if the block size is too large, or the errors of
-    /// [`Encoder::new`](crate::Encoder::new).
+    /// - [`Error::MemoryLimit`] if not even one thread fits in the memory limit
+    /// - [`Error::InvalidOption`] if the block size is too large
+    /// - the errors of [`Encoder::new`](crate::Encoder::new)
     pub fn new(options: ThreadedOptions) -> Result<Self> {
         let block_options = options.resolved_xz()?;
         check_options(&block_options)?;
@@ -150,36 +150,29 @@ impl ThreadedEncoder {
         })
     }
 
-    /// Processes the next chunk of input and writes encoded bytes into `output`.
+    /// Encodes a part of the input, see the [streaming rules](crate#streaming).
     ///
     /// This works like [`Encoder::process`](crate::Encoder::process) with these differences:
     ///
     /// - If the call can neither use input nor write output, it waits for the threads. With
-    ///   [`ThreadedOptions::with_timeout`] it returns `Ok((0, 0))` after that time. The call can then
-    ///   be repeated. With [`LzmaAction::Run`] and no input it never waits.
+    ///   [`ThreadedOptions::with_timeout`] it returns `Ok((0, 0))` after that time, and can be
+    ///   repeated. With [`LzmaAction::Run`] and no input it never waits.
     /// - [`LzmaAction::FullBarrier`] is complete when the threads have all input. The output of the
     ///   blocks before it follows in later calls. [`LzmaAction::FullFlush`] is complete when all output
     ///   is written.
     /// - [`LzmaAction::SyncFlush`] is not supported.
-    ///
-    /// If the caller takes no output, the encoder stops using input when it has two blocks for every
-    /// thread.
-    ///
-    /// # Returns
-    ///
-    /// Returns [`Ok((input_consumed, output_written))`] with the number of input bytes consumed and
-    /// output bytes written in this step.
+    /// - If the caller takes no output, the encoder stops using input when it has two blocks for every
+    ///   thread.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Param`] and [`Error::OutputEof`] in the same cases as
-    /// [`Encoder::process`](crate::Encoder::process), and [`Error::UnsupportedFeature`] for
-    /// [`LzmaAction::SyncFlush`]. These errors do not end the stream.
+    /// These errors do not end the stream: [`Error::Param`] and [`Error::OutputEof`] in the same cases
+    /// as [`Encoder::process`](crate::Encoder::process), and [`Error::UnsupportedFeature`] for
+    /// [`LzmaAction::SyncFlush`].
     ///
     /// After any other error every call returns the same error, and the threads stop. This is
-    /// [`Error::Mem`] if an allocation has failed, or [`Error::Thread`] if a thread did not start or has
-    /// panicked. If a call uses input or writes output before it finds the error, it returns `Ok` with
-    /// the counts, and the next call returns the error.
+    /// [`Error::Mem`] if an allocation has failed, or [`Error::Thread`] if a thread did not start or
+    /// has panicked.
     pub fn process(
         &mut self,
         input: &[u8],
@@ -388,14 +381,13 @@ impl ThreadedEncoder {
         }
     }
 
-    /// Returns `true` once the encoded stream has been fully drained.
+    /// Returns `true` once the whole stream is written.
     pub fn is_finished(&self) -> bool {
         !self.calls.has_failed() && self.is_index_written && self.container.is_empty()
     }
 
-    /// Returns `true` once the last flushing action is complete.
-    ///
-    /// It stays `true` until the next call that takes input or finishes the stream.
+    /// Returns `true` once the last flushing action is complete, until the next call that takes input
+    /// or finishes the stream.
     pub fn is_flushed(&self) -> bool {
         self.calls.is_flushed()
     }
@@ -407,15 +399,15 @@ impl ThreadedEncoder {
     /// at the end of a block. The blocks that the threads already have keep their options. The check
     /// and the block size of the stream stay the same.
     ///
+    /// The threads keep their old encoders until they get a new block, and blocks with the old options
+    /// can still be in memory, so the memory limit counts them too. After a complete
+    /// [`LzmaAction::FullFlush`] no block is left, and options that did not fit before may fit then.
+    ///
     /// # Errors
     ///
-    /// Returns [`Error::Param`] at any other time, [`Error::MemoryLimit`] if the limit does not allow the
-    /// options for [`Self::threads`] threads, or the errors of [`Self::new`]. After an error the encoder
-    /// goes on with the old options and filters.
-    ///
-    /// The threads keep their old encoders until they get a new block, and blocks with the old options can
-    /// still be in memory, so the memory limit counts them too. After a complete
-    /// [`LzmaAction::FullFlush`] no block is left, and options that did not fit before may fit then.
+    /// Returns [`Error::Param`] at any other time, [`Error::MemoryLimit`] if the limit does not allow
+    /// the options for [`Self::threads`] threads, or the errors of [`Self::new`]. After an error the
+    /// encoder goes on with the old options and filters.
     pub fn update_filters(&mut self, lzma2: Lzma2Options, filters: &[Filter]) -> Result<()> {
         self.calls.check_update()?;
         if self.open_block.is_some() {
@@ -439,15 +431,15 @@ impl ThreadedEncoder {
         Ok(())
     }
 
-    /// Returns the largest number of threads that the encoder uses. It is less than the number in the
-    /// options if the memory limit does not allow more.
+    /// Returns the largest number of threads that the encoder uses. The memory limit can make it less
+    /// than the number in the options.
     pub fn threads(&self) -> u32 {
         self.threads
     }
 
     /// Returns the number of input bytes coded and of output bytes made so far.
     ///
-    /// Unlike [`Self::total_in`] and [`Self::total_out`] this follows the work of the threads, with the
+    /// Unlike [`Self::total_in`] and [`Self::total_out`] this follows the work of the threads, also in
     /// blocks that are not finished. The numbers never go down. At the end of the stream they are the
     /// totals.
     pub fn progress(&self) -> (u64, u64) {
@@ -455,12 +447,12 @@ impl ThreadedEncoder {
         (progress.input, self.container_size + progress.output)
     }
 
-    /// Returns the total number of source bytes accepted by the encoder.
+    /// Returns the number of input bytes consumed so far.
     pub fn total_in(&self) -> u64 {
         self.calls.total_in()
     }
 
-    /// Returns the total number of encoded bytes written through [`Self::process`].
+    /// Returns the number of encoded bytes written so far.
     pub fn total_out(&self) -> u64 {
         self.calls.total_out()
     }

@@ -1,10 +1,7 @@
-//! Read-only `.7z` archive support built on the portable C decoder from the upstream SDK.
+//! Reader of `.7z` archives, built on the C decoder of the SDK.
 //!
-//! The current implementation supports listing entries and extracting files into memory.
-//! Encrypted archives are not supported by this safe wrapper.
-//!
-//! Archives need `sdk-16-04` or newer. The header parser of SDK 9.20 reads and writes out of bounds
-//! on damaged files, so with `sdk-9-20` opening an archive returns
+//! The header parser of SDK 9.20 reads and writes out of bounds on damaged files, so with
+//! `sdk-9-20` opening an archive returns
 //! [`Error::UnsupportedFeature`](crate::Error::UnsupportedFeature).
 
 #[cfg(not(feature = "sdk-9-20"))]
@@ -19,22 +16,22 @@ pub use reader::Archive;
 #[cfg(feature = "sdk-9-20")]
 pub use unsupported::Archive;
 
-/// Metadata for a file or directory stored in a `.7z` archive.
+/// A file or directory in a `.7z` archive.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArchiveEntry {
-    /// Zero-based index used by the SDK extraction routines.
+    /// Index of the entry, from 0.
     pub index: u32,
-    /// UTF-8 file name decoded from the archive header.
+    /// Name of the entry.
     pub name: String,
     /// Whether the entry is a directory.
     pub is_dir: bool,
-    /// Uncompressed size reported by the archive metadata.
+    /// Uncompressed size in bytes.
     pub unpacked_size: u64,
-    /// Optional platform attributes if present in the archive.
+    /// Attributes of the platform, if the archive has them.
     pub attributes: Option<u32>,
-    /// Optional NTFS creation timestamp encoded as a raw 64-bit value.
+    /// NTFS creation time as a raw 64-bit value, if the archive has it.
     pub created_time: Option<u64>,
-    /// Optional NTFS modification timestamp encoded as a raw 64-bit value.
+    /// NTFS modification time as a raw 64-bit value, if the archive has it.
     pub modified_time: Option<u64>,
 }
 
@@ -64,12 +61,12 @@ impl ArchiveLimits {
 
     /// Limits the unpacked size of a solid block in bytes.
     ///
-    /// The SDK unpacks the whole block to read one file from it, so this bounds the size of the
-    /// block and not of the file.
+    /// The SDK unpacks the whole block to read one file from it, so this is not a limit for the
+    /// file.
     ///
-    /// The temporary buffers of a BCJ2 block can take as much memory again as the block, so unpacked
-    /// data can take up to twice the limit. The packed range coder stream of such a block is also
-    /// read into memory and can be up to 5 bytes larger than the limit.
+    /// The temporary buffers of a BCJ2 block can take as much memory again as the block, so
+    /// unpacked data can take up to twice the limit. The packed range coder stream of such a block
+    /// is also read into memory and can be up to 5 bytes larger than the limit.
     pub fn max_block_size(mut self, max_block_size: u64) -> Self {
         self.max_block_size = Some(max_block_size);
         self

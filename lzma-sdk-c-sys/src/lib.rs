@@ -1,3 +1,5 @@
+//! Raw bindings to the C code of the `LZMA SDK`, in the version that the Cargo feature selects.
+
 #![deny(unsafe_op_in_unsafe_fn)]
 #![allow(non_camel_case_types, non_snake_case, non_upper_case_globals)]
 

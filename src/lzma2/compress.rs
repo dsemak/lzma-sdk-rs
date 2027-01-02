@@ -10,38 +10,26 @@ use crate::{Lzma2Options, Lzma2Property};
 
 use super::sdk_encoder::EncoderHandle;
 
-/// Slack added to the input length to allocate the output buffer.
+/// Room in the output buffer for data that does not compress.
 const ENCODE_OUTPUT_CAPACITY_SLACK: usize = 1024;
 
-/// Output of an `LZMA2` encode operation.
+/// Output of [`compress`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompressedData {
-    /// One-byte `LZMA2` property header required for decompression.
+    /// Property byte, which a decoder needs. It is not a part of `compressed`.
     pub property: Lzma2Property,
-    /// Number of bytes in the original uncompressed payload.
+    /// Number of input bytes.
     pub uncompressed_len: usize,
-    /// Encoded `LZMA2` payload bytes.
+    /// The `LZMA2` data.
     pub compressed: Vec<u8>,
 }
 
-/// Compresses a slice of raw input data with the specified `LZMA2` compression options.
-///
-/// The property byte, which a decoder needs, is in [`CompressedData::property`]. It is not a part of
-/// [`CompressedData::compressed`].
-///
-/// # Arguments
-///
-/// * `input` - The raw data to be compressed.
-/// * `options` - Compression settings to use.
+/// Compresses `input` in one call.
 ///
 /// # Errors
 ///
-/// Returns the errors of [`Lzma2Encoder::new`](crate::Lzma2Encoder::new), or [`Error::Mem`] if there is
-/// not enough memory for the output.
-///
-/// # Returns
-///
-/// [`CompressedData`] with the property byte, the encoded output and the length of the input.
+/// Returns the errors of [`Lzma2Encoder::new`](crate::Lzma2Encoder::new), or [`Error::Mem`] if
+/// there is not enough memory for the output.
 pub fn compress(input: &[u8], options: &Lzma2Options) -> Result<CompressedData> {
     let encoder = EncoderHandle::new(&options.to_raw_props()?)?;
 

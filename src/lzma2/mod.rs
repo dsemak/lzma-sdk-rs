@@ -1,6 +1,4 @@
-//! Safe, idiomatic wrappers for raw `LZMA2` streams.
-//!
-//! It has the options, the streaming encoder and decoder, and [`compress`] for data in memory.
+//! `LZMA2` data: options, streaming encoder and decoder, and [`compress()`] for data in memory.
 
 mod chunk_coder;
 mod compress;
@@ -32,19 +30,20 @@ pub use Property as Lzma2Property;
 /// Largest sum of `lc` and `lp` in `LZMA2` data. `xz` has the same limit for `.lzma` files.
 pub(crate) const MAX_LC_LP: u32 = 4;
 
-/// Encoded one-byte `LZMA2` property value.
+/// Property byte of `LZMA2` data, which holds the dictionary size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Property(u8);
 
 impl Property {
-    /// Creates a property wrapper from the raw SDK byte.
+    /// Creates a property from its byte.
     ///
-    /// Valid bytes are 0 to 40. The byte is not checked here: [`Lzma2Decoder::new`] refuses the others.
+    /// Valid bytes are 0 to 40. The byte is not checked here: [`Lzma2Decoder::new`] refuses the
+    /// others.
     pub fn new(raw: u8) -> Self {
         Self(raw)
     }
 
-    /// Returns the raw SDK property byte.
+    /// Returns the byte.
     pub fn raw(self) -> u8 {
         self.0
     }

@@ -5,17 +5,14 @@ use crate::error::{map_status, Error, Result};
 use crate::sdk::alloc;
 use crate::Lzma2Property;
 
-/// Wrapper for the `LZMA2` encoder handle.
+/// An `LZMA2` encoder of the SDK.
 pub struct EncoderHandle {
     handle: lzma_sdk_c_sys::CLzma2EncHandle,
 }
 
 impl EncoderHandle {
-    /// Creates a new `LZMA2` encoder handle with the given options.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if there is not enough memory or the SDK does not accept the options.
+    /// Creates an encoder. Fails if there is not enough memory or the SDK does not accept the
+    /// options.
     pub fn new(props: &lzma_sdk_c_sys::CLzma2EncProps) -> Result<Self> {
         // SAFETY: The allocator pointers come from the SDK and remain valid for the process lifetime.
         let handle = unsafe { lzma_sdk_c_sys::Lzma2Enc_Create(alloc(), alloc()) };

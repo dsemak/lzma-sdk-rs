@@ -1,3 +1,5 @@
+//! Tests of parsing and printing filter strings, and of the memory estimates of chains.
+
 use crate::lzma::{self, Algorithm, EndMarkerMode};
 use crate::testing::alloc::measure_memory;
 use crate::testing::filters::supported_filters;

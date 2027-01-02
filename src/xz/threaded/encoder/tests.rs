@@ -1,3 +1,5 @@
+//! Tests of the threaded encoder.
+
 use std::num::NonZeroU32;
 use std::panic::resume_unwind;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,13 +14,13 @@ use crate::testing::alloc::{
     allocated_size, limit_allocations, refuse_large_allocations, with_allocations,
 };
 use crate::testing::filters::supported_filters;
-use crate::testing::{branch_heavy_data, mixed, noise, run_stream, text};
+use crate::testing::{branch_heavy_data, decode_xz as decode, mixed, noise, run_stream, text};
 use crate::xz::encoder::max_queued_input;
 use crate::xz::threaded::testing::{self, BlockHook, OpenOnDrop};
 use crate::xz::Check;
 use crate::{
-    Decoder, Encoder, Error, Filter, Lzma2Options, LzmaAction, LzmaOptions, LzmaOptionsBuilder,
-    Result, XzOptions,
+    Encoder, Error, Filter, Lzma2Options, LzmaAction, LzmaOptions, LzmaOptionsBuilder, Result,
+    XzOptions,
 };
 
 /// The methods that both encoders have.
@@ -151,14 +153,6 @@ fn encode(
     assert_eq!(encoder.progress(), totals);
     assert!(encoder.workers.len() <= threads as usize);
     encoded
-}
-
-fn decode(encoded: &[u8]) -> Vec<u8> {
-    let mut decoder = Decoder::new().unwrap();
-    run_stream(encoded, usize::MAX, 1 << 16, |input, output, action| {
-        let result = decoder.process(input, output, action);
-        (result, decoder.is_finished())
-    })
 }
 
 /// Makes the workers wait before every block for which `is_held` returns `true`.

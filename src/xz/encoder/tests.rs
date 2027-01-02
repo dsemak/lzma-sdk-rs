@@ -1,4 +1,4 @@
-//! Tests of the encoder, which also compare its output with that of the SDK.
+//! Tests of the encoder, also against the output of the SDK.
 
 use std::cell::Cell;
 use std::num::NonZeroU32;
@@ -11,7 +11,9 @@ use crate::lzma2::Lzma2ChunkCoder;
 use crate::sdk::{SliceInStream, VecOutStream};
 use crate::testing::alloc::{allocated_size, with_allocations, without_memory};
 use crate::testing::filters::{supported_filters, ALL_BRANCH_FILTERS};
-use crate::testing::{self, branch_heavy_data, mixed, noise, run_stream, text};
+use crate::testing::{
+    self, branch_heavy_data, decode_xz as decode, mixed, noise, run_stream, text,
+};
 use crate::xz::header::{filter_id, filter_properties};
 use crate::xz::{compress, Check};
 use crate::{
@@ -77,14 +79,6 @@ fn encode_in_pieces(
         let result = encoder.process(input, output, action);
         let totals = (encoder.total_in(), encoder.total_out());
         (result, totals, encoder.is_finished())
-    })
-}
-
-fn decode(encoded: &[u8]) -> Vec<u8> {
-    let mut decoder = Decoder::new().unwrap();
-    run_stream(encoded, usize::MAX, 1 << 16, |input, output, action| {
-        let result = decoder.process(input, output, action);
-        (result, decoder.is_finished())
     })
 }
 
@@ -1191,14 +1185,6 @@ fn a_failed_update_leaves_the_old_filters() {
         }
         assert_eq!(count == 3, needs_only_probabilities, "{count} allocations");
     }
-}
-
-#[test]
-fn compress_returns_the_payload_size() {
-    let input = text(1000);
-    let compressed = compress(&input, &XzOptions::default()).unwrap();
-    assert_eq!(compressed.uncompressed_len, input.len());
-    assert!(decode(&compressed.compressed) == input);
 }
 
 #[test]

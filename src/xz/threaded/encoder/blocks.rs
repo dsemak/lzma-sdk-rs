@@ -1,4 +1,4 @@
-//! The queue of the encoder.
+//! Block queue of the threaded encoder.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -9,7 +9,6 @@ use crate::xz::threaded::queue::{self, max_blocks, State};
 use crate::xz::threaded::segments::Segments;
 use crate::XzOptions;
 
-/// A complete block.
 pub struct FinishedBlock {
     pub data: Segments,
     /// Index with only this block.
@@ -130,15 +129,12 @@ impl Shared {
     }
 }
 
-/// Lets the tests look at the queue.
 #[cfg(test)]
 impl Shared {
-    /// Waits until all blocks in the queue are finished.
     pub fn wait_until_finished(&self) {
         self.wait_for(|state| unfinished(state) == 0);
     }
 
-    /// Returns the memory for the data of all blocks in the queue.
     pub fn data_capacity(&self) -> usize {
         let state = self.lock();
         let capacities = state.blocks.iter().map(|block| {

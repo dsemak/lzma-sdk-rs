@@ -1,4 +1,4 @@
-//! Reads the index of a stream and compares it with the blocks.
+//! Parser of the index of a stream, which also compares it with the blocks.
 
 use std::mem;
 

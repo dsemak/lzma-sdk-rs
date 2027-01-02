@@ -1,9 +1,7 @@
-//! Safe, idiomatic wrappers for raw `XZ` streams.
+//! Encoders, decoders and options of the `.xz` format.
 //!
-//! It has the options, the streaming encoders and decoder, and [`compress`] for data in memory.
-//!
-//! [`FileInfoDecoder`] reads the sizes and offsets of all streams and blocks of a file without decoding
-//! it, and returns a [`FileIndex`]. [`BlockHeader`] tells more about one block.
+//! [`compress()`] is for data in memory. [`FileInfoDecoder`] lists the streams and blocks of a file
+//! without decoding it, and [`BlockHeader`] tells more about one block.
 
 mod block;
 mod block_check;

@@ -44,10 +44,10 @@ impl RawProps {
 }
 
 impl Options {
-    /// Converts these options into the raw SDK encoder properties structure.
+    /// Returns the props for `Xz_Encode`.
     ///
-    /// Fails if `Xz_Encode` of this SDK version does not have an option, even if
-    /// [`Encoder`](crate::Encoder) supports it.
+    /// Fails if this SDK version does not have an option there, even if [`Encoder`](crate::Encoder)
+    /// supports it.
     #[cfg(feature = "sdk-9-20")]
     pub(crate) fn to_raw_props(&self) -> Result<lzma_sdk_c_sys::CLzma2EncProps> {
         if self.check != Check::Crc32 {
@@ -78,10 +78,10 @@ impl Options {
         self.lzma2.to_raw_props()
     }
 
-    /// Converts these options into the raw SDK encoder properties structure.
+    /// Returns the props for `Xz_Encode`.
     ///
-    /// Fails if `Xz_Encode` of this SDK version does not have an option, even if
-    /// [`Encoder`](crate::Encoder) supports it.
+    /// Fails if this SDK version does not have an option there, even if [`Encoder`](crate::Encoder)
+    /// supports it.
     #[cfg(feature = "sdk-16-04")]
     pub(crate) fn to_raw_props(&self) -> Result<RawProps> {
         if self.block_size.is_some()
@@ -104,9 +104,8 @@ impl Options {
         })
     }
 
-    /// Converts these options into the raw SDK encoder properties structure.
-    ///
-    /// Fails if there is more than one filter, even though [`Encoder`](crate::Encoder) supports it.
+    /// Returns the props for `Xz_Encode`. Fails if there is more than one filter, even though
+    /// [`Encoder`](crate::Encoder) supports it.
     #[cfg(any(feature = "sdk-19-00", feature = "sdk-23-01", feature = "sdk-26-00"))]
     pub(crate) fn to_raw_props(&self) -> Result<lzma_sdk_c_sys::CXzProps> {
         let mut props = self.to_raw_props_without_filters()?;

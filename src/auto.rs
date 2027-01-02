@@ -1,4 +1,4 @@
-//! Decoder that detects the format of a file.
+//! Streaming decoder that detects the format of a file.
 
 use std::fmt;
 
@@ -22,8 +22,8 @@ pub enum Format {
 impl Format {
     /// Returns the format of a file that starts with this byte.
     ///
-    /// A `.lzma` file has no magic bytes, so it is what remains. `L` could also start a `.lzma` file, but
-    /// only one with a sum of `lc` and `lp` that the decoder refuses.
+    /// A `.lzma` file has no magic bytes, so it is what remains. `L` could also start one, but only
+    /// with `lc` and `lp` that the decoder refuses.
     fn from_first_byte(byte: u8) -> Self {
         match byte {
             0xfd => Self::Xz,
@@ -70,29 +70,27 @@ macro_rules! call {
     };
 }
 
-/// Stateful decoder for `.xz`, `.lz` and `.lzma` files.
+/// Streaming decoder for `.xz`, `.lz` and `.lzma` files.
 ///
-/// The first byte decides which format it is: `0xfd` is `.xz`, `L` is `.lz`, and everything else is
-/// `.lzma`. That format has no magic bytes, so the decoder refuses headers that are valid but unlikely.
-/// It accepts a dictionary size of 2^n, 2^n + 2^(n-1), 0 or `u32::MAX`, an uncompressed size below
-/// 256 GiB or an unknown one, and `lc` and `lp` with a sum of at most 4. [`AloneDecoder`] reads other
-/// `.lzma` files.
-///
-/// # Options
+/// The first byte decides: `0xfd` is `.xz`, `L` is `.lz`, and everything else is `.lzma`. That format
+/// has no magic bytes, so the decoder refuses headers that are valid but unlikely. The dictionary size
+/// must be 2^n, 2^n + 2^(n-1), 0 or `u32::MAX`, the uncompressed size below 256 GiB or unknown, and the
+/// sum of `lc` and `lp` at most 4. [`AloneDecoder`] reads other `.lzma` files.
 ///
 /// `.xz` and `.lz` files are decoded as by [`Decoder`](crate::Decoder) and [`LzipDecoder`]. A `.lzma`
-/// file has no integrity check, so [`DecoderOptions::with_ignore_check`] has no effect, and
-/// [`Self::check_notice`] returns [`CheckNotice::NoCheck`] or [`CheckNotice::Check`] with the ID 0 after
-/// the first byte if the options ask for it.
+/// file has no integrity check: [`DecoderOptions::with_ignore_check`] has no effect, and
+/// [`Self::check_notice`] returns [`CheckNotice::NoCheck`] or [`CheckNotice::Check`] with the ID 0
+/// after the first byte if the options ask for it.
 ///
 /// # Data after the end
 ///
-/// By default the decoder accepts several streams. After an `.xz` stream only padding and other streams
-/// may follow. After the last member of an `.lz` file the decoder is finished at the first byte that does
-/// not belong to a member. `lzma_auto_decoder` of `liblzma` reports an error there. Here the caller can
-/// tell that other data follows by the input that is left once [`Self::is_finished`] returns `true`.
-/// Up to three bytes of it may be consumed, see [`LzipDecoder`]. Nothing may follow after a `.lzma`
-/// stream, and other data is [`Error::Data`].
+/// By default the decoder accepts several streams:
+///
+/// - After an `.xz` stream only padding and other streams may follow.
+/// - After the last member of an `.lz` file the decoder is finished at the first byte that does not
+///   belong to a member, and leaves the rest of the input. Up to three bytes of other data may be
+///   consumed, see [`LzipDecoder`]. `lzma_auto_decoder` of `liblzma` reports an error there.
+/// - After a `.lzma` stream nothing may follow, and other data is [`Error::Data`].
 ///
 /// With [`DecoderOptions::with_concatenated`] set to `false` the decoder is finished after the first
 /// stream and does not consume what follows, in all formats.
@@ -105,7 +103,7 @@ pub struct Decoder {
 }
 
 impl Decoder {
-    /// Creates a new decoder with the default options.
+    /// Creates a decoder with the default options.
     ///
     /// # Errors
     ///
@@ -114,13 +112,7 @@ impl Decoder {
         Self::with_options(DecoderOptions::default())
     }
 
-    /// Creates a new decoder.
-    ///
-    /// The memory for the data is allocated when the headers are read.
-    ///
-    /// # Arguments
-    ///
-    /// * `options` - The memory limit and what to do with several streams and with integrity checks.
+    /// Creates a decoder. The memory for the data is allocated when the headers are read.
     ///
     /// # Errors
     ///
@@ -133,7 +125,7 @@ impl Decoder {
         })
     }
 
-    /// Resets the decoder so it can process a new file of any format, also after an error.
+    /// Prepares the decoder for a new file of any format, also after an error.
     ///
     /// The options and the last memory limit stay. The memory is kept until the format of the next file
     /// is known.
@@ -144,50 +136,20 @@ impl Decoder {
         }
     }
 
-    /// Decodes a chunk of input into `output`.
-    ///
-    /// Returns the number of input bytes consumed and output bytes written. [`LzmaAction::Finish`] only
-    /// says that no input follows after `input`. The output may be of any size: repeat the call with the
-    /// input that is left until [`Self::is_finished`] returns `true`.
+    /// Decodes a part of a file, see the [streaming rules](crate#streaming).
     ///
     /// If the options ask for it, the call stops at the start of a stream, and [`Self::check_notice`]
     /// tells why. The next call goes on.
     ///
+    /// Truncated input and the counts before damaged data behave as in
+    /// [`Decoder::process`](crate::Decoder::process).
+    ///
     /// # Errors
     ///
-    /// Errors in the input are:
-    ///
-    /// - [`Error::NoArchive`] if the input is not a file of one of the formats
-    /// - [`Error::Data`] if the input is damaged, or if other data follows where the format does not
-    ///   allow it
-    /// - [`Error::Crc`] if an integrity check is wrong
-    /// - [`Error::Unsupported`] if the file uses a version, an option or a filter that is not known, or a
-    ///   filter that the selected SDK version does not have
-    /// - [`Error::Mem`] if an allocation has failed
-    ///
-    /// After one of them every call returns the same error until [`Self::reset`] is called.
-    ///
-    /// The errors that follow do not change the decoder:
-    ///
-    /// - [`Error::MemoryLimit`] if the next data needs more memory than the limit. Go on after
-    ///   [`Self::set_memory_limit`]
-    /// - [`Error::InputEof`] with [`LzmaAction::Finish`] if the input is truncated or empty
-    /// - [`Error::OutputEof`] with [`LzmaAction::Finish`] if `output` is empty and there is more to
-    ///   write
-    /// - [`Error::Param`] for an action that only encoders have
-    ///
-    /// If a call uses input or writes output before it finds an error, it returns `Ok` with the counts,
-    /// and the next call returns the error.
-    ///
-    /// With SDK 9.20 the number of bytes decoded before damaged data depends on the buffer sizes. Before
-    /// SDK 23.01 the input count may leave out the input used just before damaged data. With newer
-    /// versions it can differ by up to 4 bytes if the first byte of the `LZMA` data, or of such data in
-    /// an `LZMA2` chunk, is wrong. If an `.xz` block has filters and its data goes on after the
-    /// uncompressed size from the header, the input count can also include input after that place, up to
-    /// what gives 16 KiB of data.
-    ///
-    /// If the input is truncated, the output may lack the last literal or match, which is at most 273
-    /// bytes. The SDK can ask for more input before it writes them.
+    /// Returns the errors of [`Decoder::process`](crate::Decoder::process) or [`LzipDecoder::process`].
+    /// They mean the same for `.lzma` files, where other data after the stream is [`Error::Data`].
+    /// [`Error::NoArchive`] means that the input is not a file of one of the formats, and
+    /// [`Error::InputEof`] with [`LzmaAction::Finish`] can also mean that it is empty.
     pub fn process(
         &mut self,
         input: &[u8],
@@ -219,11 +181,10 @@ impl Decoder {
         call!(decoder, process(input, output, action))
     }
 
-    /// Returns `true` once the decoder has finished.
+    /// Returns `true` once the decoder has finished. It does not consume more input then.
     ///
-    /// If it accepts several streams, this needs [`LzmaAction::Finish`] and the end of the input. An
-    /// `.lz` file also ends where other data follows. Otherwise the decoder is finished after the first
-    /// stream. A finished decoder does not consume more input.
+    /// If it accepts several streams, this needs [`LzmaAction::Finish`] and the end of the input, or
+    /// other data after an `.lz` file. Otherwise it is after the first stream.
     pub fn is_finished(&self) -> bool {
         self.decoder
             .as_ref()
@@ -237,17 +198,16 @@ impl Decoder {
         self.format
     }
 
-    /// Returns why the last call of [`Self::process`] has stopped at the start of a stream, or `None` if
-    /// it has not. All output of the streams before it is written then.
+    /// Returns why the last call of [`Self::process`] has stopped at the start of a stream, or `None`
+    /// if it has not. All output of the streams before it is written then.
     pub fn check_notice(&self) -> Option<CheckNotice> {
         self.decoder
             .as_ref()
             .and_then(|decoder| call!(decoder, check_notice()))
     }
 
-    /// Returns the check ID of the current stream, or `None` before it is known.
-    ///
-    /// A `.lzma` file has no check, which is the ID 0. See [`Check::from_id`].
+    /// Returns the check ID of the current stream, or `None` before it is known. It is 0 for a `.lzma`
+    /// file, which has no check. See [`Check::from_id`].
     pub fn check_id(&self) -> Option<u8> {
         match (self.format?, self.decoder.as_ref()?) {
             (_, FormatDecoder::Xz(decoder)) => decoder.check_id(),
@@ -265,8 +225,8 @@ impl Decoder {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::MemoryLimit`] if `limit` is less than [`Self::memory_usage`]. The old limit
-    /// stays then.
+    /// Returns [`Error::MemoryLimit`] and keeps the old limit if `limit` is less than
+    /// [`Self::memory_usage`].
     pub fn set_memory_limit(&mut self, limit: u64) -> Result<()> {
         match &mut self.decoder {
             Some(decoder) => call!(decoder, set_memory_limit(limit))?,
@@ -279,23 +239,23 @@ impl Decoder {
     /// Returns how much memory in bytes the decoder uses for the current data or keeps from the last
     /// one.
     ///
-    /// After [`Error::MemoryLimit`] this is the memory that the next data needs. The same is true after a
-    /// failed allocation for the data, until [`Self::reset`] is called. The number is the most that the
-    /// decoder requests. It does not include the overhead of the system allocator.
+    /// After [`Error::MemoryLimit`], and after a failed allocation until [`Self::reset`] is called,
+    /// this is the memory that the next data needs. The number is the most that the decoder requests,
+    /// without the overhead of the system allocator.
     pub fn memory_usage(&self) -> u64 {
         self.decoder
             .as_ref()
             .map_or(BASE_MEMORY, |decoder| call!(decoder, memory_usage()))
     }
 
-    /// Returns the total number of compressed bytes consumed so far.
+    /// Returns the number of compressed bytes consumed so far.
     pub fn total_in(&self) -> u64 {
         self.decoder
             .as_ref()
             .map_or(0, |decoder| call!(decoder, total_in()))
     }
 
-    /// Returns the total number of decoded bytes produced so far.
+    /// Returns the number of decoded bytes written so far.
     pub fn total_out(&self) -> u64 {
         self.decoder
             .as_ref()

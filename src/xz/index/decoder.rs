@@ -1,4 +1,4 @@
-//! Reads the index of one stream into a list of blocks.
+//! Decoder of the index of one stream.
 
 use std::fmt;
 
@@ -42,8 +42,8 @@ impl IndexReader {
 
     /// Takes the index from `input` and returns `true` at its end.
     ///
-    /// `check_memory` gets the number of blocks before any memory is allocated for them. The reader can
-    /// go on after its error.
+    /// `check_memory` gets the number of blocks before memory is allocated for them. The reader can go
+    /// on after its error.
     pub fn read(
         &mut self,
         input: &mut &[u8],
@@ -106,12 +106,7 @@ pub struct IndexDecoder {
 }
 
 impl IndexDecoder {
-    /// Creates a decoder.
-    ///
-    /// # Arguments
-    ///
-    /// * `memory_limit` - The largest number of bytes that the decoder may request. `u64::MAX` means no
-    ///   limit.
+    /// Creates a decoder that may request up to `memory_limit` bytes. `u64::MAX` means no limit.
     pub fn new(memory_limit: u64) -> Self {
         Self {
             memory_limit,
@@ -121,24 +116,24 @@ impl IndexDecoder {
         }
     }
 
-    /// Decodes a piece of the index of any size and returns the number of bytes used. The decoder does
-    /// not use bytes after the end of the index.
+    /// Decodes a piece of the index of any size and returns the number of bytes used. Bytes after the
+    /// end of the index are not used.
     ///
     /// # Errors
+    ///
+    /// After one of these errors every call returns the same error:
     ///
     /// - [`Error::Data`] if the index is damaged
     /// - [`Error::Mem`] if there is not enough memory
     ///
-    /// After one of them every call returns the same error. The errors that follow do not change the
-    /// decoder:
+    /// These errors do not change the decoder:
     ///
     /// - [`Error::MemoryLimit`] if the index has too many blocks for the limit. This is found before
     ///   memory is allocated for them. Go on after [`Self::set_memory_limit`]
     /// - [`Error::InputEof`] with [`LzmaAction::Finish`] if the index is truncated
     /// - [`Error::Param`] for an action that only encoders have
     ///
-    /// If a call uses input before it finds an error, it returns the number of bytes, and the next call
-    /// returns the error.
+    /// If a call uses input before it finds an error, the next call returns the error.
     pub fn process(&mut self, input: &[u8], action: LzmaAction) -> Result<usize> {
         let Self {
             memory_limit,
@@ -188,8 +183,8 @@ impl IndexDecoder {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::MemoryLimit`] if `limit` is less than [`Self::memory_usage`]. The old limit
-    /// stays then.
+    /// Returns [`Error::MemoryLimit`] and keeps the old limit if `limit` is less than
+    /// [`Self::memory_usage`].
     pub fn set_memory_limit(&mut self, limit: u64) -> Result<()> {
         check_memory_limit(self.memory_usage(), limit)?;
         self.memory_limit = limit;
@@ -199,8 +194,8 @@ impl IndexDecoder {
     /// Returns how much memory in bytes the decoder needs for the number of blocks that it has read
     /// from the index.
     ///
-    /// After [`Error::MemoryLimit`] this is the smallest limit that is enough. The number does not
-    /// include the overhead of the system allocator.
+    /// After [`Error::MemoryLimit`] this is the smallest limit that is enough. The overhead of the
+    /// system allocator is not included.
     pub fn memory_usage(&self) -> u64 {
         let block_count = match (&self.reader, &self.index) {
             (Some(reader), _) => reader.block_count(),
@@ -210,7 +205,7 @@ impl IndexDecoder {
         required_memory(block_count)
     }
 
-    /// Returns the total number of bytes used so far.
+    /// Returns the number of bytes used so far.
     pub fn total_in(&self) -> u64 {
         self.progress.total_in()
     }

@@ -1,7 +1,6 @@
-//! Safe, idiomatic wrappers for raw `LZMA` streams.
+//! Raw `LZMA` streams: options, properties, streaming encoder and decoder.
 //!
-//! It has the options, the properties and the streaming encoder and decoder. The properties are not a
-//! part of the stream, so a decoder needs them from somewhere else.
+//! The properties are not a part of the stream, so a decoder needs them from somewhere else.
 
 mod decoder;
 mod encoder;

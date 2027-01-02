@@ -1,4 +1,4 @@
-//! Decodes one block: the compressed data, the padding and the check.
+//! Decoder of one block: the compressed data, the padding and the check.
 
 use std::mem;
 

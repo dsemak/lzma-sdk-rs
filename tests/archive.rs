@@ -1,7 +1,8 @@
 //! Opens a `.7z` archive in a process that has not used the SDK before.
 //!
 //! Tests in this file must not call the encoder, `crc32`, `Crc64` or the `.xz` decoder. They fill
-//! the CRC tables for the whole process and would hide an archive reader that does not do it itself.
+//! the CRC tables for the whole process and would hide an archive reader that does not do it
+//! itself.
 
 use lzma_sdk::{Archive, Error};
 

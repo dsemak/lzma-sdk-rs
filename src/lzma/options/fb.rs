@@ -1,11 +1,4 @@
-//! `FastBytes` option for raw `LZMA` encoding.
-//
-//! This is the nice length of liblzma. When the match finder finds a match of at least this length, the
-//! encoder takes it and does not look for a better one. Higher values usually make the output smaller
-//! and the encoder slower.
-//!
-//! The range is 5 to 273. liblzma also accepts 2 to 4, but the SDK would use 5 for them, so they are an
-//! error here.
+//! The `fb` option: number of fast bytes.
 
 use crate::error::{invalid_option, Error};
 
@@ -13,35 +6,29 @@ const MIN_FAST_BYTES: u32 = 5;
 const MAX_FAST_BYTES: u32 = 273;
 const DEFAULT_FAST_BYTES: u32 = 64;
 
-/// Number of fast bytes used by the encoder, from 5 to 273.
+/// Number of fast bytes (`fb`), from 5 to 273. The default is 64.
 ///
-/// This is the nice length of liblzma, which also accepts 2 to 4. The SDK would use 5 for them, so they
-/// are an error here.
+/// This is the nice length of liblzma. When the match finder finds a match of at least this length,
+/// the encoder takes it and does not look for a better one. Higher values usually make the output
+/// smaller and the encoder slower.
+///
+/// liblzma also accepts 2 to 4. The SDK would use 5 for them, so they are an error here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct FastBytes(u32);
 
 impl FastBytes {
-    /// Minimum [`FastBytes`] value supported by the encoder.
+    /// Smallest value.
     pub const MIN: Self = Self(MIN_FAST_BYTES);
-    /// Maximum [`FastBytes`] value supported by the encoder.
+    /// Largest value.
     pub const MAX: Self = Self(MAX_FAST_BYTES);
-    /// Default [`FastBytes`] value used by the encoder.
+    /// Default value.
     pub const DEFAULT: Self = Self(DEFAULT_FAST_BYTES);
 
-    /// Creates [`FastBytes`] from a raw `u32`.
-    ///
-    /// # Arguments
-    ///
-    /// * `value` - The value to create the [`FastBytes`] from.
-    ///
-    /// # Returns
-    ///
-    /// A [`Result`] containing the [`FastBytes`] or an [`Error`](crate::error::Error)
-    /// if the value is outside the supported range.
+    /// Creates the option.
     ///
     /// # Errors
     ///
-    /// Returns an error if the value is outside the supported range.
+    /// Returns [`Error::InvalidOption`] if `value` is not in the range of the type.
     pub fn new(value: u32) -> Result<Self, Error> {
         if (MIN_FAST_BYTES..=MAX_FAST_BYTES).contains(&value) {
             Ok(Self(value))
@@ -53,7 +40,7 @@ impl FastBytes {
         }
     }
 
-    /// Returns the raw numeric value expected by the SDK.
+    /// Returns the number.
     pub fn get(self) -> u32 {
         self.0
     }
@@ -61,7 +48,7 @@ impl FastBytes {
 
 impl From<FastBytes> for i32 {
     fn from(value: FastBytes) -> Self {
-        // SAFETY: fast bytes are always in the range of [5, 273].
+        // The value is at most 273.
         i32::try_from(value.0).unwrap()
     }
 }

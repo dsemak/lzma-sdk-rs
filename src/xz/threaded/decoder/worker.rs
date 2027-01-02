@@ -1,4 +1,4 @@
-//! The threads that decode the blocks.
+//! Worker that decodes blocks.
 
 use crate::coder::StepState;
 use crate::error::{Error, Result};

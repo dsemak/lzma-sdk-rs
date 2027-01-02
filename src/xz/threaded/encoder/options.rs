@@ -78,10 +78,10 @@ impl ThreadedOptions {
 
     /// Returns the most memory in bytes that an encoder requests with these options and all threads.
     ///
-    /// The number covers the input and the output of the blocks and the SDK encoders. An encoder needs
-    /// less for small input, or if the caller takes the output soon. The index, which has a few bytes
-    /// for every block, the stacks of the threads and the overhead of the system allocator are not
-    /// included, so the process can use somewhat more. The memory limit does not change the result.
+    /// This is the input and the output of the blocks and the SDK encoders. An encoder needs less for
+    /// small input, or if the caller takes the output soon. Not included are the index, which has a few
+    /// bytes for every block, the stacks of the threads and the overhead of the system allocator. The
+    /// memory limit does not change the result.
     ///
     /// # Errors
     ///

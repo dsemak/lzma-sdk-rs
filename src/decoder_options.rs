@@ -60,11 +60,11 @@ impl DecoderOptions {
 
     /// Sets whether the input may hold several streams.
     ///
-    /// If not, the decoder is finished after the first stream and does not consume what follows. If so,
-    /// it depends on the format what may follow after a stream:
+    /// If not, the decoder is finished after the first stream and does not consume what follows. If
+    /// so, this may follow after a stream:
     ///
     /// - `.xz`: stream padding and other streams, and nothing else
-    /// - `.lz`: other members, and then any data that does not start like a member. See
+    /// - `.lz`: other members, and then any data that does not start like a member, see
     ///   [`LzipDecoder`](crate::LzipDecoder)
     /// - `.lzma`: nothing, because such a file has only one stream
     pub fn with_concatenated(mut self, concatenated: bool) -> Self {
@@ -79,16 +79,15 @@ impl DecoderOptions {
         self
     }
 
-    /// Sets whether to stop at the start of a stream that has no integrity check.
-    ///
-    /// [`Decoder::check_notice`](crate::Decoder::check_notice) then returns [`CheckNotice::NoCheck`].
+    /// Sets whether to stop at the start of a stream without an integrity check.
+    /// [`Decoder::check_notice`](crate::Decoder::check_notice) then returns
+    /// [`CheckNotice::NoCheck`].
     pub fn with_tell_no_check(mut self, tell: bool) -> Self {
         self.tell_no_check = tell;
         self
     }
 
     /// Sets whether to stop at the start of a stream with a check that the crate cannot verify.
-    ///
     /// [`Decoder::check_notice`](crate::Decoder::check_notice) then returns
     /// [`CheckNotice::UnsupportedCheck`].
     pub fn with_tell_unsupported_check(mut self, tell: bool) -> Self {
@@ -97,9 +96,8 @@ impl DecoderOptions {
     }
 
     /// Sets whether to stop at the start of every stream.
-    ///
-    /// [`Decoder::check_notice`](crate::Decoder::check_notice) then returns [`CheckNotice::Check`], or
-    /// one of the other values if the options ask for it.
+    /// [`Decoder::check_notice`](crate::Decoder::check_notice) then returns [`CheckNotice::Check`],
+    /// or one of the other values if the options ask for it.
     pub fn with_tell_any_check(mut self, tell: bool) -> Self {
         self.tell_any_check = tell;
         self

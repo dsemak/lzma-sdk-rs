@@ -1,4 +1,4 @@
-//! Incremental `.lzma` decoder.
+//! Streaming `.lzma` decoder.
 
 use std::fmt;
 
@@ -30,15 +30,15 @@ enum Stage {
     End,
 }
 
-/// Incremental `.lzma` decoder.
+/// Streaming `.lzma` decoder.
 ///
 /// It accepts any dictionary size, and `lc` and `lp` with a sum of more than 4, which `xz` refuses.
 /// A decoder from [`Self::with_lc_lp_check`] refuses such a sum too.
 ///
 /// # Data after the stream
 ///
-/// The decoder is finished at the end of the stream and does not consume what follows. If the header
-/// has the size of the data, an end marker after the data is a part of the stream.
+/// The decoder is finished at the end of the stream and does not consume what follows. If the
+/// header has the size of the data, an end marker after the data is a part of the stream.
 pub struct Decoder {
     options: DecoderOptions,
     progress: Progress,
@@ -46,13 +46,13 @@ pub struct Decoder {
 }
 
 impl Decoder {
-    /// Creates a new `.lzma` decoder without a memory limit.
+    /// Creates a decoder without a memory limit.
     pub fn new() -> Result<Self> {
         Self::with_memory_limit(u64::MAX)
     }
 
-    /// Creates a new `.lzma` decoder that may request at most `limit` bytes of memory. `u64::MAX` means
-    /// no limit.
+    /// Creates a decoder that may request at most `limit` bytes of memory. `u64::MAX` means no
+    /// limit.
     ///
     /// The memory is allocated when the header is read. See [`Self::set_memory_limit`].
     ///
@@ -71,11 +71,11 @@ impl Decoder {
         })
     }
 
-    /// Creates a new `.lzma` decoder like [`Self::with_memory_limit`] that refuses files with a sum of
-    /// `lc` and `lp` of more than 4, as `xz` does.
+    /// Creates a decoder like [`Self::with_memory_limit`] that refuses files with a sum of `lc` and
+    /// `lp` of more than 4, as `xz` does.
     ///
-    /// [`Self::process`] then returns [`Error::NoArchive`] for the first byte and does not consume it.
-    /// The option stays after [`Self::reset`].
+    /// [`Self::process`] then returns [`Error::NoArchive`] for the first byte and does not consume
+    /// it. The option stays after [`Self::reset`].
     ///
     /// # Errors
     ///
@@ -88,9 +88,9 @@ impl Decoder {
 
     /// Creates a decoder for a file that has no other known format.
     ///
-    /// It refuses headers that `.lzma` files rarely have, and stops after the first byte if `options` ask
-    /// for a notice about the missing check. If they accept several streams, nothing may follow after the
-    /// stream.
+    /// It refuses headers that `.lzma` files rarely have, and stops after the first byte if
+    /// `options` ask for a notice about the missing check. If they accept several streams, nothing
+    /// may follow after the stream.
     pub(crate) fn for_unknown_file(options: DecoderOptions) -> Self {
         Self {
             options,
@@ -99,7 +99,7 @@ impl Decoder {
         }
     }
 
-    /// Resets the decoder so it can process a new `.lzma` file, also after an error.
+    /// Starts a new file, also after an error.
     ///
     /// The last memory limit stays. The memory of the last stream is kept for the next one.
     pub fn reset(&mut self) {
@@ -107,24 +107,28 @@ impl Decoder {
         self.progress.reset(None);
     }
 
-    /// Decodes the next chunk of `.lzma` input into `output`.
+    /// Decodes the next chunk of input, see the [streaming rules](crate#streaming).
     ///
-    /// [`LzmaAction::Finish`] only says that no input follows after `input`. The output may be of
-    /// any size: repeat the call with the input that is left until [`Self::is_finished`] returns
-    /// `true`. After that every call returns `Ok((0, 0))` and uses no input.
+    /// After the end every call returns `Ok((0, 0))` and uses no input.
+    ///
+    /// Before damaged data the counts depend on the SDK version. With 9.20 the number of bytes
+    /// decoded depends on the buffer sizes. Before 23.01 the input count may leave out the input
+    /// used just before the damage. With newer versions it can differ by up to 4 bytes if the first
+    /// byte of the `LZMA` data is wrong.
+    ///
+    /// If the input is truncated, the output may lack the last literal or match, which is at most
+    /// 273 bytes. The SDK can ask for more input before it writes them.
     ///
     /// # Errors
     ///
-    /// Errors in the input are:
+    /// After these errors every call returns the same error until [`Self::reset`] is called:
     ///
-    /// - [`Error::NoArchive`] if the first byte is not valid or [`Self::with_lc_lp_check`] refuses it, so
-    ///   this is not a `.lzma` file
+    /// - [`Error::NoArchive`] if the first byte is not valid or [`Self::with_lc_lp_check`] refuses
+    ///   it, so this is not a `.lzma` file
     /// - [`Error::Data`] if the data is damaged
     /// - [`Error::Mem`] if the allocation of the dictionary has failed
     ///
-    /// After one of them every call returns the same error until [`Self::reset`] is called.
-    ///
-    /// The errors that follow do not change the decoder:
+    /// These errors do not change the decoder:
     ///
     /// - [`Error::MemoryLimit`] if the stream needs more memory than the limit. Go on after
     ///   [`Self::set_memory_limit`]
@@ -132,16 +136,6 @@ impl Decoder {
     /// - [`Error::OutputEof`] with [`LzmaAction::Finish`] if `output` is empty and there is more to
     ///   write
     /// - [`Error::Param`] for an action that only encoders have
-    ///
-    /// If a call uses input or writes output before it finds an error, it returns `Ok` with the counts,
-    /// and the next call returns the error.
-    ///
-    /// With SDK 9.20 the number of bytes decoded before damaged data depends on the buffer sizes.
-    /// Before SDK 23.01 the input count may leave out the input used just before damaged data. With
-    /// newer versions it can differ by up to 4 bytes if the first byte of the `LZMA` data is wrong.
-    ///
-    /// If the input is truncated, the output may lack the last literal or match, which is at most 273
-    /// bytes. The SDK can ask for more input before it writes them.
     pub fn process(
         &mut self,
         input: &[u8],
@@ -157,7 +151,7 @@ impl Decoder {
             })
     }
 
-    /// Returns `true` once the decoder has finished the current stream.
+    /// Returns `true` once the stream has ended and all output is written.
     pub fn is_finished(&self) -> bool {
         self.progress.is_finished()
     }
@@ -183,24 +177,23 @@ impl Decoder {
         Ok(())
     }
 
-    /// Returns how much memory in bytes the decoder uses for the current stream or keeps from the last
-    /// one.
+    /// Returns how much memory in bytes the decoder uses for the current stream or keeps from the
+    /// last one.
     ///
-    /// After [`Error::MemoryLimit`] this is the memory that the stream needs. The same is true after a
-    /// failed allocation of the dictionary, until [`Self::reset`] is called. The number is the most that
-    /// the decoder requests. It does not include the overhead of the system allocator. If the header has
-    /// a size of the data that is smaller than the dictionary, the decoder uses a dictionary of this
-    /// size.
+    /// After [`Error::MemoryLimit`], and after a failed allocation until [`Self::reset`] is called,
+    /// this is the memory that the stream needs. The number is the most that the decoder requests,
+    /// without the overhead of the system allocator. If the header has a size of the data that is
+    /// smaller than the dictionary, the decoder uses a dictionary of this size.
     pub fn memory_usage(&self) -> u64 {
         self.container.memory_usage()
     }
 
-    /// Returns the total number of encoded bytes consumed so far.
+    /// Returns the number of input bytes consumed so far.
     pub fn total_in(&self) -> u64 {
         self.progress.total_in()
     }
 
-    /// Returns the total number of decoded bytes produced so far.
+    /// Returns the number of output bytes written so far.
     pub fn total_out(&self) -> u64 {
         self.progress.total_out()
     }

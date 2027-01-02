@@ -1,7 +1,6 @@
-//! Decoder of `.lz` files, the format of `lzip`.
+//! Streaming `.lz` decoder.
 //!
-//! A file has one or more members, and each of them is a complete `LZMA` stream with a header, a CRC32
-//! and its sizes. The crate has no encoder for this format.
+//! The crate has no encoder for this format.
 
 use std::fmt;
 
@@ -39,16 +38,17 @@ enum Stage {
     End,
 }
 
-/// Stateful `.lz` decoder for incremental processing.
+/// Streaming `.lz` decoder for versions 0 and 1 of the format.
 ///
-/// It reads versions 0 and 1 of the format.
+/// A file has one or more members, and each of them is a complete `LZMA` stream with a header, a CRC32
+/// and its sizes.
 ///
 /// # Data after the last member
 ///
 /// By default the decoder reads all members. The format allows other data after them, so the decoder is
-/// finished at the first byte that differs from the start of a member, `LZIP`, and does not consume this
-/// byte. If the other data starts with `L`, `LZ` or `LZI`, these bytes are consumed. If it starts with
-/// `LZIP`, it is a damaged member.
+/// finished at the first byte that differs from the start of a member, `LZIP`, and does not consume
+/// this byte. If the other data starts with `L`, `LZ` or `LZI`, these bytes are consumed. If it starts
+/// with `LZIP`, it is a damaged member.
 ///
 /// If the options accept only one member, the decoder is finished right after it and consumes nothing
 /// that follows.
@@ -59,7 +59,7 @@ pub struct Decoder {
 }
 
 impl Decoder {
-    /// Creates a new `.lz` decoder with the default options. It accepts several members.
+    /// Creates a decoder with the default options. It accepts several members.
     ///
     /// # Errors
     ///
@@ -68,13 +68,7 @@ impl Decoder {
         Self::with_options(DecoderOptions::default())
     }
 
-    /// Creates a new `.lz` decoder.
-    ///
-    /// The memory for a member is allocated when its header is read.
-    ///
-    /// # Arguments
-    ///
-    /// * `options` - The memory limit and what to do with several members and with the CRC32.
+    /// Creates a decoder. The memory for a member is allocated when its header is read.
     ///
     /// # Errors
     ///
@@ -88,7 +82,7 @@ impl Decoder {
         })
     }
 
-    /// Resets the decoder so it can process a new `.lz` file, also after an error.
+    /// Prepares the decoder for a new file, also after an error.
     ///
     /// The options and the last memory limit stay. The memory of the last member is kept for the next
     /// one.
@@ -97,45 +91,20 @@ impl Decoder {
         self.progress.reset(None);
     }
 
-    /// Decodes a chunk of `.lz` input into `output`.
-    ///
-    /// Returns the number of input bytes consumed and output bytes written. [`LzmaAction::Finish`] only
-    /// says that no input follows after `input`. The output may be of any size: repeat the call with the
-    /// input that is left until [`Self::is_finished`] returns `true`.
+    /// Decodes a part of an `.lz` file, see the [streaming rules](crate#streaming).
     ///
     /// If the options ask for it, the call stops after the version in the header of each member, and
     /// [`Self::check_notice`] returns the check, which is always CRC32. The next call goes on.
     ///
+    /// Truncated input and the counts before damaged `LZMA` data behave as in
+    /// [`Decoder::process`](crate::Decoder::process).
+    ///
     /// # Errors
     ///
-    /// Errors in the input are:
-    ///
-    /// - [`Error::NoArchive`] if the input does not start like an `.lz` file
-    /// - [`Error::Data`] if the input is damaged
-    /// - [`Error::Crc`] if the CRC32 of a member is wrong
-    /// - [`Error::Unsupported`] if a member has an unknown version
-    /// - [`Error::Mem`] if an allocation for a member has failed
-    ///
-    /// After one of them every call returns the same error until [`Self::reset`] is called.
-    ///
-    /// The errors that follow do not change the decoder:
-    ///
-    /// - [`Error::MemoryLimit`] if the next member needs more memory than the limit. Go on after
-    ///   [`Self::set_memory_limit`]
-    /// - [`Error::InputEof`] with [`LzmaAction::Finish`] if the input is truncated
-    /// - [`Error::OutputEof`] with [`LzmaAction::Finish`] if `output` is empty and there is more to
-    ///   write
-    /// - [`Error::Param`] for an action that only encoders have
-    ///
-    /// If a call uses input or writes output before it finds an error, it returns `Ok` with the counts,
-    /// and the next call returns the error.
-    ///
-    /// With SDK 9.20 the number of bytes decoded before damaged `LZMA` data depends on the buffer sizes.
-    /// Before SDK 23.01 the input count may leave out the input used just before such data. With newer
-    /// versions it can differ by up to 4 bytes if the first byte of the `LZMA` data is wrong.
-    ///
-    /// If the input is truncated, the output may lack the last literal or match, which is at most 273
-    /// bytes. The SDK can ask for more input before it writes them.
+    /// Returns the errors of [`Decoder::process`](crate::Decoder::process), for members instead of
+    /// blocks. [`Error::NoArchive`] means that the input does not start like an `.lz` file, and
+    /// [`Error::Unsupported`] that a member has an unknown version. Other data after the last member is
+    /// not an error.
     pub fn process(
         &mut self,
         input: &[u8],
@@ -151,11 +120,10 @@ impl Decoder {
             })
     }
 
-    /// Returns `true` once the decoder has finished.
+    /// Returns `true` once the decoder has finished. It does not consume more input then.
     ///
-    /// If it accepts several members, this needs other data after a member, or
-    /// [`LzmaAction::Finish`] and the end of the input. Otherwise the decoder is finished after the
-    /// first member. A finished decoder does not consume more input.
+    /// If it accepts several members, this needs other data after a member, or [`LzmaAction::Finish`]
+    /// and the end of the input. Otherwise it is after the first member.
     pub fn is_finished(&self) -> bool {
         self.progress.is_finished()
     }
@@ -166,8 +134,7 @@ impl Decoder {
         self.container.notice
     }
 
-    /// Returns the check ID of the format, which is the one of [`Check::Crc32`], or `None` before the
-    /// version of the first member is read.
+    /// Returns the ID of [`Check::Crc32`], or `None` before the version of the first member is read.
     pub fn check_id(&self) -> Option<u8> {
         self.container.check.map(Check::id)
     }
@@ -181,8 +148,8 @@ impl Decoder {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::MemoryLimit`] if `limit` is less than [`Self::memory_usage`]. The old limit
-    /// stays then.
+    /// Returns [`Error::MemoryLimit`] and keeps the old limit if `limit` is less than
+    /// [`Self::memory_usage`].
     pub fn set_memory_limit(&mut self, limit: u64) -> Result<()> {
         check_memory_limit(self.memory_usage(), limit)?;
         self.options.memory_limit = limit;
@@ -192,19 +159,19 @@ impl Decoder {
     /// Returns how much memory in bytes the decoder uses for the current member or keeps from the last
     /// one.
     ///
-    /// After [`Error::MemoryLimit`] this is the memory that the next member needs. The same is true after
-    /// a failed allocation for a member, until [`Self::reset`] is called. The number is the most that the
-    /// decoder requests. It does not include the overhead of the system allocator.
+    /// After [`Error::MemoryLimit`], and after a failed allocation until [`Self::reset`] is called,
+    /// this is the memory that the next member needs. The number is the most that the decoder requests,
+    /// without the overhead of the system allocator.
     pub fn memory_usage(&self) -> u64 {
         self.container.memory_usage()
     }
 
-    /// Returns the total number of compressed bytes consumed so far.
+    /// Returns the number of compressed bytes consumed so far.
     pub fn total_in(&self) -> u64 {
         self.progress.total_in()
     }
 
-    /// Returns the total number of decoded bytes produced so far.
+    /// Returns the number of decoded bytes written so far.
     pub fn total_out(&self) -> u64 {
         self.progress.total_out()
     }
@@ -310,8 +277,7 @@ impl Container {
         }
     }
 
-    /// Reads the field of the current stage, which has no output. Returns `None` if the next stage can
-    /// start.
+    /// Reads the field of the current stage. Returns `None` if the next stage can start.
     fn read_field(
         &mut self,
         options: &DecoderOptions,

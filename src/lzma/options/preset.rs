@@ -1,4 +1,4 @@
-//! `Preset` option for `LZMA` encoding.
+//! The presets of `xz`: a level and whether it is extreme.
 
 use crate::error::{invalid_option, Error};
 
@@ -14,7 +14,7 @@ pub struct Preset {
 impl Preset {
     /// Largest level.
     pub const MAX_LEVEL: u32 = 9;
-    /// The default preset of `xz`, which is level 6.
+    /// The default of `xz`, which is level 6.
     pub const DEFAULT: Self = Self {
         level: 6,
         is_extreme: false,
@@ -38,8 +38,8 @@ impl Preset {
         })
     }
 
-    /// Sets whether the encoder tries harder to make the output small. This takes more time, but the
-    /// decoder needs the same memory.
+    /// Sets whether the encoder tries harder to make the output small. This takes more time, but
+    /// the decoder needs the same memory.
     pub fn with_extreme(mut self, is_extreme: bool) -> Self {
         self.is_extreme = is_extreme;
         self

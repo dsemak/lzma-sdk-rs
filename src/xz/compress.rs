@@ -5,21 +5,16 @@ use crate::{LzmaAction, XzOptions};
 
 use super::encoder::Encoder;
 
-/// Output of an `XZ` encode operation.
+/// Output of [`compress`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompressedData {
-    /// Number of bytes in the original uncompressed payload.
+    /// Size of the input in bytes.
     pub uncompressed_len: usize,
-    /// Encoded `XZ` payload bytes.
+    /// The complete `.xz` stream.
     pub compressed: Vec<u8>,
 }
 
-/// Compresses a slice of raw input data to a complete `.xz` stream.
-///
-/// # Arguments
-///
-/// * `input` - The raw data to be compressed.
-/// * `options` - Compression settings to use.
+/// Compresses data in memory to a complete `.xz` stream.
 ///
 /// # Errors
 ///
@@ -42,4 +37,18 @@ pub fn compress(input: &[u8], options: &XzOptions) -> Result<CompressedData> {
         uncompressed_len: input.len(),
         compressed,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{decode_xz, text};
+
+    #[test]
+    fn compress_returns_the_payload_size() {
+        let input = text(1000);
+        let compressed = compress(&input, &XzOptions::default()).unwrap();
+        assert_eq!(compressed.uncompressed_len, input.len());
+        assert!(decode_xz(&compressed.compressed) == input);
+    }
 }

@@ -9,23 +9,23 @@ use crate::{LzmaAction, LzmaOptions, LzmaProps};
 
 use super::round_dict_size;
 
-/// Outcome reported by raw `LZMA` decoding.
+/// Status of the SDK after a call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DecodeStatus {
-    /// The SDK did not provide a more specific status value.
+    /// The SDK gave no status.
     NotSpecified,
-    /// The stream finished and consumed an explicit end marker.
+    /// The stream ended with a marker.
     FinishedWithMark,
-    /// The stream is still in progress.
+    /// The stream goes on.
     NotFinished,
-    /// More input is required to continue decoding.
+    /// The decoder needs more input.
     NeedsMoreInput,
-    /// The stream may have finished even though no explicit marker was seen.
+    /// The stream may have ended without a marker.
     MaybeFinishedWithoutMark,
 }
 
 impl DecodeStatus {
-    /// Converts a raw `LZMA` status code to a [`DecodeStatus`].
+    /// Converts a status code of the SDK.
     fn from_raw(status: lzma_sdk_c_sys::ELzmaStatus) -> Self {
         match status {
             value if value == lzma_sdk_c_sys::ELzmaStatus_LZMA_STATUS_FINISHED_WITH_MARK => {
@@ -47,12 +47,12 @@ impl DecodeStatus {
     }
 }
 
-/// Finish mode used by decode operations.
+/// Whether the stream must end in a call of the SDK.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FinishMode {
-    /// Decode as much as possible without requiring the stream to end.
+    /// It may go on.
     Any,
-    /// Require the current call to finish the stream.
+    /// It must end when the output is full.
     End,
 }
 
@@ -171,8 +171,8 @@ impl SdkDecoder {
         self.props.as_ref().map_or(0, Self::required_memory)
     }
 
-    /// Decodes up to the end of the stream or of the buffers and checks whether the stream has ended.
-    /// [`Self::start`] must have succeeded.
+    /// Decodes up to the end of the stream or of the buffers and checks whether the stream has
+    /// ended. [`Self::start`] must have succeeded.
     ///
     /// `action` matters only for a stream with [`StreamEnd::MarkerOrInputEnd`].
     pub fn decode(&mut self, input: &[u8], output: &mut [u8], action: LzmaAction) -> Step {
@@ -202,13 +202,13 @@ impl Drop for SdkDecoder {
     }
 }
 
-/// Step result of a raw `LZMA` decode operation.
+/// Result of one SDK call.
 struct DecodeStep {
     /// Number of bytes of input consumed.
     input_consumed: usize,
     /// Number of bytes of output written.
     output_written: usize,
-    /// Status of the last decode operation, or its error.
+    /// Status of the call, or its error.
     status: Result<DecodeStatus>,
 }
 
@@ -268,23 +268,10 @@ fn decode_step(
     }
 }
 
-/// Performs a single raw LZMA decode operation into the provided output buffer.
+/// Makes one SDK call.
 ///
-/// This function advances the decoder state by consuming bytes from the input and producing
-/// decoded output. It handles incremental decoding and may be called repeatedly for streaming.
-///
-/// # Arguments
-///
-/// * `state` - Mutable reference to the decoder state allocated by the LZMA SDK.
-/// * `input` - Slice of input (compressed) bytes to decode from.
-/// * `output` - Mutable slice to receive decoded bytes.
-/// * `finish_mode` - Indicates the decoding termination behavior (see [`FinishMode`]).
-///
-/// # Returns
-///
-/// Returns a [`DecodeStep`] with details on how many bytes were consumed from the input and written
-/// to the output, as well as the operation status. The SDK sets both numbers even if it fails,
-/// but before 23.01 the first one leaves out the input of the step that failed.
+/// The SDK sets both counts even if it fails, but before 23.01 the first one leaves out the input
+/// of the step that failed.
 fn decode(
     state: &mut lzma_sdk_c_sys::CLzmaDec,
     input: &[u8],

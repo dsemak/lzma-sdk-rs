@@ -1,18 +1,14 @@
-//! Typed representation of the raw 5-byte `LZMA` properties header.
-//!
-//! This header is used for encoding and decoding low-level `LZMA` streams.
-//! It consists of the literal context bits (lc), literal position bits (lp),
-//! position bits (pb), and dictionary size, following the 7z/LZMA SDK layout.
+//! The five-byte properties of raw `LZMA` data.
 
 use std::mem::MaybeUninit;
 
 use crate::error::{invalid_option, map_status, Error};
 use crate::lzma::options::{LiteralContextBits, LiteralPosBits, PosBits, MIN_DICT_SIZE};
 
-/// Number of bytes in the encoded raw-LZMA properties header.
+/// Size of the encoded properties in bytes.
 pub const LZMA_PROPS_SIZE: usize = lzma_sdk_c_sys::LZMA_PROPS_SIZE as usize;
 
-/// Typed representation of the five-byte raw `LZMA` properties blob.
+/// Properties of raw `LZMA` data, which a decoder needs: `lc`, `lp`, `pb` and the dictionary size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Props {
     lc: LiteralContextBits,
@@ -22,23 +18,11 @@ pub struct Props {
 }
 
 impl Props {
-    /// Creates a typed raw `LZMA` properties value.
-    ///
-    /// # Arguments
-    ///
-    /// * `lc` - The literal context bits.
-    /// * `lp` - The literal position bits.
-    /// * `pb` - The position bits.
-    /// * `dict_size` - The dictionary size.
-    ///
-    /// # Returns
-    ///
-    /// A [`Result`] containing the [`Props`] or an [`Error`](crate::error::Error)
-    /// if the dictionary size is smaller than `MIN_DICT_SIZE`.
+    /// Creates properties with a dictionary of `dict_size` bytes.
     ///
     /// # Errors
     ///
-    /// Returns an error if the dictionary size is smaller than `MIN_DICT_SIZE`.
+    /// Returns [`Error::InvalidOption`] if `dict_size` is less than 4 KiB.
     pub fn new(
         lc: LiteralContextBits,
         lp: LiteralPosBits,
@@ -59,23 +43,14 @@ impl Props {
         })
     }
 
-    /// Decodes the five-byte raw property block produced by the SDK.
+    /// Decodes the five bytes that an encoder returns.
     ///
-    /// A dictionary size below 4 KiB is returned as 4 KiB. The stored size is in the last four bytes of
-    /// `encoded`, in little endian.
-    ///
-    /// # Arguments
-    ///
-    /// * `encoded` - The five-byte raw `LZMA` properties block to decode.
-    ///
-    /// # Returns
-    ///
-    /// A [`Result`] containing the decoded properties or an [`Error`](crate::error::Error)
-    /// if the encoded properties are not a valid raw `LZMA` properties block.
+    /// A dictionary size below 4 KiB is returned as 4 KiB. The stored size is in the last four
+    /// bytes of `encoded`, in little endian.
     ///
     /// # Errors
     ///
-    /// Returns an error if the encoded properties are not a valid raw `LZMA` properties block.
+    /// Returns an error if the first byte is not valid.
     pub fn decode(encoded: &[u8; LZMA_PROPS_SIZE]) -> Result<Self, Error> {
         let mut props = MaybeUninit::<lzma_sdk_c_sys::CLzmaProps>::zeroed();
 
@@ -100,7 +75,7 @@ impl Props {
         )
     }
 
-    /// Encodes the typed properties into the five-byte raw SDK representation.
+    /// Encodes the properties to the five bytes of the SDK.
     pub fn encode(self) -> [u8; LZMA_PROPS_SIZE] {
         let first = (u8::from(self.pb) * 5 + u8::from(self.lp)) * 9 + u8::from(self.lc);
         let mut encoded = [0_u8; LZMA_PROPS_SIZE];
@@ -109,31 +84,31 @@ impl Props {
         encoded
     }
 
-    /// Returns the literal context bits (`lc`) stored in the header.
+    /// Returns the literal context bits (`lc`).
     pub fn lc(self) -> LiteralContextBits {
         self.lc
     }
 
-    /// Returns the literal position bits (`lp`) stored in the header.
+    /// Returns the literal position bits (`lp`).
     pub fn lp(self) -> LiteralPosBits {
         self.lp
     }
 
-    /// Returns the position bits (`pb`) stored in the header.
+    /// Returns the position bits (`pb`).
     pub fn pb(self) -> PosBits {
         self.pb
     }
 
-    /// Returns the dictionary size in bytes, which is at least 4 KiB. [`Self::decode`] raises smaller
-    /// sizes to 4 KiB.
+    /// Returns the dictionary size in bytes, which is at least 4 KiB.
     pub fn dict_size(self) -> u32 {
         self.dict_size
     }
 }
 
 /// Rounds `size` up to 2^n or 2^n + 2^(n-1), or to `u32::MAX` if there is no such number.
-/// The property byte of `LZMA2` can only have these sizes, and `xz` refuses other sizes in the header of
-/// a `.lzma` file.
+///
+/// The property byte of `LZMA2` can only have these sizes, and `xz` refuses other sizes in the
+/// header of a `.lzma` file.
 pub fn round_dict_size(size: u32) -> u32 {
     if size.is_power_of_two() {
         return size;

@@ -1,4 +1,4 @@
-//! Finds the indexes of all streams in a file.
+//! Decoder that finds the indexes of all streams in a file.
 
 use std::fmt;
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
@@ -111,8 +111,8 @@ enum Stage {
 
 /// Decoder that reads the indexes of all streams of a file, without the compressed data.
 ///
-/// It needs only small parts of the file and asks the caller to seek to them. This is what `xz --list`
-/// does. [`FileIndex::from_reader`] is simpler for a file that implements [`Read`] and [`Seek`].
+/// It needs only small parts of the file and asks the caller to seek to them, like `xz --list`.
+/// [`FileIndex::from_reader`] is simpler for a file that implements [`Read`] and [`Seek`].
 pub struct FileInfoDecoder {
     file_size: u64,
     memory_limit: u64,
@@ -139,13 +139,10 @@ pub struct FileInfoDecoder {
 }
 
 impl FileInfoDecoder {
-    /// Creates a decoder. The first input must be the start of the file.
+    /// Creates a decoder for a file of `file_size` bytes. The first input must be the start of the
+    /// file.
     ///
-    /// # Arguments
-    ///
-    /// * `file_size` - Size of the file in bytes.
-    /// * `memory_limit` - The largest number of bytes that the decoder may request. `u64::MAX` means no
-    ///   limit.
+    /// The decoder may request up to `memory_limit` bytes. `u64::MAX` means no limit.
     pub fn new(file_size: u64, memory_limit: u64) -> Self {
         Self {
             file_size,
@@ -178,13 +175,12 @@ impl FileInfoDecoder {
     /// [`FileInfoStatus::Seek`] sets it. The input may have any size. The decoder does not ask for a
     /// seek if it finds the bytes in `input` or directly after it.
     ///
-    /// # Arguments
-    ///
-    /// * `input` - Bytes of the file from the current position.
-    /// * `action` - [`LzmaAction::Finish`] says that the file ends after `input`. The decoder can still
-    ///   ask for a seek. It is enough to use this when a read returns no more bytes.
+    /// [`LzmaAction::Finish`] says that the file ends after `input`. The decoder can still ask for a
+    /// seek. It is enough to use this when a read returns no more bytes.
     ///
     /// # Errors
+    ///
+    /// After one of these errors every call returns the same error:
     ///
     /// - [`Error::NoArchive`] if the file does not start like an `.xz` file or has less than 12 bytes
     /// - [`Error::Data`] if a header, a footer or an index is damaged, or if they do not fit together
@@ -192,15 +188,14 @@ impl FileInfoDecoder {
     /// - [`Error::Unsupported`] if a stream has flags that are not known
     /// - [`Error::Mem`] if there is not enough memory
     ///
-    /// After one of them every call returns the same error. The errors that follow do not change the
-    /// decoder and leave the position where it was:
+    /// These errors do not change the decoder or the position:
     ///
     /// - [`Error::MemoryLimit`] if the indexes together need more memory than the limit. This is found
     ///   before memory is allocated for the blocks of an index. Go on after [`Self::set_memory_limit`]
     ///   with the same input
-    /// - [`Error::InputEof`] with [`LzmaAction::Finish`] if the file is shorter than its size. A call that
-    ///   still uses input returns [`FileInfoStatus::Consumed`], and the next one with no input returns
-    ///   this error
+    /// - [`Error::InputEof`] with [`LzmaAction::Finish`] if the file is shorter than its size. A call
+    ///   that still uses input returns [`FileInfoStatus::Consumed`], and the next one with no input
+    ///   returns this error
     /// - [`Error::Param`] for an action that only encoders have
     pub fn process(&mut self, input: &[u8], action: LzmaAction) -> Result<FileInfoStatus> {
         if action.is_flush() {
@@ -241,12 +236,12 @@ impl FileInfoDecoder {
         self.index.as_ref()
     }
 
-    /// Returns the index of the file when the decoder has finished.
+    /// Returns the index when the decoder has finished. See [`Self::index`].
     pub fn into_index(self) -> Option<FileIndex> {
         self.index
     }
 
-    /// Returns the size of the file that was passed to [`Self::new`].
+    /// Returns the file size that was passed to [`Self::new`].
     pub fn file_size(&self) -> u64 {
         self.file_size
     }
@@ -260,8 +255,8 @@ impl FileInfoDecoder {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::MemoryLimit`] if `limit` is less than [`Self::memory_usage`]. The old limit
-    /// stays then.
+    /// Returns [`Error::MemoryLimit`] and keeps the old limit if `limit` is less than
+    /// [`Self::memory_usage`].
     pub fn set_memory_limit(&mut self, limit: u64) -> Result<()> {
         check_memory_limit(self.memory_usage(), limit)?;
         self.memory_limit = limit;
@@ -270,8 +265,8 @@ impl FileInfoDecoder {
 
     /// Returns how much memory in bytes the decoder needs for the indexes that it has found so far.
     ///
-    /// After [`Error::MemoryLimit`] this is the smallest limit that is enough to go on. The number does
-    /// not include the overhead of the system allocator.
+    /// After [`Error::MemoryLimit`] this is the smallest limit that is enough to go on. The overhead of
+    /// the system allocator is not included.
     pub fn memory_usage(&self) -> u64 {
         match (&self.reader, &self.index) {
             (Some(reader), _) => self.memory_with(1, reader.block_count()),
@@ -282,8 +277,7 @@ impl FileInfoDecoder {
         }
     }
 
-    /// Returns the number of bytes in all input so far. Bytes that the decoder did not need count,
-    /// too.
+    /// Returns the number of bytes in all input so far, also of those that the decoder did not need.
     pub fn total_in(&self) -> u64 {
         self.total_in
     }
@@ -504,12 +498,8 @@ impl fmt::Debug for FileInfoDecoder {
 impl FileIndex {
     /// Reads the index of a whole `.xz` file with [`FileInfoDecoder`].
     ///
-    /// The position of `reader` does not matter and is not restored.
-    ///
-    /// # Arguments
-    ///
-    /// * `reader` - The file.
-    /// * `memory_limit` - The memory limit of the decoder in bytes. `u64::MAX` means no limit.
+    /// The position of `reader` does not matter and is not restored. The decoder may request up to
+    /// `memory_limit` bytes. `u64::MAX` means no limit.
     ///
     /// # Errors
     ///

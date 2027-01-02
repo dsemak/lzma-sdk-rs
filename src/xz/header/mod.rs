@@ -121,14 +121,13 @@ impl StreamFooter {
         self.flags
     }
 
-    /// Returns the size of the index before the footer, with its padding and CRC32. The format calls
-    /// it the backward size.
+    /// Returns the size of the index before the footer, with its padding and CRC32.
     pub fn index_size(&self) -> u64 {
         self.index_size
     }
 }
 
-/// Returns the size of the block header that starts with `first`, or `None` if the byte starts the
+/// Returns the size of the block header that starts with `first`, or `None` if this byte starts the
 /// index.
 pub fn block_header_size(first: u8) -> Option<usize> {
     (first != 0).then_some((usize::from(first) + 1) * 4)
@@ -137,33 +136,26 @@ pub fn block_header_size(first: u8) -> Option<usize> {
 /// Everything that a block header says about the block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockHeader {
-    /// Size of the header itself.
     size: u64,
     pub(super) check_id: u8,
     compressed_size: Option<u64>,
     uncompressed_size: Option<u64>,
-    /// The filters before LZMA2, in the order in which the encoder has applied them.
     filters: Vec<Filter>,
-    /// The property byte of LZMA2, which is always the last filter.
     property: Lzma2Property,
     dict_size: u32,
 }
 
 impl BlockHeader {
-    /// Parses the block header at the start of `bytes`. Other data may follow after it.
+    /// Parses the block header at the start of `bytes`, in a stream with the check `check_id`.
     ///
-    /// A header has at most [`MAX_BLOCK_HEADER_SIZE`](super::MAX_BLOCK_HEADER_SIZE) bytes.
-    ///
-    /// # Arguments
-    ///
-    /// * `bytes` - The start of the block with the whole header.
-    /// * `check_id` - The check ID of the stream.
+    /// Other data may follow after the header, which has at most
+    /// [`MAX_BLOCK_HEADER_SIZE`] bytes.
     ///
     /// # Errors
     ///
     /// - [`Error::Data`] if the header is damaged or does not end in `bytes`, or if this is not a block
-    /// - [`Error::Unsupported`] if it uses an option or a filter that is not known, or a filter that the
-    ///   selected SDK version does not have
+    /// - [`Error::Unsupported`] if it uses an option or a filter that is not known, or a filter that
+    ///   the selected SDK version does not have
     /// - [`Error::Param`] if `check_id` is more than 15
     pub fn parse(bytes: &[u8], check_id: u8) -> Result<Self> {
         if check_id > MAX_CHECK_ID {
@@ -234,9 +226,9 @@ impl BlockHeader {
 
 /// Parses a block header of a stream with the check `check_id`.
 ///
-/// `header` must have the size that [`block_header_size`] returns. The error is [`Error::Unsupported`]
-/// for anything that a later version of the format may define, and for a filter that the selected SDK
-/// version does not have.
+/// `header` must have the size from [`block_header_size`]. The error is [`Error::Unsupported`] for
+/// anything that a later version of the format may define, and for a filter that the SDK version does
+/// not have.
 pub fn parse_block_header(header: &[u8], check_id: u8) -> Result<BlockHeader> {
     let (fields, crc) = header.split_last_chunk::<4>().ok_or(Error::Data)?;
     check_crc(fields, crc)?;

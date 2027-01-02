@@ -87,17 +87,17 @@ impl Progress {
     ///
     /// The SDK does not look past the last byte that fits in the output, so it does not see the end
     /// of a stream that fills the output exactly. With [`LzmaAction::Finish`] this method then asks
-    /// for one more byte. If there is one, it is held back for the next call. The same is done after
-    /// [`StepState::FailedWithOutput`], to know if the error comes next, and with every action after
-    /// [`StepState::OutputFull`].
+    /// for one more byte. If there is one, it is held back for the next call. The same is done
+    /// after [`StepState::FailedWithOutput`], to know if the error comes next, and with every
+    /// action after [`StepState::OutputFull`].
     ///
-    /// If that byte comes with [`StepState::Paused`], the next call with room for it stops right after it.
-    /// Until then [`Self::has_held_byte`] tells the decoder to keep its message to the caller.
+    /// If that byte comes with [`StepState::Paused`], the next call with room for it stops right
+    /// after it. Until then [`Self::has_held_byte`] tells the decoder to keep its message to the
+    /// caller.
     ///
-    /// If `decode` fails after it has made progress, this call returns the progress and the next one
-    /// returns the error.
-    ///
-    /// The flushing actions are only for encoders and return [`Error::Param`].
+    /// If `decode` fails after it has made progress, this call returns the progress and the next
+    /// one returns the error. The flushing actions are only for encoders and return
+    /// [`Error::Param`].
     pub fn process(
         &mut self,
         input: &[u8],

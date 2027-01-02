@@ -23,7 +23,7 @@ pub const LOOKAHEAD: usize = 273 + 274 + 1;
 /// 15 bytes.
 const MAX_KEPT_INPUT: u64 = 64;
 
-/// Size of the properties of a raw `LZMA` stream.
+/// Size of the properties in bytes.
 const PROPS_SIZE: usize = lzma_sdk_c_sys::LZMA_PROPS_SIZE as usize;
 
 /// Returns the size of the input queue of an encoder that reads up to `max_input` bytes for a chunk.
@@ -160,12 +160,12 @@ impl LzmaEnc {
         }
     }
 
-    /// Returns the stream to pass to the SDK. It is valid as long as `self`.
+    /// Returns the input stream for the SDK. It is valid as long as `self`.
     pub fn in_stream(&self) -> *mut ISeqInStream {
         self.input.as_ptr().cast()
     }
 
-    /// Returns the stream to pass to the SDK. It is valid as long as `self`.
+    /// Returns the output stream for the SDK. It is valid as long as `self`.
     pub fn out_stream(&self) -> *mut ISeqOutStream {
         self.output.as_ptr().cast()
     }

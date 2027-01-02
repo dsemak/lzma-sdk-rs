@@ -12,7 +12,7 @@ use lzma_sdk_c_sys::{
     SRes, SZ_ERROR_PARAM, SZ_ERROR_READ, SZ_OK,
 };
 
-/// Callback pointer type for seekable input streams.
+/// Stream pointer that the callbacks get with this SDK version.
 #[cfg(feature = "sdk-16-04")]
 type SeekInStreamCallbackPtr = *mut c_void;
 #[cfg(feature = "sdk-19-00")]
@@ -20,7 +20,7 @@ type SeekInStreamCallbackPtr = *const ISeekInStream;
 #[cfg(any(feature = "sdk-23-01", feature = "sdk-26-00"))]
 type SeekInStreamCallbackPtr = lzma_sdk_c_sys::ISeekInStreamPtr;
 
-/// FFI pointer for look-in-stream vtable.
+/// Pointer to a stream with a lookahead buffer in this SDK version.
 #[cfg(any(feature = "sdk-16-04", feature = "sdk-19-00"))]
 type LookInStreamApiPtr = *mut lzma_sdk_c_sys::ILookInStream;
 #[cfg(any(feature = "sdk-23-01", feature = "sdk-26-00"))]
@@ -42,27 +42,23 @@ const LOOK_BUFFER_SIZE: usize = 1 << 18;
 /// a limit, a reader that returns little data at a time would make that cost quadratic.
 const MAX_READ_SIZE: usize = 1 << 18;
 
-/// Marker trait ensuring a type is suitable for our stream wrappers: must support Read, Seek, and
-/// Send (which is required for safe boxing and FFI boundaries).
+/// What a reader of an archive must support. `Send` lets the archive move to another thread.
 pub trait ReadSeek: Read + Seek + Send {}
 impl<T> ReadSeek for T where T: Read + Seek + Send {}
 
-/// Adapter struct providing an `ISeekInStream` implementation over any dynamically boxed type that
-/// implements `Read + Seek + Send`.
+/// Seekable stream of the SDK over a reader.
 #[repr(C)]
 struct SeekInStream {
-    /// LZMA vtable with pointers to our callbacks
+    /// Must stay the first field: the callbacks get a pointer to it.
     vtable: ISeekInStream,
-    /// Boxed trait object for user data source
     reader: Box<dyn ReadSeek>,
-    /// Allows tracking most recent error, for diagnosis after SDK operations
+    /// Kind of the last error of `reader`. The SDK does not pass it on.
     last_error_kind: Option<io::ErrorKind>,
     /// Panic caught in `reader`. It must not unwind through the C code.
     panic: Option<Box<dyn Any + Send>>,
 }
 
 impl SeekInStream {
-    /// Wrap a boxed ReadSeek-compatible object for use as a seekable LZMA input source.
     fn new(reader: Box<dyn ReadSeek>) -> Self {
         Self {
             vtable: ISeekInStream {
@@ -114,19 +110,8 @@ fn read_once(reader: &mut dyn ReadSeek, target: &mut [u8]) -> Result<usize, io::
     }
 }
 
-/// The "read" callback for LZMA ISeekInStream, called by SDK input routines.
-///
-/// Updates `*size` with the number of actual bytes read and tracks errors for subsequent inspection.
-///
-/// # Arguments
-///
-/// * `stream` - points to our wrapped `SeekInStream` (possibly cast by ABI)
-/// * `buf` - pointer to C buffer where bytes must be written
-/// * `size` - pointer to input/output variable: the requested byte count, set to bytes actually read
-///
-/// # Returns
-///
-/// Returns SZ_OK if read finished (could be less than requested, if at end).
+/// `Read` callback of [`SeekInStream`]. Reads up to `*size` bytes to `buf` and sets `*size` to
+/// their number, which can be smaller and is 0 at the end.
 unsafe extern "C" fn seek_in_stream_read(
     stream: SeekInStreamCallbackPtr,
     buf: *mut c_void,
@@ -157,17 +142,8 @@ unsafe extern "C" fn seek_in_stream_read(
     result.err().unwrap_or(SZ_OK as SRes)
 }
 
-/// The "seek" callback for LZMA ISeekInStream, called by SDK for random access.
-///
-/// # Arguments
-///
-/// * `stream` - points to our wrapped `SeekInStream` (possibly cast by ABI)
-/// * `pos` - pointer to C parameter: the offset to seek to
-/// * `origin` - C enum for seek origin
-///
-/// # Returns
-///
-/// Returns SZ_OK if seek finished (could be less than requested, if at end).
+/// `Seek` callback of [`SeekInStream`]. Moves to `*pos`, counted from `origin`, and sets `*pos` to
+/// the new position.
 unsafe extern "C" fn seek_in_stream_seek(
     stream: SeekInStreamCallbackPtr,
     pos: *mut Int64,
@@ -178,7 +154,7 @@ unsafe extern "C" fn seek_in_stream_seek(
 
     // SAFETY: `pos` points to a variable of the SDK caller.
     let offset = unsafe { *pos };
-    // Convert C enum for seek origin to Rust's SeekFrom, checking inputs as needed.
+    // `origin` comes from C, so it can have any value.
     let seek_from = match origin {
         value if value == ESzSeek_SZ_SEEK_SET => u64::try_from(offset).ok().map(SeekFrom::Start),
         value if value == ESzSeek_SZ_SEEK_CUR => Some(SeekFrom::Current(offset)),
@@ -209,27 +185,24 @@ unsafe extern "C" fn seek_in_stream_seek(
 
 /// Heap storage of [`LookStream`]. `look_stream` has pointers to the other fields.
 struct LookStreamState {
-    /// Our Rust->FFI adapter for Read+Seek
     seek_stream: SeekInStream,
-    /// LZMA's internal buffering object
     look_stream: SdkLookStream,
-    /// Internal buffer for lookahead reads
+    /// The lookahead buffer, if the SDK struct has none.
     #[cfg(not(feature = "sdk-16-04"))]
     look_buffer: Vec<u8>,
 }
 
-/// Buffered lookahead stream adapter bridging a standard Rust Read+Seek source with the SDK's
-/// lookahead ("LookToRead") stream APIs.
+/// Input of the archive reader of the SDK, with a lookahead buffer.
 ///
 /// The state is kept as a raw pointer and not as a `Box`: moving a `Box` would invalidate the
 /// pointers that the SDK holds into it.
 pub struct LookStream {
-    /// Owned allocation from a leaked `Box`, freed in `Drop`.
+    /// Comes from a `Box` and is freed in `Drop`.
     state: NonNull<LookStreamState>,
 }
 
 impl LookStream {
-    /// Creates a lookahead stream for the native decoder.
+    /// Creates the stream over `reader`.
     pub fn new(reader: Box<dyn ReadSeek>) -> Self {
         let state = Box::new(LookStreamState {
             seek_stream: SeekInStream::new(reader),
@@ -260,14 +233,13 @@ impl LookStream {
         Self { state }
     }
 
-    /// Return a pointer to the LZMA-compatible lookahead interface,
-    /// suitable for native decoder consumption.
+    /// Returns the stream for the SDK.
     pub fn as_ptr(&mut self) -> LookInStreamApiPtr {
         // SAFETY: `state` points to a live allocation owned by `self`.
         unsafe { (&raw mut (*self.state.as_ptr()).look_stream).cast() }
     }
 
-    /// Expose the most recent I/O error, if present, from the underlying seekable reader.
+    /// Returns the kind of the last I/O error of the reader, if there was one.
     pub fn last_error_kind(&self) -> Option<io::ErrorKind> {
         // SAFETY: `state` is live, and the SDK does not use it between calls.
         unsafe { (*self.state.as_ptr()).seek_stream.last_error_kind }

@@ -42,8 +42,8 @@ mod cgroup {
     /// Largest size of a file with a limit, which has one short line.
     const MAX_LIMIT_FILE_SIZE: u64 = 64;
 
-    /// Returns the lowest limit of the group of this process and all its parents. `root` is the root
-    /// directory of the system.
+    /// Returns the lowest limit of the group of this process and all its parents. `root` is the
+    /// root directory of the system.
     pub fn memory_limit(root: &Path) -> Option<u64> {
         let groups = read_start(&root.join("proc/self/cgroup"), MAX_PATH_FILE_SIZE)?;
         let group = to_path(parse_group_path(&groups)?)?;

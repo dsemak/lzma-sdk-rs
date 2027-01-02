@@ -1,4 +1,4 @@
-//! Tests of reading and writing the headers and the footer.
+//! Tests of the stream headers, block headers and stream footers.
 
 use super::*;
 use crate::xz::format::MAX_SIZE;

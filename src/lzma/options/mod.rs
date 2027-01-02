@@ -1,4 +1,4 @@
-//! Typed high-level and low-level raw `LZMA` encoder options and builder helpers.
+//! Options of the raw `LZMA` encoder, which `LZMA2` and `XZ` use too.
 
 use std::mem::MaybeUninit;
 use std::num::NonZeroU32;
@@ -19,36 +19,37 @@ pub use lp::LiteralPosBits;
 pub use pb::PosBits;
 pub use preset::Preset;
 
-/// Minimum dictionary size supported by the encoder.
+/// Smallest dictionary size in bytes.
 pub const MIN_DICT_SIZE: u32 = 1 << 12;
 
-/// Maximum dictionary size supported by the encoder.
+/// Largest dictionary size in bytes.
 #[cfg(feature = "sdk-9-20")]
 const MAX_DICT_SIZE: u32 = 1 << 30;
-/// Maximum dictionary size supported by the encoder.
+/// Largest dictionary size in bytes.
 #[cfg(any(feature = "sdk-16-04", feature = "sdk-19-00"))]
 const MAX_DICT_SIZE: u32 = 3 << 29;
-/// Maximum dictionary size supported by the encoder.
+/// Largest dictionary size in bytes.
 #[cfg(any(feature = "sdk-23-01", feature = "sdk-26-00"))]
 const MAX_DICT_SIZE: u32 = 15 << 28;
 
 const MIN_HASH_OUT_BITS: u32 = 16;
 const MAX_HASH_OUT_BITS: u32 = 32;
 
-/// Encoder algorithm selection.
+/// How the encoder looks for the best way to code the data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
 pub enum Algorithm {
-    /// Favor encoding speed over ratio.
+    /// Faster, but with larger output.
     Fast = 0,
-    /// Favor compression ratio over speed.
+    /// Slower, but with smaller output.
     Normal = 1,
 }
 
-/// Match finder used by the encoder.
+/// Match finder of the encoder.
 ///
-/// These are all match finders that every SDK version has. The SDK has no hash chain with fewer than
-/// four hash bytes, so there is no counterpart to `hc3` of liblzma. Use [`Self::HashChain4`] for it.
+/// These are all match finders that every SDK version has. The SDK has no hash chain with fewer
+/// than four hash bytes, so there is no counterpart to `hc3` of liblzma. Use [`Self::HashChain4`]
+/// for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MatchFinder {
     /// Hash chain with four hash bytes, `hc4` in liblzma.
@@ -75,17 +76,17 @@ impl MatchFinder {
     }
 }
 
-/// Controls whether an end marker is written into the stream.
+/// Whether the stream ends with a marker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
 pub enum EndMarkerMode {
-    /// Omit the end marker from the encoded stream.
+    /// No marker.
     Disabled = 0,
-    /// Append an end marker to the encoded stream.
+    /// With a marker.
     Enabled = 1,
 }
 
-/// High-level raw `LZMA` compression options.
+/// Options of the raw `LZMA` encoder.
 ///
 /// The default is [`Preset::DEFAULT`], the same as in `xz`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -192,16 +193,14 @@ impl Options {
         }
     }
 
-    /// Creates a builder for raw `LZMA` encoder options.
+    /// Creates a builder that starts with the default options.
     pub fn builder() -> OptionsBuilder {
         OptionsBuilder {
             options: Self::default(),
         }
     }
 
-    /// Sets the dictionary size in bytes.
-    ///
-    /// Returns an error when `dict_size` is outside
+    /// Sets the dictionary size in bytes. Fails if it is outside
     /// [`Self::MIN_DICT_SIZE`]..=[`Self::MAX_DICT_SIZE`].
     pub fn with_dict_size(mut self, dict_size: u32) -> Result<Self, Error> {
         if !(MIN_DICT_SIZE..=MAX_DICT_SIZE).contains(&dict_size) {
@@ -217,8 +216,7 @@ impl Options {
     /// Sets the number of threads of the SDK. It has no effect, because the SDK is built in
     /// single-thread mode. Use [`ThreadedEncoder`](crate::ThreadedEncoder) for several threads.
     ///
-    /// Returns an error when `num_threads` is outside
-    /// [`Self::MIN_NUM_THREADS`]..=[`Self::MAX_NUM_THREADS`].
+    /// Fails if the number is outside [`Self::MIN_NUM_THREADS`]..=[`Self::MAX_NUM_THREADS`].
     pub fn with_num_threads(mut self, num_threads: u32) -> Result<Self, Error> {
         if !(Self::MIN_NUM_THREADS..=Self::MAX_NUM_THREADS).contains(&num_threads) {
             return Err(invalid_option(
@@ -245,10 +243,10 @@ impl Options {
         self
     }
 
-    /// Sets whether the encoded stream should include an end marker.
+    /// Sets whether the stream ends with a marker.
     ///
-    /// Only [`RawEncoder`](crate::RawEncoder) uses this option. `LZMA2` and `XZ` have their own end of the
-    /// data, and a `.lzma` stream always has the marker.
+    /// Only [`RawEncoder`](crate::RawEncoder) uses this option. `LZMA2` and `XZ` have their own end
+    /// of the data, and a `.lzma` stream always has the marker.
     pub fn with_end_marker(mut self, end_marker: EndMarkerMode) -> Self {
         self.end_marker = end_marker;
         self
@@ -264,13 +262,11 @@ impl Options {
         self
     }
 
-    /// Sets the number of bits in a hash of the match finder.
+    /// Sets the number of bits in a hash of the match finder. Fails if it is outside 16..=32.
     ///
     /// The encoder uses no more bits than the dictionary size needs, at most 24 with
-    /// [`MatchFinder::BinaryTree3`], and always 16 with [`MatchFinder::BinaryTree2`]. Only SDK 23.01 and
-    /// newer have this option.
-    ///
-    /// Returns an error when `hash_out_bits` is outside 16..=32.
+    /// [`MatchFinder::BinaryTree3`], and always 16 with [`MatchFinder::BinaryTree2`]. Only SDK
+    /// 23.01 and newer have this option.
     pub fn with_hash_out_bits(mut self, hash_out_bits: u32) -> Result<Self, Error> {
         if !(MIN_HASH_OUT_BITS..=MAX_HASH_OUT_BITS).contains(&hash_out_bits) {
             return Err(invalid_option(
@@ -282,66 +278,59 @@ impl Options {
         Ok(self)
     }
 
-    /// Sets the affinity group for SDK worker threads.
-    ///
-    /// Only SDK 26.00 has this option. It has no effect, because the SDK is built in
-    /// single-thread mode.
+    /// Sets the affinity group for the threads of the SDK. It has no effect, see
+    /// [`Self::with_num_threads`]. Only SDK 26.00 has this option.
     pub fn with_affinity_group(mut self, affinity_group: i32) -> Self {
         self.affinity_group = Some(affinity_group);
         self
     }
 
-    /// Sets the CPU affinity mask for SDK worker threads.
-    ///
-    /// Only SDK 23.01 and newer have this option. It has no effect, because the SDK is built in
-    /// single-thread mode.
+    /// Sets the CPU affinity mask for the threads of the SDK. It has no effect, see
+    /// [`Self::with_num_threads`]. Only SDK 23.01 and newer have this option.
     pub fn with_affinity(mut self, affinity: u64) -> Self {
         self.affinity = Some(affinity);
         self
     }
 
-    /// Sets the affinity mask within the selected SDK thread group.
-    ///
-    /// Only SDK 26.00 has this option. It has no effect, because the SDK is built in
-    /// single-thread mode.
+    /// Sets the affinity mask in the thread group of the SDK. It has no effect, see
+    /// [`Self::with_num_threads`]. Only SDK 26.00 has this option.
     pub fn with_affinity_in_group(mut self, affinity: u64) -> Self {
         self.affinity_in_group = Some(affinity);
         self
     }
 
-    /// Returns the dictionary size in bytes.
-    ///
-    /// With a size hint the encoder can use another size, see [`Self::with_reduce_size`].
+    /// Returns the dictionary size in bytes. With a size hint the encoder can use another size, see
+    /// [`Self::with_reduce_size`].
     pub fn dict_size(&self) -> u32 {
         self.dict_size
     }
 
-    /// Returns the literal context bits (`lc`) used by the encoder.
+    /// Returns the literal context bits (`lc`).
     pub fn lc(&self) -> LiteralContextBits {
         self.lc
     }
 
-    /// Returns the literal position bits (`lp`) used by the encoder.
+    /// Returns the literal position bits (`lp`).
     pub fn lp(&self) -> LiteralPosBits {
         self.lp
     }
 
-    /// Returns the position bits (`pb`) used by the encoder.
+    /// Returns the position bits (`pb`).
     pub fn pb(&self) -> PosBits {
         self.pb
     }
 
-    /// Returns the encoder algorithm used by the encoder.
+    /// Returns the algorithm.
     pub fn algorithm(&self) -> Algorithm {
         self.algorithm
     }
 
-    /// Returns the number of fast bytes used by the encoder.
+    /// Returns the number of fast bytes.
     pub fn fast_bytes(&self) -> FastBytes {
         self.fast_bytes
     }
 
-    /// Returns the match finder used by the encoder.
+    /// Returns the match finder.
     pub fn match_finder(&self) -> MatchFinder {
         self.match_finder
     }
@@ -351,7 +340,7 @@ impl Options {
         self.hash_out_bits
     }
 
-    /// Returns the match-cycle limit used by the match finder, or `None` if it is automatic.
+    /// Returns how many positions the match finder tries at most, or `None` if it is automatic.
     pub fn match_cycles(&self) -> Option<u32> {
         self.match_cycles.map(NonZeroU32::get)
     }
@@ -366,41 +355,39 @@ impl Options {
         }
     }
 
-    /// Returns whether the encoded stream should include an end marker.
+    /// Returns whether the stream ends with a marker.
     pub fn end_marker(&self) -> EndMarkerMode {
         self.end_marker
     }
 
-    /// Returns the number of threads of the SDK. It has no effect, because the SDK is built in
-    /// single-thread mode.
+    /// Returns the number of threads of the SDK, which has no effect.
     pub fn num_threads(&self) -> u32 {
         self.num_threads
     }
 
-    /// Returns the source size hint used by the encoder.
+    /// Returns the hint for the source size.
     pub fn reduce_size(&self) -> Option<u64> {
         self.reduce_size
     }
 
-    /// Returns the affinity group used by the encoder.
+    /// Returns the affinity group, which has no effect.
     pub fn affinity_group(&self) -> Option<i32> {
         self.affinity_group
     }
 
-    /// Returns the CPU affinity mask used by the encoder.
+    /// Returns the CPU affinity mask, which has no effect.
     pub fn affinity(&self) -> Option<u64> {
         self.affinity
     }
 
-    /// Returns the affinity mask within the selected SDK thread group used by the encoder.
+    /// Returns the affinity mask in the thread group, which has no effect.
     pub fn affinity_in_group(&self) -> Option<u64> {
         self.affinity_in_group
     }
 
     /// Returns the most memory in bytes that [`RawEncoder`](crate::RawEncoder) or
-    /// [`AloneEncoder`](crate::AloneEncoder) requests with these options and any filters.
-    ///
-    /// The overhead of the system allocator is not included.
+    /// [`AloneEncoder`](crate::AloneEncoder) requests with these options and any filters, without
+    /// the overhead of the system allocator.
     ///
     /// # Errors
     ///
@@ -409,14 +396,14 @@ impl Options {
         Ok(memory_usage(self.to_raw_encoder_props()?))
     }
 
-    /// Returns the most memory in bytes that a decoder needs for data made with these options.
+    /// Returns the most memory in bytes that a decoder needs for data made with these options,
+    /// without the overhead of the system allocator.
     ///
-    /// This is for [`AloneDecoder`](crate::AloneDecoder) and [`AutoDecoder`](crate::AutoDecoder), which
-    /// read a file from [`AloneEncoder`](crate::AloneEncoder) with this memory limit, and for a
-    /// [`RawDecoder`](crate::RawDecoder) without filters. With filters use
+    /// This is the memory limit for [`AloneDecoder`](crate::AloneDecoder) and
+    /// [`AutoDecoder`](crate::AutoDecoder) to read a file from
+    /// [`AloneEncoder`](crate::AloneEncoder), and the memory of a [`RawDecoder`](crate::RawDecoder)
+    /// without filters. With filters use
     /// [`Chain::decoder_memory_usage`](crate::filter_string::Chain::decoder_memory_usage).
-    ///
-    /// The overhead of the system allocator is not included.
     ///
     /// # Errors
     ///
@@ -467,9 +454,8 @@ impl Options {
         Ok(())
     }
 
-    /// Converts these options into the raw SDK encoder properties structure.
-    ///
-    /// Fails if the selected SDK version does not have an option.
+    /// Converts the options to those of the SDK. Fails if the selected SDK version does not have an
+    /// option.
     pub(crate) fn to_raw_encoder_props(&self) -> Result<lzma_sdk_c_sys::CLzmaEncProps, Error> {
         self.check_supported()?;
 
@@ -564,9 +550,7 @@ impl OptionsBuilder {
         self
     }
 
-    /// Sets the dictionary size in bytes.
-    ///
-    /// Returns an error when `dict_size` is outside
+    /// Sets the dictionary size in bytes, see [`Options::with_dict_size`]. Fails if it is outside
     /// [`Options::MIN_DICT_SIZE`]..=[`Options::MAX_DICT_SIZE`].
     pub fn dict_size(mut self, dict_size: u32) -> Result<Self, Error> {
         self.options = self.options.with_dict_size(dict_size)?;
@@ -591,7 +575,7 @@ impl OptionsBuilder {
         self
     }
 
-    /// Sets the encoder algorithm.
+    /// Sets the algorithm.
     pub fn algorithm(mut self, algorithm: Algorithm) -> Self {
         self.options.algorithm = algorithm;
         self
@@ -609,84 +593,59 @@ impl OptionsBuilder {
         self
     }
 
-    /// Sets the number of bits in a hash of the match finder.
-    ///
-    /// The encoder uses no more bits than the dictionary size needs, at most 24 with
-    /// [`MatchFinder::BinaryTree3`], and always 16 with [`MatchFinder::BinaryTree2`]. Only SDK 23.01 and
-    /// newer have this option.
-    ///
-    /// Returns an error when `hash_out_bits` is outside 16..=32.
+    /// Sets the number of bits in a hash of the match finder, see [`Options::with_hash_out_bits`].
+    /// Fails if it is outside 16..=32.
     pub fn hash_out_bits(mut self, hash_out_bits: u32) -> Result<Self, Error> {
         self.options = self.options.with_hash_out_bits(hash_out_bits)?;
         Ok(self)
     }
 
-    /// Sets how many earlier positions the match finder tries at most for each byte.
-    ///
-    /// This is `depth` in liblzma, where 0 means automatic, so `NonZeroU32::new(depth)` converts it. With
-    /// `None` the limit is 16 + `fast_bytes` / 2 for a binary tree and 4 + `fast_bytes` / 4 for a hash
-    /// chain, as in liblzma. Large values can be very slow.
+    /// Sets how many positions the match finder tries at most, see [`Options::with_match_cycles`].
     pub fn match_cycles(mut self, match_cycles: Option<NonZeroU32>) -> Self {
         self.options.match_cycles = match_cycles;
         self
     }
 
-    /// Sets whether the encoder should write an end marker.
-    ///
-    /// Only [`RawEncoder`](crate::RawEncoder) uses this option, see [`Options::with_end_marker`].
+    /// Sets whether the stream ends with a marker, see [`Options::with_end_marker`].
     pub fn end_marker(mut self, end_marker: EndMarkerMode) -> Self {
         self.options.end_marker = end_marker;
         self
     }
 
-    /// Sets the number of threads of the SDK. It has no effect, because the SDK is built in
-    /// single-thread mode. Use [`ThreadedEncoder`](crate::ThreadedEncoder) for several threads.
-    ///
-    /// Returns an error when `num_threads` is outside
-    /// [`Options::MIN_NUM_THREADS`]..=[`Options::MAX_NUM_THREADS`].
+    /// Sets the number of threads of the SDK. It has no effect, see [`Options::with_num_threads`].
+    /// Fails if it is outside [`Options::MIN_NUM_THREADS`]..=[`Options::MAX_NUM_THREADS`].
     pub fn num_threads(mut self, num_threads: u32) -> Result<Self, Error> {
         self.options = self.options.with_num_threads(num_threads)?;
         Ok(self)
     }
 
-    /// Hints the source size, so that the encoder does not use a larger dictionary than it needs.
-    ///
-    /// The dictionary size in the properties is the reduced one. SDK 16.04 and 19.00 round it up to 2^n
-    /// or 2^n + 2^(n-1), which can be more than the dictionary size of the options. The input may
-    /// be larger than the hint, but then it compresses worse. SDK 9.20 does not have this option.
+    /// Sets a hint for the source size, see [`Options::with_reduce_size`]. SDK 9.20 does not have
+    /// this option.
     pub fn reduce_size(mut self, reduce_size: u64) -> Self {
         self.options.reduce_size = Some(reduce_size);
         self
     }
 
-    /// Sets the affinity group for SDK worker threads.
-    ///
-    /// Only SDK 26.00 has this option. It has no effect, because the SDK is built in
-    /// single-thread mode.
+    /// Sets the affinity group, which has no effect, see [`Options::with_affinity_group`].
     pub fn affinity_group(mut self, affinity_group: i32) -> Self {
         self.options.affinity_group = Some(affinity_group);
         self
     }
 
-    /// Sets the CPU affinity mask for SDK worker threads.
-    ///
-    /// Only SDK 23.01 and newer have this option. It has no effect, because the SDK is built in
-    /// single-thread mode.
+    /// Sets the CPU affinity mask, which has no effect, see [`Options::with_affinity`].
     pub fn affinity(mut self, affinity: u64) -> Self {
         self.options.affinity = Some(affinity);
         self
     }
 
-    /// Sets the affinity mask within the selected SDK thread group.
-    ///
-    /// Only SDK 26.00 has this option. It has no effect, because the SDK is built in
-    /// single-thread mode.
+    /// Sets the affinity mask in the thread group, which has no effect, see
+    /// [`Options::with_affinity_in_group`].
     pub fn affinity_in_group(mut self, affinity: u64) -> Self {
         self.options.affinity_in_group = Some(affinity);
         self
     }
 
-    /// Builds the configured raw `LZMA` options value.
+    /// Returns the options.
     pub fn build(self) -> Options {
         self.options
     }

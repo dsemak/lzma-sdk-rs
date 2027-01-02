@@ -1,8 +1,8 @@
-//! `XZ` decoder that decodes the blocks of a file in several threads.
+//! Streaming `.xz` decoder that uses several threads.
 //!
 //! The caller's thread reads the container with the same code as [`Decoder`](crate::Decoder) and passes
-//! the blocks to the workers. It decodes blocks itself if they do not have their sizes in the header or
-//! need too much memory.
+//! the blocks to the workers. It decodes a block itself if its header has no sizes or it needs too much
+//! memory.
 
 mod blocks;
 mod memory;
@@ -32,14 +32,14 @@ use blocks::{Block, IdleDecoders, Room, Shared, Taken, Waited, Wanted};
 use memory::{input_size, workers_memory, BlockMemory};
 use worker::Worker;
 
-/// Stateful `XZ` decoder that uses several threads.
+/// Streaming `XZ` decoder that uses several threads.
 ///
 /// The output and the errors are the same as those of [`Decoder`](crate::Decoder). Threads can only
-/// decode blocks that have their sizes in the header. [`ThreadedEncoder`](crate::ThreadedEncoder) and
-/// `xz -T` write such blocks. All other blocks, those that need more memory than
+/// decode blocks that have their sizes in the header, which [`ThreadedEncoder`](crate::ThreadedEncoder)
+/// and `xz -T` write. All other blocks, those that need more memory than
 /// [`ThreadedDecoderOptions::with_threading_memory_limit`] allows, and all blocks if there is only one
-/// thread are decoded in the direct mode: in the thread of the caller, one after the other, and with the
-/// memory of [`Decoder`](crate::Decoder).
+/// thread are decoded in the direct mode: in the thread of the caller, one after the other, and with
+/// the memory of [`Decoder`](crate::Decoder).
 ///
 /// Threads start when there is a block for them, and stay for the blocks and streams that follow. If a
 /// thread cannot start, the decoder goes on with those that run, or in the direct mode. Dropping the
@@ -97,7 +97,7 @@ impl ThreadedDecoder {
         })
     }
 
-    /// Resets the decoder so it can process a new `XZ` stream, also after an error.
+    /// Prepares the decoder for a new file, also after an error.
     ///
     /// The options and the last memory limit stay. The threads are stopped, and new ones start when
     /// there is a block for them.
@@ -106,20 +106,21 @@ impl ThreadedDecoder {
         self.progress.reset(None);
     }
 
-    /// Decodes a chunk of `XZ`-encoded input into the provided output buffer.
+    /// Decodes a part of an `.xz` file, see the [streaming rules](crate#streaming).
     ///
     /// This works like [`Decoder::process`](crate::Decoder::process) with these differences:
     ///
     /// - The decoder takes input for several blocks before it has written their output. A call can use
     ///   all of the input and write nothing. The error for damaged data comes after the output of all
-    ///   blocks before it, as in [`Decoder`](crate::Decoder), but more of the input can be used then.
-    /// - If a call has no input, has input left that does not fit, or has [`LzmaAction::Finish`], it waits
-    ///   for the threads until the output is full or waiting does not help. If the last call has filled
-    ///   its output, a call without input waits only for the first bytes. So the caller can pass new
-    ///   input only when the output was not filled completely.
+    ///   blocks before it, but more of the input can be used then.
+    /// - If a call has no input, has input left that does not fit, or has [`LzmaAction::Finish`], it
+    ///   waits for the threads until the output is full or waiting does not help. If the last call has
+    ///   filled its output, a call without input waits only for the first bytes. So the caller can pass
+    ///   new input only when the output was not filled completely.
     /// - With [`ThreadedDecoderOptions::with_timeout`] a call returns after that time, also with
     ///   `Ok((0, 0))`. It can then be repeated.
-    /// - With [`LzmaAction::Run`] the decoder may need one more call to be finished after the last output.
+    /// - With [`LzmaAction::Run`] the decoder may need one more call to be finished after the last
+    ///   output.
     ///
     /// # Errors
     ///
@@ -129,9 +130,6 @@ impl ThreadedDecoder {
     ///
     /// [`Error::MemoryLimit`] is only for the limit of [`Self::set_memory_limit`]. It comes when the
     /// output of all blocks before it is written.
-    ///
-    /// If the input is truncated, the output may lack the last literal or match, which is at most 273
-    /// bytes. The SDK can ask for more input before it writes them.
     pub fn process(
         &mut self,
         input: &[u8],
@@ -168,15 +166,15 @@ impl ThreadedDecoder {
         self.progress.is_finished()
     }
 
-    /// Returns why the last call of [`Self::process`] has stopped after a stream header, or `None` if it
-    /// has not. All output of the streams before it is written then.
+    /// Returns why the last call has stopped. See
+    /// [`Decoder::check_notice`](crate::Decoder::check_notice).
     pub fn check_notice(&self) -> Option<CheckNotice> {
         let notice = self.driver.container.notice();
         notice.filter(|_| !self.progress.has_held_byte())
     }
 
-    /// Returns the check ID of the current stream, or `None` before the end of the first stream header.
-    /// See [`Decoder::check_id`](crate::Decoder::check_id).
+    /// Returns the check ID of the last stream header. See
+    /// [`Decoder::check_id`](crate::Decoder::check_id).
     pub fn check_id(&self) -> Option<u8> {
         self.driver.container.check_id()
     }
@@ -192,8 +190,8 @@ impl ThreadedDecoder {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::MemoryLimit`] if `limit` is less than [`Self::memory_usage`], which can be too
-    /// low for a short time after a block has failed. The old limit stays then.
+    /// Returns [`Error::MemoryLimit`] and keeps the old limit if `limit` is less than
+    /// [`Self::memory_usage`], which can be too low for a short time after a block has failed.
     pub fn set_memory_limit(&mut self, limit: u64) -> Result<()> {
         check_memory_limit(self.memory_usage(), limit)?;
         self.driver.options.decoder.memory_limit = limit;
@@ -202,8 +200,8 @@ impl ThreadedDecoder {
 
     /// Returns how much memory in bytes the decoder uses.
     ///
-    /// This is the most that the blocks in work can request, with the sizes from their headers, and what
-    /// idle threads keep for the next block, with 4 KiB more for every thread. After
+    /// This is the most that the blocks in work can request, with the sizes from their headers, and
+    /// what idle threads keep for the next block, with 4 KiB more for every thread. After
     /// [`Error::MemoryLimit`] it is the memory that the next block needs. See
     /// [`ThreadedDecoderOptions::with_threading_memory_limit`] for what is not included.
     ///
@@ -223,12 +221,12 @@ impl ThreadedDecoder {
         (own.input + workers.input, own.output + workers.output)
     }
 
-    /// Returns the total number of compressed bytes consumed so far.
+    /// Returns the number of compressed bytes consumed so far.
     pub fn total_in(&self) -> u64 {
         self.progress.total_in()
     }
 
-    /// Returns the total number of decoded bytes written through [`Self::process`].
+    /// Returns the number of decoded bytes written so far.
     pub fn total_out(&self) -> u64 {
         self.progress.total_out()
     }
@@ -341,8 +339,8 @@ impl Driver {
 
     /// Decodes until the input or the output ends or the caller must know something.
     ///
-    /// `is_output_full` means that the caller has no room for output that is not in `output`. Then this
-    /// does not wait for more output.
+    /// With `is_output_full` the caller has no room beyond `output`, so this does not wait for more
+    /// output.
     fn decode(
         &mut self,
         input: &[u8],

@@ -1,4 +1,4 @@
-//! The index of a stream that is being written.
+//! Writer of the index of a stream.
 
 use crate::checksum::Crc32;
 use crate::error::{Error, Result};

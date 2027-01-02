@@ -1,6 +1,4 @@
-//! Reads the container of `.xz` files.
-//!
-//! The parts of a stream have their own modules.
+//! Parser of the streams of an `.xz` file.
 
 use std::mem;
 
@@ -39,8 +37,7 @@ enum Stage {
 
 /// Why [`Container::next`] has returned.
 pub enum Event {
-    /// A block header has been read. The next call returns this again until the block is started or
-    /// taken.
+    /// A block header has been read. This repeats until the block is started or taken.
     Block,
     /// The next call reads the index.
     Index,
@@ -107,8 +104,8 @@ impl Container {
 
     /// Goes on until there is something that the caller must know or do.
     ///
-    /// Moves `input` to the bytes that are left. `written` is the number of bytes in `output`, and the
-    /// call adds to it.
+    /// Moves `input` to the bytes that are left, and adds the number of bytes put in `output` to
+    /// `written`.
     pub fn next(
         &mut self,
         options: &DecoderOptions,
@@ -159,14 +156,12 @@ impl Container {
         Ok(())
     }
 
-    /// Frees the memory of the last block that [`Self::start_block`] has prepared. The block must have
-    /// ended.
+    /// Frees the memory of the last block from [`Self::start_block`]. The block must have ended.
     pub fn free_data(&mut self) {
         self.data = DataDecoder::new();
     }
 
-    /// Hands the block to the caller, who decodes the data after the header and then calls
-    /// [`Self::add_block`].
+    /// Hands the block to the caller, who decodes it and then calls [`Self::add_block`].
     pub fn take_block(&mut self) -> Option<BlockHeader> {
         self.block_header()?;
         match mem::replace(&mut self.stage, Stage::BlockOrIndex) {
@@ -185,8 +180,7 @@ impl Container {
         matches!(self.stage, Stage::Index)
     }
 
-    /// Reads the field of the current stage, which has no output. Returns `None` if the next stage can
-    /// start.
+    /// Reads the field of the current stage. Returns `None` if the next stage can start.
     fn read_field(
         &mut self,
         options: &DecoderOptions,

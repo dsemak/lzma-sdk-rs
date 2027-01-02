@@ -1,4 +1,4 @@
-//! The list of all streams and blocks of a file.
+//! List of all streams and blocks of a file.
 
 #[cfg(test)]
 mod tests;
@@ -228,10 +228,10 @@ pub fn index_memory(stream_count: u64, block_count: u64) -> u64 {
 /// The streams of an `.xz` file in their order, with the sizes of their blocks.
 ///
 /// [`FileInfoDecoder`](crate::xz::FileInfoDecoder) and [`Self::from_reader`] read it from a file, and
-/// [`IndexDecoder`](crate::xz::IndexDecoder) reads the index of one stream. A block takes 16 bytes of
-/// memory.
+/// [`IndexDecoder`](crate::xz::IndexDecoder) reads the index of one stream. It can also be built from
+/// its parts. A method that returns an error leaves the index as it was.
 ///
-/// An index can also be built from its parts. A method that returns an error leaves the index as it was.
+/// A block takes 16 bytes of memory.
 #[derive(Default)]
 pub struct FileIndex {
     streams: ChunkedList<StreamEntry>,
@@ -282,9 +282,8 @@ impl FileIndex {
         self.end().uncompressed_offset
     }
 
-    /// Returns the check IDs of all streams as a bit mask. Bit 1 stands for the ID 1, which is CRC32.
-    ///
-    /// A stream whose check is not known sets no bit.
+    /// Returns the check IDs of all streams as a bit mask. Bit 1 stands for the ID 1, which is CRC32. A
+    /// stream whose check is not known sets no bit.
     pub fn checks(&self) -> u32 {
         self.streams
             .iter()
@@ -294,8 +293,8 @@ impl FileIndex {
 
     /// Returns how much memory in bytes an index with this number of streams and blocks needs.
     ///
-    /// Spare room for blocks that were added with [`Self::add_block`] and the overhead of the system
-    /// allocator are not included.
+    /// Spare room for blocks from [`Self::add_block`] and the overhead of the system allocator are not
+    /// included.
     pub fn memory_usage(&self) -> u64 {
         index_memory(self.stream_count(), self.block_count())
     }
@@ -329,9 +328,7 @@ impl FileIndex {
     }
 
     /// Returns the block that has the byte at `uncompressed_offset` of the uncompressed data, or `None`
-    /// if the data ends before it. Blocks without data are never returned.
-    ///
-    /// This is a binary search.
+    /// if the data ends before it. Blocks without data are never returned. This is a binary search.
     pub fn find_block(&self, uncompressed_offset: u64) -> Option<BlockInfo> {
         if uncompressed_offset >= self.uncompressed_size() {
             return None;
@@ -367,10 +364,7 @@ impl FileIndex {
 
     /// Adds a block to the last stream.
     ///
-    /// # Arguments
-    ///
-    /// * `unpadded_size` - Size of the block from the header to the check, without the padding.
-    /// * `uncompressed_size` - Size of its uncompressed data.
+    /// `unpadded_size` is the size of the block from the header to the check, without the padding.
     ///
     /// # Errors
     ///

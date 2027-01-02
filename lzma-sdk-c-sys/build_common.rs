@@ -1,4 +1,4 @@
-// Included by both `build.rs` and the generator in `bindgen/`.
+//! SDK versions and bindings files, for `build.rs`, the generator in `bindgen/` and the tests.
 
 /// Cargo feature variables and the SDK versions they select.
 pub const FEATURE_VERSIONS: &[(&str, &str)] = &[

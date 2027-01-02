@@ -1,4 +1,4 @@
-//! Estimates of the memory that the blocks and the workers need.
+//! Estimates of the memory that the blocks and the workers of the threaded decoder need.
 
 use std::mem;
 

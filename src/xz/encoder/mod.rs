@@ -1,7 +1,7 @@
-//! Streaming `XZ` encoder.
+//! Streaming `.xz` encoder.
 //!
-//! The SDK only codes the `LZMA2` data. Everything around it is written here, because `Xz_Encode`
-//! needs all of its input in one call.
+//! The SDK only codes the `LZMA2` data. Everything around it is written here, because `Xz_Encode` needs
+//! all of its input in one call.
 
 #[cfg(test)]
 mod tests;
@@ -42,8 +42,8 @@ pub fn max_encoded_block(options: &XzOptions, block_size: u64) -> u64 {
         .saturating_add(small_blocks_growth(options, block_size))
 }
 
-/// Returns the growth of a block whose LZMA2 blocks are smaller than a usual chunk. Each of them needs
-/// a chunk of its own.
+/// Returns the growth of a block whose LZMA2 blocks, which need a chunk each, are smaller than a usual
+/// chunk.
 #[cfg(not(any(feature = "sdk-9-20", feature = "sdk-16-04")))]
 fn small_blocks_growth(options: &XzOptions, block_size: u64) -> u64 {
     match options.lzma2().block_size() {
@@ -131,8 +131,8 @@ impl XzChunkCoder {
         });
     }
 
-    /// Ends the input of the current block, if there is one, and returns the number of bytes that this
-    /// adds to the input queue.
+    /// Ends the input of the current block, if there is one, and returns how much this adds to the
+    /// input queue.
     fn end_block_input(&mut self, enc: &mut LzmaEnc) -> Result<usize> {
         let Some(block) = &mut self.block else {
             return Ok(0);
@@ -307,19 +307,16 @@ pub struct Encoder {
 }
 
 impl Encoder {
-    /// Creates an `XZ` encoder and allocates its memory.
-    ///
-    /// # Arguments
-    ///
-    /// * `options` - The options to use for the encoder. Thread options do not change the output,
-    ///   because the SDK is built in single-thread mode.
+    /// Creates an encoder and allocates its memory.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::UnsupportedFeature`] if the selected SDK version does not have an option,
-    /// [`Error::InvalidOption`] if there are more than three filters, or if a delta distance or a start
-    /// offset is not valid, [`Error::Param`] if the SDK does not accept the options, for example if
-    /// `lc` and `lp` together are more than 4, or [`Error::Mem`] if there is not enough memory.
+    /// - [`Error::UnsupportedFeature`] if the selected SDK version does not have an option
+    /// - [`Error::InvalidOption`] if there are more than three filters, or if a delta distance or a
+    ///   start offset is not valid
+    /// - [`Error::Param`] if the SDK does not accept the options, for example if `lc` and `lp` together
+    ///   are more than 4
+    /// - [`Error::Mem`] if there is not enough memory
     pub fn new(options: XzOptions) -> Result<Self> {
         let mut encoder = Self::without_stream_header(options)?;
         let header = stream_header(encoder.options.check());
@@ -375,8 +372,8 @@ impl Encoder {
         }
     }
 
-    /// Returns the number of input bytes coded so far. It can be a few bytes too large, because it
-    /// does not know what the filters keep for later.
+    /// Returns the number of input bytes coded so far. It can be a few bytes too large, because it does
+    /// not know what the filters keep for later.
     pub(super) fn coded_in(&self) -> u64 {
         self.total_in()
             .saturating_sub(self.inner.queued_input() as u64)
@@ -386,52 +383,37 @@ impl Encoder {
         &self.options
     }
 
-    /// Returns the memory used by the queues.
     #[cfg(test)]
     pub(super) fn queued_memory(&mut self) -> usize {
         self.inner.queued_memory()
     }
 
-    /// Processes the next chunk of input and writes encoded bytes into `output`.
+    /// Encodes a part of the input, see the [streaming rules](crate#streaming).
     ///
     /// The encoder collects input until it has enough for the next chunk, so a call may write nothing.
-    /// A call may also use only a part of the input, or none of it if `output` is full: repeat the
-    /// call with the rest. The encoded bytes do not depend on how the input is split.
+    /// The encoded bytes do not depend on how the input is split. After the end of the stream a call
+    /// without input returns `Ok((0, 0))`.
     ///
-    /// [`LzmaAction::Finish`](crate::LzmaAction::Finish) only says that no input follows after
-    /// `input`. The output may be of any size: repeat the call with the input that is left until
-    /// [`Self::is_finished`] returns `true`. After that a call without input returns `Ok((0, 0))`.
-    ///
-    /// The flushing actions end like [`LzmaAction::Finish`](crate::LzmaAction::Finish), but the stream
-    /// goes on: repeat the call with the same action and the input that is left until
+    /// To flush, repeat the call with the same action and the input that is left until
     /// [`Self::is_flushed`] returns `true`. A flush with nothing to write is complete at once.
-    /// [`LzmaAction::FullFlush`](crate::LzmaAction::FullFlush) and
-    /// [`LzmaAction::FullBarrier`](crate::LzmaAction::FullBarrier) end the current block, and the block
+    /// [`LzmaAction::FullFlush`] and [`LzmaAction::FullBarrier`] end the current block, and the block
     /// size counts from the start of the next one.
-    ///
-    /// # Returns
-    ///
-    /// Returns [`Ok((input_consumed, output_written))`] with the number of input bytes consumed and
-    /// output bytes written in this step.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Param`](crate::Error::Param) if input or a flush follows after
-    /// [`LzmaAction::Finish`](crate::LzmaAction::Finish) has taken all input, or if a flush is not
-    /// complete and a call has another action or not the input that is left. Returns
-    /// [`Error::OutputEof`](crate::Error::OutputEof) if a call with any action but
-    /// [`LzmaAction::Run`](crate::LzmaAction::Run) can neither consume input nor write output,
-    /// because `output` is empty and there is more to write. The flush or the end of the stream has
-    /// started then: repeat the call with the same action and with room in `output`. Returns
-    /// [`Error::UnsupportedFeature`](crate::Error::UnsupportedFeature) for
-    /// [`LzmaAction::SyncFlush`](crate::LzmaAction::SyncFlush) with a branch filter, or with sizes in
-    /// the block headers, because such a block is written only when it is complete. `Param` and
-    /// `UnsupportedFeature` do not change the encoder.
+    /// These errors do not end the stream, and the first two do not change the encoder:
     ///
-    /// After any other error, such as a failed allocation, every call returns the same error. If a
-    /// call uses input or writes output before it finds the error, it returns `Ok` with the counts,
-    /// and the next call returns the error. [`Error::SizeOverflow`] means that the stream would be
-    /// larger than the format allows.
+    /// - [`Error::Param`] if input or a flush follows after [`LzmaAction::Finish`] has taken all input,
+    ///   or if a flush is not complete and a call has another action or not the input that is left
+    /// - [`Error::UnsupportedFeature`] for [`LzmaAction::SyncFlush`] with a branch filter, or with
+    ///   sizes in the block headers, because such a block is written only when it is complete
+    /// - [`Error::OutputEof`] if a call with any action but [`LzmaAction::Run`] can neither consume
+    ///   input nor write output, because `output` is empty and there is more to write. The flush or the
+    ///   end of the stream has started then: repeat the call with the same action and with room in
+    ///   `output`
+    ///
+    /// After any other error, such as a failed allocation, every call returns the same error.
+    /// [`Error::SizeOverflow`] means that the stream would be larger than the format allows.
     pub fn process(
         &mut self,
         input: &[u8],
@@ -441,7 +423,7 @@ impl Encoder {
         self.inner.process(input, output, action)
     }
 
-    /// Returns `true` once the encoded stream has been fully drained.
+    /// Returns `true` once the whole stream is written.
     pub fn is_finished(&self) -> bool {
         self.inner.is_finished()
     }
@@ -449,16 +431,14 @@ impl Encoder {
     /// Sets the `LZMA2` options and the filters for the input that follows.
     ///
     /// Everything may change while no block is open: before the first input, after a complete
-    /// [`LzmaAction::FullFlush`](crate::LzmaAction::FullFlush) or
-    /// [`LzmaAction::FullBarrier`](crate::LzmaAction::FullBarrier), and when the input so far ends
-    /// exactly at the end of a block and that block has been coded. After a complete
-    /// [`LzmaAction::SyncFlush`](crate::LzmaAction::SyncFlush) only `lc`, `lp` and `pb` may change.
-    /// The call must come before more input. The check and the block size of the stream stay the same.
+    /// [`LzmaAction::FullFlush`] or [`LzmaAction::FullBarrier`], and when the input so far ends exactly
+    /// at the end of a block and that block has been coded. After a complete [`LzmaAction::SyncFlush`]
+    /// only `lc`, `lp` and `pb` may change. The call must come before more input. The check and the
+    /// block size of the stream stay the same.
     ///
     /// A full block is coded only when `output` has room, and until then the call returns
-    /// [`Error::Param`]. To be sure, repeat [`Self::process`] with
-    /// [`LzmaAction::Run`](crate::LzmaAction::Run) and no input until it writes nothing, or use
-    /// [`LzmaAction::FullFlush`](crate::LzmaAction::FullFlush).
+    /// [`Error::Param`]. To be sure, repeat [`Self::process`] with [`LzmaAction::Run`] and no input
+    /// until it writes nothing, or use [`LzmaAction::FullFlush`].
     ///
     /// If more than `lc`, `lp` and `pb` changes in `lzma2`, the call needs memory for a second encoder
     /// until it returns.
@@ -513,19 +493,18 @@ impl Encoder {
         Ok(())
     }
 
-    /// Returns `true` once the last flushing action is complete and all of its output is written.
-    ///
-    /// It stays `true` until the next call that takes input or finishes the stream.
+    /// Returns `true` once the last flushing action is complete and all of its output is written, until
+    /// the next call that takes input or finishes the stream.
     pub fn is_flushed(&self) -> bool {
         self.inner.is_flushed()
     }
 
-    /// Returns the total number of source bytes accepted by the encoder.
+    /// Returns the number of input bytes consumed so far.
     pub fn total_in(&self) -> u64 {
         self.inner.total_in()
     }
 
-    /// Returns the total number of encoded bytes written through [`Self::process`].
+    /// Returns the number of encoded bytes written so far.
     pub fn total_out(&self) -> u64 {
         self.inner.total_out()
     }

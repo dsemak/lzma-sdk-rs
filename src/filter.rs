@@ -1,44 +1,38 @@
-//! Standalone pre/post-processing filters for executable code and data transformations.
-//!
-//! This module provides building blocks for in-place code and binary data transformation,
-//! including support for stateful branch conversion (for various CPU architectures) and
-//! delta filters (typically used for compressing image or other structured data).
+//! Branch and delta filters, which change data before the compression and restore it after.
 
 use crate::error::{invalid_option, Error, Result};
 
 const ARM64_UNSUPPORTED: &str = "ARM64 branch filters require sdk-23-01 or newer";
 const RISCV_UNSUPPORTED: &str = "RISC-V branch filters require sdk-26-00 or newer";
 
-/// BranchMode indicates whether an associated branch conversion filter transforms code for compression
-/// (Encode) or restores it after decompression (Decode).
+/// Direction of a [`BranchConverter`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BranchMode {
-    /// Transform executable code before compression or storage to improve compressibility.
+    /// Convert code before the compression, so that it compresses better.
     Encode,
 
-    /// Restore the original executable code after decompression or retrieval.
+    /// Restore the code after the decompression.
     Decode,
 }
 
-/// BranchFilter denotes the specific family of executable code (CPU ISA) for which branch
-/// conversion should be applied.
+/// Instruction set of the code that a branch filter converts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BranchFilter {
-    /// x86 and x86_64 instruction set (Intel/AMD/compatible CPUs)
+    /// x86 and x86_64.
     X86,
-    /// ARM 32-bit mode (A32)
+    /// 32-bit ARM (A32).
     Arm,
-    /// ARM Thumb mode (T16/T32)
+    /// ARM Thumb (T16/T32).
     ArmThumb,
-    /// 64-bit ARM architecture (AArch64)
+    /// 64-bit ARM (AArch64).
     Arm64,
-    /// PowerPC family (PPC32/PPC64)
+    /// PowerPC.
     PowerPc,
-    /// SPARC instruction set
+    /// SPARC.
     Sparc,
-    /// IA-64 (Intel Itanium)
+    /// IA-64 (Itanium).
     Ia64,
-    /// RISC-V instruction set
+    /// RISC-V.
     RiscV,
 }
 
@@ -120,40 +114,24 @@ impl Filter {
     }
 }
 
-/// BranchConverter implements a stateful, incremental branch instruction code transformer for
-/// various architectures. Used for branch conversion filters that operate in-place on byte buffers.
+/// Branch filter for code that arrives in pieces. It changes the code in place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BranchConverter {
-    /// The target CPU instruction set architecture for branch conversion.
     filter: BranchFilter,
-    /// The direction of transformation.
     mode: BranchMode,
-    /// Virtual program counter at the start of this chunk.
+    /// Address of the next byte.
     pc: u32,
-    /// x86 branch converter internal state (ignored for non-x86).
+    /// State of the x86 filter. The others have none.
     x86_state: u32,
 }
 
 impl BranchConverter {
-    /// Construct a new [`BranchConverter`] for the provided architecture, conversion direction,
-    /// and starting virtual address.
+    /// Creates a converter for code whose first byte has the address `start_pc`. It checks nothing,
+    /// so use [`Self::try_new`] if the filter comes from untrusted data.
     ///
-    /// This does not check that the SDK has the filter: with an unsupported one,
-    /// [`Self::transform_in_place`] panics. Use [`Self::try_new`] if the filter comes from
-    /// untrusted data.
-    ///
-    /// `start_pc` must be a multiple of 16 for IA-64, of 4 for ARM, ARM64, PowerPC and SPARC, and of 2
-    /// for ARM Thumb and RISC-V. This is not checked here. With another value, decoding may not restore
-    /// the data.
-    ///
-    /// # Arguments
-    ///
-    /// * `filter` - The desired CPU ISA transformation (see [`BranchFilter`]).
-    /// * `mode` - Conversion direction: encode or decode (see [`BranchMode`]).
-    /// * `start_pc` - Virtual instruction pointer to use as the base for code relative offsets.
-    ///
-    /// # Returns
-    /// A new `BranchConverter` with clean internal state, ready for use.
+    /// If the SDK does not have the filter, [`Self::transform_in_place`] panics. `start_pc` must be
+    /// a multiple of 16 for IA-64, of 4 for ARM, ARM64, PowerPC and SPARC, and of 2 for ARM Thumb
+    /// and RISC-V. With another value, decoding may not restore the data.
     pub fn new(filter: BranchFilter, mode: BranchMode, start_pc: u32) -> Self {
         Self {
             filter,
@@ -163,20 +141,13 @@ impl BranchConverter {
         }
     }
 
-    /// Construct a new [`BranchConverter`], checking `start_pc` and that the selected SDK version has the
-    /// filter.
-    ///
-    /// # Arguments
-    ///
-    /// * `filter` - The desired CPU ISA transformation (see [`BranchFilter`]).
-    /// * `mode` - Conversion direction: encode or decode (see [`BranchMode`]).
-    /// * `start_pc` - Virtual instruction pointer to use as the base for code relative offsets.
+    /// Creates a converter like [`Self::new`], but checks the filter and `start_pc`.
     ///
     /// # Errors
     ///
     /// Returns [`Error::UnsupportedFeature`] if [`BranchFilter::is_supported`] is `false`, or
-    /// [`Error::InvalidOption`] if `start_pc` is not a multiple of the number that [`Self::new`] names
-    /// for the filter.
+    /// [`Error::InvalidOption`] if `start_pc` is not a multiple of the number that [`Self::new`]
+    /// names for the filter.
     pub fn try_new(filter: BranchFilter, mode: BranchMode, start_pc: u32) -> Result<Self> {
         if let Some(message) = filter.unsupported_message() {
             return Err(Error::UnsupportedFeature(message.to_string()));
@@ -185,34 +156,19 @@ impl BranchConverter {
         Ok(Self::new(filter, mode, start_pc))
     }
 
-    /// Reset the converter's internal state and program counter to the beginning of a new stream or chunk.
-    ///
-    /// `start_pc` must be a multiple of 16 for IA-64, of 4 for ARM, ARM64, PowerPC and SPARC, and of 2
-    /// for ARM Thumb and RISC-V. This is not checked here. With another value, decoding may not restore
-    /// the data.
-    ///
-    /// # Arguments
-    ///
-    /// * `start_pc` - The instruction pointer to use as a new base for future conversions.
+    /// Starts new code whose first byte has the address `start_pc`. The rules for this address are
+    /// those of [`Self::new`], and they are not checked here either.
     pub fn reset(&mut self, start_pc: u32) {
         self.pc = start_pc;
         self.x86_state = 0;
     }
 
-    /// Perform in-place branch transformation on a buffer slice using the current state of the converter,
-    /// updating the internal instruction pointer as appropriate.
+    /// Converts the next part of the code and returns the number of bytes processed. This is less
+    /// than the length of `data` if an incomplete instruction is left at the end.
     ///
-    /// With `sdk-23-01` and newer, all filters except x86 need aligned data: 16 bytes for IA-64, 2 for
-    /// ARM Thumb and RISC-V, 4 for the others. Other data is converted through a temporary copy of the
-    /// same size, so pass large unaligned buffers in smaller chunks.
-    ///
-    /// # Arguments
-    ///
-    /// * `data` - The mutable byte slice containing machine code to transform.
-    ///
-    /// # Returns
-    ///
-    /// The number of bytes processed (may be less than input length if an incomplete instruction was left at end).
+    /// With `sdk-23-01` and newer, all filters except x86 need aligned data: 16 bytes for IA-64, 2
+    /// for ARM Thumb and RISC-V, 4 for the others. Other data is converted through a temporary copy
+    /// of the same size, so pass large unaligned buffers in smaller chunks.
     ///
     /// # Panics
     ///
@@ -292,17 +248,19 @@ impl BranchConverter {
     }
 }
 
-/// Helper function to convert x86 branch instructions.
+/// Converts x86 code.
 #[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04", feature = "sdk-19-00"))]
 fn convert_x86(data: &mut [u8], pc: u32, state: &mut u32, encode: bool) -> usize {
+    // SAFETY: the pointer and the length describe `data`, which is borrowed mutably.
     unsafe {
         lzma_sdk_c_sys::x86_Convert(data.as_mut_ptr(), data.len(), pc, state, i32::from(encode))
     }
 }
 
-/// Helper function to convert x86 branch instructions.
+/// Converts x86 code.
 #[cfg(any(feature = "sdk-23-01", feature = "sdk-26-00"))]
 fn convert_x86(data: &mut [u8], pc: u32, state: &mut u32, encode: bool) -> usize {
+    // SAFETY: the pointer and the length describe `data`, which is borrowed mutably.
     unsafe {
         let end = if encode {
             lzma_sdk_c_sys::z7_BranchConvSt_X86_Enc(data.as_mut_ptr(), data.len(), pc, state)
@@ -313,10 +271,11 @@ fn convert_x86(data: &mut [u8], pc: u32, state: &mut u32, encode: bool) -> usize
     }
 }
 
-/// Helper function to convert branch instructions for other architectures.
+/// Converts code of the other instruction sets.
 #[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04", feature = "sdk-19-00"))]
 fn convert_branch(data: &mut [u8], pc: u32, filter: BranchFilter, encode: bool) -> usize {
     let encoding = i32::from(encode);
+    // SAFETY: the pointer and the length describe `data`, which is borrowed mutably.
     unsafe {
         match filter {
             BranchFilter::Arm => {
@@ -364,9 +323,8 @@ fn check_alignment(filter: BranchFilter, name: &str, address: u32) -> Result<()>
     Ok(())
 }
 
-/// Helper function to convert branch instructions for other architectures.
-///
-/// Data that is not aligned for the SDK is converted in a temporary copy.
+/// Converts code of the other instruction sets. Data that is not aligned for the SDK is converted
+/// in a temporary copy.
 #[cfg(any(feature = "sdk-23-01", feature = "sdk-26-00"))]
 fn convert_branch(data: &mut [u8], pc: u32, filter: BranchFilter, encode: bool) -> usize {
     let alignment = branch_alignment(filter);
@@ -455,7 +413,7 @@ unsafe fn convert_aligned_branch(
     }
 }
 
-/// Helper function to report unsupported branch filters.
+/// Panics because the SDK does not have the filter.
 #[cfg(not(feature = "sdk-26-00"))]
 fn unsupported_branch_filter(message: &str) -> ! {
     panic!("{message}")
@@ -471,34 +429,26 @@ fn check_distance(distance: u32) -> Result<()> {
     Ok(())
 }
 
-/// DeltaFilter implements a general stateful delta filter for binary data, useful for
-/// data that exhibits repeatable values at regular intervals (e.g., image, sound samples).
+/// Delta filter for data that arrives in pieces. It changes the data in place.
+///
+/// It helps with values that repeat at regular distances, as in images and sound.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeltaFilter {
-    /// Byte distance (delta order) for the filter, must be in 1..=256.
     distance: u32,
-    /// SDK-managed running state, always 256 bytes as required by the LZMA SDK.
+    /// State of the SDK, which always needs 256 bytes.
     state: [u8; 256],
 }
 
 impl DeltaFilter {
-    /// Construct a new delta filter for the requested byte distance/order.
-    ///
-    /// # Arguments
-    ///
-    /// * `distance` - Number of bytes to look back (offset) in the delta operation.
-    ///
-    /// # Returns
-    ///
-    /// A new [`DeltaFilter`] with the requested byte distance.
+    /// Creates a filter that uses the difference to the byte `distance` bytes before, from 1 to
+    /// 256.
     ///
     /// # Errors
     ///
-    /// Returns an error if the supplied `distance` is outside the valid range.
+    /// Returns [`Error::InvalidOption`] if `distance` is outside this range.
     pub fn new(distance: u32) -> Result<Self> {
         check_distance(distance)?;
 
-        // Pre-clear state and call SDK initializer.
         let mut filter = Self {
             distance,
             state: [0_u8; 256],
@@ -507,10 +457,7 @@ impl DeltaFilter {
         Ok(filter)
     }
 
-    /// Reset the delta filter's internal state to its initial condition.
-    /// Call this before beginning to encode/decode a new stream or after using different input.
-    ///
-    /// After reset, the history buffer is cleared and the filter will treat all new chunks as independent.
+    /// Starts new data, which does not depend on the data before it.
     pub fn reset(&mut self) {
         // SAFETY: `self.state` points to the exact 256-byte state buffer required by the SDK.
         unsafe {
@@ -518,14 +465,7 @@ impl DeltaFilter {
         }
     }
 
-    /// Apply delta encoding on the provided data buffer, mutating the buffer in place.
-    ///
-    /// The encoding is cumulative and depends on the internal state, so the filter can
-    /// be used with chunks split anywhere within the data stream.
-    ///
-    /// # Arguments
-    ///
-    /// * `data` - Mutable byte slice to delta-encode.
+    /// Encodes the next part of the data. It can be split anywhere.
     pub fn encode_in_place(&mut self, data: &mut [u8]) {
         // SAFETY: The SDK mutates the provided byte slice in place and the state buffer is valid.
         unsafe {
@@ -538,14 +478,7 @@ impl DeltaFilter {
         }
     }
 
-    /// Apply delta decoding on the provided data buffer, mutating the buffer in place.
-    ///
-    /// The decoding is cumulative and depends on the internal state, so the filter can
-    /// handle data in multiple chunks processed in sequence.
-    ///
-    /// # Arguments
-    ///
-    /// * `data` - Mutable byte slice to delta-decode.
+    /// Decodes the next part of the data. It can be split anywhere.
     pub fn decode_in_place(&mut self, data: &mut [u8]) {
         // SAFETY: The SDK mutates the provided byte slice in place and the state buffer is valid.
         unsafe {
@@ -559,14 +492,8 @@ impl DeltaFilter {
     }
 }
 
-/// Calculate the offset (number of bytes) between two pointers.
-///
-/// Used internally to determine how many bytes were processed by the SDK's in-place
-/// transform functions, which return a pointer to the position after the last processed byte.
-///
-/// # Safety
-///
-/// Both pointers must belong to the same allocated object or slice.
+/// Returns the number of bytes from `start` to `end`, which the SDK returns as the position after
+/// the last converted byte. Both must point into the same slice.
 #[cfg(any(feature = "sdk-23-01", feature = "sdk-26-00"))]
 fn ptr_diff(start: *mut u8, end: *mut u8) -> usize {
     (end as usize).saturating_sub(start as usize)

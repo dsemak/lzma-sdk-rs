@@ -1,3 +1,5 @@
+//! The [`Archive`] for SDK versions with a safe header parser.
+
 use std::fmt;
 use std::io::{Cursor, Read, Seek};
 use std::mem::MaybeUninit;
@@ -10,39 +12,31 @@ use super::{ArchiveEntry, ArchiveLimits};
 use crate::error::{map_status, Error, Result};
 use crate::sdk::{alloc, initialize_xz_crc_tables};
 
-/// Sentinel value indicating an empty solid block cache.
+/// Block index that means that no block is cached.
 const SOLID_CACHE_EMPTY: u32 = u32::MAX;
 
-/// Owned archive handle to a read-only `.7z` archive in memory or from an input reader.
+/// A `.7z` archive in memory or from a reader.
+///
+/// It lists the entries and extracts files into memory. Encrypted archives are not supported.
 pub struct Archive {
-    /// Lower-level SDK archive descriptor structure.
+    /// The archive header in the form of the SDK.
     db: lzma_sdk_c_sys::CSzArEx,
-    /// Wrapped lookahead stream, used by the SDK for seek/read operations.
+    /// The input of the SDK.
     stream: LookStream,
-    /// Cached enumeration of all `ArchiveEntry` items found in the archive header.
+    /// The entries in the order of the header.
     entries: Vec<ArchiveEntry>,
-    /// SDK-managed cache: current solid block index. Used to avoid redundant decompression.
+    /// Index of the solid block that the SDK keeps, so that the next file of it needs no unpacking.
     cached_block_index: u32,
-    /// SDK-managed pointer to currently cached block buffer (if any).
+    /// The unpacked block, or null. It is memory of the SDK.
     cached_block_buffer: *mut u8,
-    /// SDK-managed byte count for the current cached block.
+    /// Size of the unpacked block.
     cached_block_buffer_size: usize,
     /// Limits checked on open and before a block is unpacked.
     limits: ArchiveLimits,
 }
 
 impl Archive {
-    /// Opens an archive from a contiguous in-memory byte slice.
-    ///
-    /// The slice is copied into owned storage, so the resulting archive can outlive the slice.
-    ///
-    /// # Arguments
-    ///
-    /// * `data` - The input byte slice to open as an archive.
-    ///
-    /// # Returns
-    ///
-    /// A new `Archive` instance if the input is a valid `.7z` archive.
+    /// Opens an archive from a slice, which is copied.
     ///
     /// # Errors
     ///
@@ -52,12 +46,7 @@ impl Archive {
         Self::open_with_limits(data, ArchiveLimits::new())
     }
 
-    /// Opens an archive from a contiguous in-memory byte slice with the given limits.
-    ///
-    /// # Arguments
-    ///
-    /// * `data` - The input byte slice to open as an archive.
-    /// * `limits` - Limits that apply to this archive until it is dropped.
+    /// Opens an archive from a slice with `limits`, which apply until the archive is dropped.
     ///
     /// # Errors
     ///
@@ -67,20 +56,12 @@ impl Archive {
         Self::open_reader_with_limits(Cursor::new(data.to_vec()), limits)
     }
 
-    /// Opens an archive from any seekable, readable source.
-    ///
-    /// # Arguments
-    ///
-    /// * `reader` - The seekable, readable source to open as an archive.
-    ///
-    /// # Returns
-    ///
-    /// A new `Archive` instance if the input is a valid `.7z` archive.
+    /// Opens an archive from a reader.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Io`] if `reader` fails, [`Error::Mem`] if there is not enough memory for the
-    /// header or the entries, and another error if the input is not a valid `.7z` archive.
+    /// Returns [`Error::Io`] if `reader` fails, [`Error::Mem`] if there is not enough memory for
+    /// the header or the entries, and another error if the input is not a valid `.7z` archive.
     ///
     /// A reader that reports more bytes than requested gives [`Error::Io`] with
     /// [`ErrorKind::InvalidData`](std::io::ErrorKind::InvalidData).
@@ -95,12 +76,7 @@ impl Archive {
         Self::open_reader_with_limits(reader, ArchiveLimits::new())
     }
 
-    /// Opens an archive from any seekable, readable source with the given limits.
-    ///
-    /// # Arguments
-    ///
-    /// * `reader` - The seekable, readable source to open as an archive.
-    /// * `limits` - Limits that apply to this archive until it is dropped.
+    /// Opens an archive from a reader with `limits`, which apply until the archive is dropped.
     ///
     /// # Errors
     ///
@@ -117,22 +93,9 @@ impl Archive {
         Self::open_boxed(Box::new(reader), limits)
     }
 
-    /// Helper that wraps an existing boxed `ReadSeek` object and builds the archive.
-    ///
-    /// # Arguments
-    ///
-    /// * `reader` - The boxed trait object for user data source.
-    /// * `limits` - Limits that apply to the archive.
-    ///
-    /// # Returns
-    ///
-    /// A new `Archive` instance if the input is a valid `.7z` archive.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the input is not a valid `.7z` archive.
+    /// Opens an archive from a boxed reader.
     fn open_boxed(reader: Box<dyn ReadSeek>, limits: ArchiveLimits) -> Result<Self> {
-        // The upstream SDK decoder must have its CRC tables initialized before any archive op.
+        // The SDK needs its CRC tables to open an archive.
         initialize_xz_crc_tables();
 
         let mut db = MaybeUninit::<lzma_sdk_c_sys::CSzArEx>::zeroed();
@@ -179,7 +142,7 @@ impl Archive {
             panic::resume_unwind(payload);
         }
 
-        // Return any lower-level I/O error, otherwise convert SDK status to error enum.
+        // An I/O error of the reader says more than the status of the SDK.
         Err(self
             .stream
             .last_error_kind()
@@ -190,31 +153,23 @@ impl Archive {
             .unwrap_or_else(|| map_status(code)))
     }
 
-    /// Returns an immutable slice of all archive entries, in the order they appear in the header.
+    /// Returns all entries in the order of the header.
     pub fn entries(&self) -> &[ArchiveEntry] {
         &self.entries
     }
 
-    /// Returns a reference to a specific archive entry by index, or `None` if out-of-bounds.
+    /// Returns an entry, or `None` if the index is too large.
     pub fn entry(&self, index: usize) -> Option<&ArchiveEntry> {
         self.entries.get(index)
     }
 
-    /// Extracts a file entry by index and returns its uncompressed contents as a new `Vec<u8>`.
-    ///
-    /// # Arguments
-    ///
-    /// * `index` - The index of the entry to extract.
-    ///
-    /// # Returns
-    ///
-    /// A new `Vec<u8>` containing the uncompressed contents of the entry.
+    /// Extracts the file with this index.
     ///
     /// # Errors
     ///
-    /// Returns `Err(Error::Param)` if the entry is out of bounds or refers to a directory, and
-    /// `Err(Error::Mem)` if its block is over [`ArchiveLimits::max_block_size`] or there is not
-    /// enough memory.
+    /// Returns [`Error::Param`] if the index is too large or refers to a directory, and
+    /// [`Error::Mem`] if its block is over [`ArchiveLimits::max_block_size`] or there is not enough
+    /// memory.
     ///
     /// # Panics
     ///
@@ -222,7 +177,6 @@ impl Archive {
     pub fn read_file(&mut self, index: usize) -> Result<Vec<u8>> {
         let entry = self.entries.get(index).ok_or(Error::Param)?;
         if entry.is_dir {
-            // Directories cannot be extracted.
             return Err(Error::Param);
         }
 
@@ -258,7 +212,7 @@ impl Archive {
         self.check_status(code, "extract archive entry")?;
 
         if processed == 0 {
-            // A valid (but empty) file: return an empty Vec.
+            // The file is valid, but empty.
             return Ok(Vec::new());
         }
 
@@ -278,7 +232,7 @@ impl Archive {
         Ok(data)
     }
 
-    /// Releases any current cached decompression buffer for solid blocks.
+    /// Frees the solid block that is kept for the next file.
     pub fn clear_cache(&mut self) {
         if !self.cached_block_buffer.is_null() {
             // SAFETY:
@@ -312,7 +266,7 @@ unsafe impl Send for Archive {}
 
 impl Drop for Archive {
     fn drop(&mut self) {
-        // Ensure the solid block cache is deallocated before we free the archive descriptor.
+        // The block goes first, while the archive descriptor still exists.
         self.clear_cache();
 
         // SAFETY:
@@ -324,20 +278,8 @@ impl Drop for Archive {
     }
 }
 
-/// Enumerates all entries in the archive header and constructs a Vec of ArchiveEntry.
-///
-/// # Arguments
-///
-/// * `db` - The archive descriptor to collect entries from.
-/// * `max_entries` - The largest accepted number of entries, if limited.
-///
-/// # Returns
-///
-/// A `Vec<ArchiveEntry>` containing all entries in the archive header.
-///
-/// # Errors
-///
-/// Returns [`Error::Mem`] if there are more than `max_entries` entries or not enough memory for them.
+/// Returns all entries. Fails with [`Error::Mem`] if there are more than `max_entries` or not
+/// enough memory for them.
 fn collect_entries(
     db: &lzma_sdk_c_sys::CSzArEx,
     max_entries: Option<usize>,
@@ -387,7 +329,7 @@ fn entry_name(
     // SAFETY: As above, and `name_utf16` has room for the `name_len` units the SDK writes.
     let written =
         unsafe { lzma_sdk_c_sys::SzArEx_GetFileNameUtf16(db, index, name_utf16.as_mut_ptr()) };
-    // Remove the trailing null (if present).
+    // Remove the null terminator, if there is one.
     name_utf16.truncate(written.saturating_sub(1));
 
     let chars = || {
@@ -470,17 +412,17 @@ fn range_coder_size(db: &lzma_sdk_c_sys::CSzAr, folder: usize) -> Option<u64> {
     unsafe { Some(*db.PackPositions.add(first + 2) - *db.PackPositions.add(first + 1)) }
 }
 
-/// Fetches the number of files in the archive, as reported by the SDK.
+/// Returns the number of entries.
 fn archive_num_files(db: &lzma_sdk_c_sys::CSzArEx) -> Result<usize> {
     usize::try_from(db.NumFiles).map_err(|_| Error::SizeOverflow)
 }
 
-/// Determines if the entry is a directory.
+/// Returns whether the entry is a directory.
 fn archive_is_dir(db: &lzma_sdk_c_sys::CSzArEx, index: usize) -> bool {
     bit_is_set(db.IsDirs, index)
 }
 
-/// Retrieves the unpacked size for a given entry.
+/// Returns the unpacked size of the entry.
 fn unpacked_size(db: &lzma_sdk_c_sys::CSzArEx, index: usize) -> Result<u64> {
     // SAFETY: `UnpackPositions` holds NumFiles+1 items, giving start+end for each file.
     let start = unsafe { *db.UnpackPositions.add(index) };
@@ -488,24 +430,22 @@ fn unpacked_size(db: &lzma_sdk_c_sys::CSzArEx, index: usize) -> Result<u64> {
     end.checked_sub(start).ok_or(Error::SizeOverflow)
 }
 
-/// Retrieves the platform-specific (e.g. Windows) attributes, if defined.
+/// Returns the attributes of the entry, if it has them.
 fn archive_attributes(db: &lzma_sdk_c_sys::CSzArEx, index: usize) -> Option<u32> {
     bit_u32(&db.Attribs, index)
 }
 
-/// Retrieves the NTFS creation time, if defined.
+/// Returns the NTFS creation time of the entry, if it has one.
 fn archive_created_time(db: &lzma_sdk_c_sys::CSzArEx, index: usize) -> Option<u64> {
     bit_ntfs_time(&db.CTime, index)
 }
 
-/// Retrieves the NTFS modification time, if defined.
+/// Returns the NTFS modification time of the entry, if it has one.
 fn archive_modified_time(db: &lzma_sdk_c_sys::CSzArEx, index: usize) -> Option<u64> {
     bit_ntfs_time(&db.MTime, index)
 }
 
-/// Checks if the given bit flag is set in a bitfield (used for boolean per-entry properties).
-///
-/// Returns false if the flag array is null.
+/// Returns whether the bit of an entry is set. An array that is null has no bits set.
 fn bit_is_set(bits: *mut u8, index: usize) -> bool {
     if bits.is_null() {
         return false;
@@ -516,7 +456,7 @@ fn bit_is_set(bits: *mut u8, index: usize) -> bool {
     (value & (0x80 >> (index & 7))) != 0
 }
 
-/// Reads a `u32` value from an array if it is defined (i.e. the associated bit is set).
+/// Returns the value of an entry if its bit is set.
 fn bit_u32(values: &lzma_sdk_c_sys::CSzBitUi32s, index: usize) -> Option<u32> {
     if !bit_is_set(values.Defs, index) || values.Vals.is_null() {
         return None;
@@ -526,7 +466,7 @@ fn bit_u32(values: &lzma_sdk_c_sys::CSzBitUi32s, index: usize) -> Option<u32> {
     Some(unsafe { *values.Vals.add(index) })
 }
 
-/// Reads a 64-bit time value from a bit array if present for the given entry.
+/// Returns the time of an entry if its bit is set.
 fn bit_ntfs_time(values: &lzma_sdk_c_sys::CSzBitUi64s, index: usize) -> Option<u64> {
     if !bit_is_set(values.Defs, index) || values.Vals.is_null() {
         return None;
@@ -650,7 +590,7 @@ mod tests {
         );
     }
 
-    /// Check the ends of the accepted range and a sum that wraps.
+    /// Checks the ends of the accepted range and a sum that wraps.
     #[test]
     fn file_range_must_be_inside_the_block() {
         assert!(is_in_block(1, 17, 18));
@@ -660,7 +600,7 @@ mod tests {
         assert!(!is_in_block(usize::MAX, 1, 18));
     }
 
-    /// Confirm that `bit_u32` only reads entries if the defining bit is set.
+    /// Checks that only values with a set bit are read.
     #[test]
     fn bit_u32_reads_only_defined_entries() {
         let mut defs = [0b1000_0000_u8];
@@ -674,7 +614,7 @@ mod tests {
         assert_eq!(bit_u32(&values, 1), None);
     }
 
-    /// Confirm that `bit_ntfs_time` correctly combines high and low bits for NTFS times.
+    /// Checks how the two halves of a time are put together.
     #[test]
     fn bit_ntfs_time_combines_high_and_low_parts() {
         let mut defs = [0b1000_0000_u8];

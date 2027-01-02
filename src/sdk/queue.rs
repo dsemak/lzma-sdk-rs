@@ -10,17 +10,8 @@ use crate::error::{Error, Result};
 
 use super::{InStreamCallbackPtr, OutStreamCallbackPtr};
 
-/// Drains pending bytes from the input buffer into the output buffer.
-///
-/// # Arguments
-///
-/// - `pending`: The pending bytes to drain.
-/// - `offset`: The offset into the pending bytes.
-/// - `output`: The output buffer to write the drained bytes to.
-///
-/// # Returns
-///
-/// The number of bytes drained from the pending bytes.
+/// Copies the bytes of `pending` from `offset` on to `output`, moves `offset` and returns their
+/// number.
 pub fn drain_pending(pending: &[u8], offset: &mut usize, output: &mut [u8]) -> usize {
     let available = pending.len().saturating_sub(*offset);
     let to_write = available.min(output.len());

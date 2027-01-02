@@ -1,16 +1,7 @@
-//! Safe, high-level wrappers around the official `LZMA SDK`.
+//! Safe wrappers around the official `LZMA SDK` for `.xz`, `.lzma`, `.lz`, `.7z` and raw streams.
 //!
-//! Every format has a streaming decoder, and every format except `.lz` has an encoder with the same
-//! methods. [`Stream`] creates all of them. The modules [`lzma`], [`lzma2`], [`xz`], [`alone`] and
-//! [`lzip`] have the types of one format with their options, and [`auto`] has a decoder that detects the
-//! format.
-//!
-//! # Highlights
-//!
-//! - safe wrappers over the vendored SDK FFI
-//! - typed raw-`LZMA`, `LZMA2`, and `XZ` option models
-//! - owned encoder and decoder types with consistent `process()` methods
-//! - [`lzma2::compress`] and [`xz::compress`] for data in memory
+//! [`Stream`] creates the encoders and decoders of all formats. Every format except `.lz` has an
+//! encoder. Archives can only be read.
 //!
 //! # Example
 //!
@@ -56,41 +47,35 @@
 //! # Ok::<(), lzma_sdk::Error>(())
 //! ```
 //!
-//! # Notes
+//! # Streaming
 //!
-//! - Raw `LZMA` unknown-size decoding is reliable only for streams with an end marker.
-//! - All encoders write output while input arrives, and their memory use does not depend on the size
-//!   of the input. See [`Encoder`] for the two exceptions of the `XZ` encoder.
-//! - `process()` may use only a part of the input. Repeat the call with the rest.
-//! - [`LzmaAction::Finish`] tells an encoder or a decoder that no more input follows. The output
-//!   buffer may be of any size: keep calling `process()` until `is_finished()` returns `true`. A
-//!   truncated stream ends with [`Error::InputEof`]. For a damaged stream `process()` first returns
-//!   what it has decoded and then the error.
-//! - [`LzmaAction::SyncFlush`] writes all input so far, so that a reader can decode it, and keeps the
-//!   dictionary. [`LzmaAction::FullFlush`] and [`LzmaAction::FullBarrier`] end the current `XZ` block.
-//!   See [`Encoder::process`] and [`Lzma2Encoder::process`].
-//! - [`Encoder::update_filters`] sets other options and filters for the next blocks.
-//! - [`Preset`] gives the options of an `xz` level. The default of all options is level 6.
-//! - The `XZ` encoder and the raw encoders and decoders take a list of up to three filters, see
-//!   [`Filter`].
-//! - [`Archive`] needs `sdk-16-04` or newer.
-//! - [`ThreadedEncoder`] compresses the blocks of an `XZ` stream with several threads and can limit
-//!   its memory use. [`ThreadedDecoder`] decodes blocks that have their sizes in the header with several
-//!   threads.
-//! - [`XzOptions::memory_usage`], [`Lzma2Options::memory_usage`] and [`LzmaOptions::memory_usage`] return
-//!   how much memory an encoder needs. `decoder_memory_usage` of the same types tells what a decoder needs
-//!   for the output.
-//! - [`FilterChain`] reads and writes filter chains in the syntax of `xz --filters`, see
-//!   [`filter_string`]. It also has the memory estimates for a chain.
-//! - [`hardware`] returns the number of CPU threads and the amount of RAM.
-//! - [`Decoder`] reads `.xz` files in the same way with every SDK version. [`DecoderOptions`] sets a
-//!   memory limit, how many streams to read and what to do with integrity checks.
-//! - [`LzipDecoder`] reads `.lz` files, and [`AutoDecoder`] finds out if a file is an `.xz`, `.lz` or
-//!   `.lzma` file. They have the same options.
-//! - [`FileInfoDecoder`] reads the indexes of an `.xz` file without decoding the data, and
-//!   [`FileIndex`] lists its streams and blocks. [`xz::BlockHeader`] reads the header of a block.
-//! - The vendored SDK itself is built in single-thread mode, so options such as
-//!   [`XzOptions::with_num_total_threads`] have no effect.
+//! The `process()` method of every encoder, and of every decoder that writes data, has these rules:
+//!
+//! - It returns the numbers of bytes `(consumed, written)`. A call may use only a part of the input
+//!   and fill only a part of the output. Repeat it with the rest.
+//! - [`LzmaAction::Run`]: more input may follow.
+//! - [`LzmaAction::SyncFlush`]: write everything that is needed to decode the input so far, and
+//!   keep the dictionary.
+//! - [`LzmaAction::FullFlush`]: end the current `XZ` block and write all of it.
+//! - [`LzmaAction::FullBarrier`]: like `FullFlush`, but [`ThreadedEncoder`] does not wait for the
+//!   output.
+//! - [`LzmaAction::Finish`]: no input follows after this call's input. The output buffer may have
+//!   any size: repeat the call until `is_finished()` returns `true`.
+//! - Decoders accept only `Run` and `Finish`. With `Finish` a truncated stream ends with
+//!   [`Error::InputEof`].
+//! - If a call uses input or writes output before it finds an error, it returns `Ok` with the
+//!   counts, and the next call returns the error. A damaged stream first gives what was decoded.
+//!
+//! # Where to find what
+//!
+//! - [`lzma`], [`lzma2`], [`xz`], [`alone`] (`.lzma`) and [`lzip`]: coders and options of one
+//!   format. [`auto`] detects the format.
+//! - [`lzma2::compress`] and [`xz::compress`]: data in memory.
+//! - [`ThreadedEncoder`] and [`ThreadedDecoder`]: `.xz` with several threads.
+//! - [`FileIndex`] and [`FileInfoDecoder`]: streams and blocks of an `.xz` file.
+//! - [`Archive`]: `.7z` files, with `sdk-16-04` or newer.
+//! - [`filter`] and [`filter_string`]: filters, and chains in the syntax of `xz --filters`.
+//! - [`checksum`] and [`hardware`]: checksums, number of CPU threads and amount of RAM.
 #![deny(unsafe_op_in_unsafe_fn)]
 
 mod action;
@@ -140,9 +125,7 @@ pub use xz::{
 #[doc = include_str!("../README.md")]
 struct ReadmeDoctests;
 
-/// Calculates the SDK's CRC32 checksum for a given byte slice.
-///
-/// The result matches the checksum produced by the underlying LZMA SDK.
+/// Returns the CRC32 of `data`, calculated by the SDK.
 ///
 /// # Example
 ///
@@ -155,11 +138,7 @@ pub fn crc32(data: &[u8]) -> u32 {
     unsafe { lzma_sdk_c_sys::CrcCalc(data.as_ptr().cast(), data.len()) }
 }
 
-/// Returns the version string for the upstream SDK snapshot
-/// selected by the active Cargo feature.
-///
-/// This string is provided by the linked `lzma_sdk_c_sys` crate and
-/// usually corresponds to the SDK's upstream release or commit.
+/// Returns the version of the SDK that the active Cargo feature selects.
 pub fn sdk_version() -> &'static str {
     lzma_sdk_c_sys::SDK_VERSION
 }

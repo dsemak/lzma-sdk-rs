@@ -10,7 +10,7 @@ use crate::{LzmaAction, LzmaOptions, RawEncoder, LZMA_PROPS_SIZE};
 
 use super::{LZMA_ALONE_HEADER_SIZE, UNKNOWN_UNCOMPRESSED_SIZE};
 
-/// Streaming `.lzma` encoder built on top of the raw-LZMA encoder.
+/// Streaming `.lzma` encoder. It works like [`RawEncoder`] and writes a header first.
 ///
 /// The header does not store the size of the data, so the stream always ends with an end marker.
 ///
@@ -21,17 +21,15 @@ pub struct Encoder {
 }
 
 impl Encoder {
-    /// Creates a new `.lzma` encoder and allocates its memory.
-    ///
-    /// The end marker option is ignored.
+    /// Creates an encoder and allocates its memory. The end marker option is ignored.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::InvalidOption`](crate::Error::InvalidOption) if `lc` and `lp` together are more
-    /// than 4, because `xz` refuses such files,
-    /// [`Error::UnsupportedFeature`](crate::Error::UnsupportedFeature) if the selected SDK version does
-    /// not have an option, [`Error::Param`](crate::Error::Param) if the SDK does not accept the options,
-    /// or [`Error::Mem`](crate::Error::Mem) if there is not enough memory.
+    /// Returns [`Error::InvalidOption`](crate::Error::InvalidOption) if `lc` and `lp` together are
+    /// more than 4, because `xz` refuses such files,
+    /// [`Error::UnsupportedFeature`](crate::Error::UnsupportedFeature) if the selected SDK version
+    /// does not have an option, [`Error::Param`](crate::Error::Param) if the SDK does not accept
+    /// the options, or [`Error::Mem`](crate::Error::Mem) if there is not enough memory.
     pub fn new(options: LzmaOptions) -> Result<Self> {
         if options.lc().get() + options.lp().get() > MAX_LC_LP {
             return Err(invalid_option(
@@ -45,9 +43,8 @@ impl Encoder {
         })
     }
 
-    /// Encodes the next chunk of input. The first bytes written are the header.
-    ///
-    /// The input, the output and the errors work as in [`RawEncoder::process`].
+    /// Encodes the next chunk of input like [`RawEncoder::process`], with the same errors. The
+    /// first bytes written are the header.
     pub fn process(
         &mut self,
         input: &[u8],
@@ -57,17 +54,17 @@ impl Encoder {
         self.inner.process(input, output, action)
     }
 
-    /// Returns `true` once all output has been drained.
+    /// Returns `true` once the stream has ended and all output is written.
     pub fn is_finished(&self) -> bool {
         self.inner.is_finished()
     }
 
-    /// Returns the total number of source bytes accepted by the encoder.
+    /// Returns the number of input bytes consumed so far.
     pub fn total_in(&self) -> u64 {
         self.inner.total_in()
     }
 
-    /// Returns the total number of encoded bytes written through [`Self::process`], with the header.
+    /// Returns the number of output bytes written so far, with the header.
     pub fn total_out(&self) -> u64 {
         self.inner.total_out()
     }

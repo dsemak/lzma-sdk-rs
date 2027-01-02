@@ -25,28 +25,19 @@ pub struct Encoder {
 }
 
 impl Encoder {
-    /// Creates an `LZMA2` encoder and allocates its memory.
-    ///
-    /// # Arguments
-    ///
-    /// * `options` - The options to use for the encoder. Thread options do not change the output,
-    ///   because the SDK is built in single-thread mode.
+    /// Creates an encoder and allocates its memory.
     ///
     /// # Errors
     ///
     /// Returns [`Error::UnsupportedFeature`] if the selected SDK version does not have an option,
-    /// [`Error::Param`] if the SDK does not accept the options, for example if `lc` and `lp` together are
-    /// more than 4, or [`Error::Mem`] if there is not enough memory.
+    /// [`Error::Param`] if the SDK does not accept the options, for example if `lc` and `lp`
+    /// together are more than 4, or [`Error::Mem`] if there is not enough memory.
     pub fn new(options: Lzma2Options) -> Result<Self> {
         Self::with_filters(options, &[])
     }
 
-    /// Creates an `LZMA2` encoder that passes the input through `filters` first.
-    ///
-    /// # Arguments
-    ///
-    /// * `options` - The options as for [`Self::new`].
-    /// * `filters` - Up to three filters in the order in which they are applied.
+    /// Creates an encoder that passes the input through up to three `filters` first, in the given
+    /// order.
     ///
     /// # Errors
     ///
@@ -64,43 +55,31 @@ impl Encoder {
         })
     }
 
-    /// Processes the next chunk of input and writes encoded bytes into `output`.
+    /// Encodes the next chunk of input, see the [streaming rules](crate#streaming).
     ///
-    /// The encoder collects input until it has enough for the next chunk, so a call may write nothing.
-    /// A call may also use only a part of the input, or none of it if `output` is full: repeat the
-    /// call with the rest. The encoded bytes do not depend on how the input is split.
+    /// The encoder collects input until it has enough for the next chunk, so a call may write
+    /// nothing. The encoded bytes do not depend on how the input is split. After the end a call
+    /// without input returns `Ok((0, 0))`.
     ///
-    /// [`LzmaAction::Finish`](crate::LzmaAction::Finish) only says that no input follows after
-    /// `input`. The output may be of any size: repeat the call with the input that is left until
-    /// [`Self::is_finished`] returns `true`. After that a call without input returns `Ok((0, 0))`.
-    ///
-    /// The flushing actions end like [`LzmaAction::Finish`](crate::LzmaAction::Finish), but the stream
-    /// goes on: repeat the call with the same action and the input that is left until
+    /// To flush, repeat the call with the same action and the input that is left until
     /// [`Self::is_flushed`] returns `true`. A flush with nothing to write is complete at once.
-    ///
-    /// # Returns
-    ///
-    /// Returns [`Ok((input_consumed, output_written))`] with the number of input bytes consumed and
-    /// output bytes written in this step.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Param`](crate::Error::Param) if input or a flush follows after
-    /// [`LzmaAction::Finish`](crate::LzmaAction::Finish) has taken all input, or if a flush is not
-    /// complete and a call has another action or not the input that is left. Returns
-    /// [`Error::OutputEof`](crate::Error::OutputEof) if a call with any action but
-    /// [`LzmaAction::Run`](crate::LzmaAction::Run) can neither consume input nor write output,
-    /// because `output` is empty and there is more to write. The flush or the end of the stream has
-    /// started then: repeat the call with the same action and with room in `output`. Returns
-    /// [`Error::UnsupportedFeature`](crate::Error::UnsupportedFeature) for
-    /// [`LzmaAction::FullFlush`](crate::LzmaAction::FullFlush) and
-    /// [`LzmaAction::FullBarrier`](crate::LzmaAction::FullBarrier), and for
-    /// [`LzmaAction::SyncFlush`](crate::LzmaAction::SyncFlush) with a branch filter. `Param` and
-    /// `UnsupportedFeature` do not change the encoder.
+    /// These errors do not change the encoder:
     ///
-    /// After any other error, such as a failed allocation, every call returns the same error. If a
-    /// call uses input or writes output before it finds the error, it returns `Ok` with the counts,
-    /// and the next call returns the error.
+    /// - [`Error::Param`] if input or a flush follows after [`LzmaAction::Finish`] has taken all
+    ///   input, or if a flush is not complete and a call has another action or not the input that
+    ///   is left
+    /// - [`Error::UnsupportedFeature`] for [`LzmaAction::FullFlush`] and
+    ///   [`LzmaAction::FullBarrier`], and for [`LzmaAction::SyncFlush`] with a branch filter
+    ///
+    /// [`Error::OutputEof`] means that a call with any action but [`LzmaAction::Run`] can neither
+    /// consume input nor write output, because `output` is empty and there is more to write. The
+    /// flush or the end of the stream has started then: repeat the call with the same action and
+    /// with room in `output`.
+    ///
+    /// After any other error, such as a failed allocation, every call returns the same error.
     pub fn process(
         &mut self,
         input: &[u8],
@@ -110,16 +89,16 @@ impl Encoder {
         self.inner.process(input, output, action)
     }
 
-    /// Returns `true` once the encoded stream has been fully drained.
+    /// Returns `true` once the stream has ended and all output is written.
     pub fn is_finished(&self) -> bool {
         self.inner.is_finished()
     }
 
-    /// Changes `lc`, `lp` and `pb` for the input that follows.
+    /// Changes `lc`, `lp` and `pb` for the input that follows. The property byte and the dictionary
+    /// stay the same.
     ///
-    /// This is possible before the first input and after a complete
-    /// [`LzmaAction::SyncFlush`](crate::LzmaAction::SyncFlush), before more input is given. The
-    /// property byte and the dictionary stay the same.
+    /// This is possible before the first input and after a complete [`LzmaAction::SyncFlush`],
+    /// before more input is given.
     ///
     /// # Errors
     ///
@@ -144,17 +123,18 @@ impl Encoder {
         self.inner.is_flushed()
     }
 
-    /// Returns the total number of source bytes accepted by the encoder.
+    /// Returns the number of input bytes consumed so far.
     pub fn total_in(&self) -> u64 {
         self.inner.total_in()
     }
 
-    /// Returns the total number of encoded bytes written through [`Self::process`].
+    /// Returns the number of output bytes written so far.
     pub fn total_out(&self) -> u64 {
         self.inner.total_out()
     }
 
-    /// Returns the property byte, which a decoder needs.
+    /// Returns the property byte, which a decoder needs. It is known before the first call of
+    /// [`Self::process`].
     pub fn property(&self) -> Lzma2Property {
         self.property
     }

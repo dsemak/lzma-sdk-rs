@@ -1,5 +1,4 @@
-//! Decodes the `.lz` and `.lzma` files from the XZ Utils test suite with the decoder of the format, and
-//! these and the `.xz` files with the decoder that detects the format.
+//! Decodes the `.xz`, `.lz` and `.lzma` files from the XZ Utils test suite.
 //!
 //! Tests in this file must not call the encoder, `crc32`, `Crc64` or `Archive`. They fill the CRC
 //! tables for the whole process and would hide a decoder that does not do it itself.

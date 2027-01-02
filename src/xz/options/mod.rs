@@ -1,4 +1,4 @@
-//! Options of the `XZ` encoder.
+//! Options of the `.xz` encoder.
 
 #[cfg(test)]
 mod sdk_props;
@@ -25,9 +25,12 @@ pub struct EncoderProps {
     pub has_sizes_in_header: bool,
 }
 
-/// High-level `XZ` encoder options.
+/// Options of the `XZ` encoders.
 ///
 /// The default is [`Preset::DEFAULT`], the same as in `xz`, but with [`Check::Crc32`].
+///
+/// The options for the threads of the SDK have no effect, because the SDK is built in single-thread
+/// mode. Use [`ThreadedEncoder`](crate::ThreadedEncoder) for several threads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Options {
     lzma2: Lzma2Options,
@@ -69,20 +72,20 @@ impl Options {
         Self::default().with_lzma2_options(Lzma2Options::from_preset(preset))
     }
 
-    /// Creates a builder for `XZ` compression options.
+    /// Creates a builder with the default options.
     pub fn builder() -> OptionsBuilder {
         OptionsBuilder {
             options: Self::default(),
         }
     }
 
-    /// Replaces the nested `LZMA2` options.
+    /// Sets the `LZMA2` options.
     pub fn with_lzma2_options(mut self, options: Lzma2Options) -> Self {
         self.lzma2 = options;
         self
     }
 
-    /// Sets the integrity check written into the container.
+    /// Sets the integrity check of the blocks.
     pub fn with_check(mut self, check: Check) -> Self {
         self.check = check;
         self
@@ -93,9 +96,8 @@ impl Options {
         self.with_filters(&[filter.into()])
     }
 
-    /// Sets the filters before `LZMA2`, in the order in which they are applied.
-    ///
-    /// There may be up to three. The encoder checks them when it is created.
+    /// Sets up to three filters before `LZMA2`, in the order in which they are applied. The encoder
+    /// checks them when it is created.
     pub fn with_filters(mut self, filters: &[Filter]) -> Self {
         self.filters = filters.to_vec();
         self
@@ -103,58 +105,49 @@ impl Options {
 
     /// Starts a new block after this many input bytes.
     ///
-    /// With 0, the default, the size is the block size of the `LZMA2` options, or the stream is one
-    /// block if they have none. `u64::MAX` always gives one block. SDK 9.20 and 16.04 ignore the block
-    /// size of the `LZMA2` options.
+    /// With 0, the default, the block size of the `LZMA2` options counts, or the stream is one block if
+    /// they have none. `u64::MAX` always gives one block. SDK 9.20 and 16.04 ignore the block size of
+    /// the `LZMA2` options.
     ///
     /// The dictionary is not made larger than a block needs, except with SDK 9.20. Small blocks are
-    /// slow there unless the dictionary size is set to a small value too.
+    /// slow there unless the dictionary size is small too.
     pub fn with_block_size(mut self, block_size: u64) -> Self {
         self.block_size = Some(block_size);
         self
     }
 
-    /// Sets the number of thread groups of the SDK. It has no effect, because the SDK is built in
-    /// single-thread mode. Use [`ThreadedEncoder`](crate::ThreadedEncoder) for several threads.
-    ///
-    /// Only SDK 26.00 has this option.
+    /// Sets the number of thread groups of the SDK, without effect. Only SDK 26.00 has this option.
     pub fn with_num_thread_groups(mut self, groups: u32) -> Self {
         self.num_thread_groups = Some(groups);
         self
     }
 
-    /// Sets the total number of threads of the SDK. It has no effect, because the SDK is built in
-    /// single-thread mode. Use [`ThreadedEncoder`](crate::ThreadedEncoder) for several threads.
-    ///
-    /// Only SDK 19.00 and newer have this option.
+    /// Sets the total number of threads of the SDK, without effect. Only SDK 19.00 and newer have this
+    /// option.
     pub fn with_num_total_threads(mut self, threads: NonZeroU32) -> Self {
         self.num_total_threads = Some(threads.get());
         self
     }
 
-    /// Sets the reduced number of block threads of the SDK. It has no effect, because the SDK is built
-    /// in single-thread mode. Use [`ThreadedEncoder`](crate::ThreadedEncoder) for several threads.
-    ///
-    /// Only SDK 19.00 and newer have this option.
+    /// Sets the reduced number of block threads of the SDK, without effect. Only SDK 19.00 and newer
+    /// have this option.
     pub fn with_num_block_threads_reduced(mut self, threads: u32) -> Self {
         self.num_block_threads_reduced = Some(threads);
         self
     }
 
-    /// Sets the maximum number of block threads of the SDK. It has no effect, because the SDK is built
-    /// in single-thread mode. Use [`ThreadedEncoder`](crate::ThreadedEncoder) for several threads.
-    ///
-    /// Only SDK 19.00 and newer have this option.
+    /// Sets the maximum number of block threads of the SDK, without effect. Only SDK 19.00 and newer
+    /// have this option.
     pub fn with_num_block_threads_max(mut self, threads: u32) -> Self {
         self.num_block_threads_max = Some(threads);
         self
     }
 
-    /// Controls whether every block header has the compressed and the uncompressed size of the block.
+    /// Sets whether every block header has the compressed and the uncompressed size of the block.
     ///
     /// The encoder then keeps each compressed block in memory until it is complete, so its memory use
-    /// also depends on the block size. Without a block size this option has no effect. A block size from
-    /// the `LZMA2` options counts too, except with SDK 9.20 and 16.04.
+    /// also depends on the block size. Without a block size this option has no effect. A block size
+    /// from the `LZMA2` options counts too, except with SDK 9.20 and 16.04.
     pub fn with_force_write_sizes_in_header(mut self, enabled: bool) -> Self {
         self.force_write_sizes_in_header = enabled;
         self
@@ -162,8 +155,8 @@ impl Options {
 
     /// Hints the source size, so that the encoder does not use a larger dictionary than it needs.
     ///
-    /// If the `LZMA` options have a hint too, the smaller one counts. SDK 9.20 and 16.04 do not have this
-    /// option, but with 16.04 the one of the `LZMA` options works.
+    /// If the `LZMA` options have a hint too, the smaller one counts. SDK 9.20 and 16.04 do not have
+    /// this option, but with 16.04 the one of the `LZMA` options works.
     pub fn with_reduce_size(mut self, reduce_size: u64) -> Self {
         self.reduce_size = Some(reduce_size);
         self
@@ -171,38 +164,35 @@ impl Options {
 
     /// Returns the most memory in bytes that [`Encoder`](crate::Encoder) requests with these options.
     ///
-    /// With sizes in the block headers this counts a whole compressed block, so with large blocks it is
-    /// much more than small input needs. The index, which has a few bytes for every block, and the
-    /// overhead of the system allocator are not included. While
-    /// [`Encoder::update_filters`](crate::Encoder::update_filters) replaces the encoder, the old and the
-    /// new one are both in memory. For several threads see
-    /// [`ThreadedOptions::memory_usage`](crate::ThreadedOptions::memory_usage).
+    /// With sizes in the block headers this counts a whole compressed block, which is much more than
+    /// small input needs if the blocks are large. Not included are the index, which has a few bytes for
+    /// every block, the overhead of the system allocator, and the second encoder that
+    /// [`Encoder::update_filters`](crate::Encoder::update_filters) needs for a short time. For several
+    /// threads see [`ThreadedOptions::memory_usage`](crate::ThreadedOptions::memory_usage).
     ///
     /// # Errors
     ///
-    /// Returns [`Error::UnsupportedFeature`](crate::Error::UnsupportedFeature) if the selected SDK version
-    /// does not have an option.
+    /// Returns [`Error::UnsupportedFeature`](crate::Error::UnsupportedFeature) if the selected SDK
+    /// version does not have an option.
     pub fn memory_usage(&self) -> Result<u64> {
         encoder::memory_usage(self)
     }
 
-    /// Returns the memory limit in bytes that a [`Decoder`](crate::Decoder) needs for a stream made with
-    /// these options.
+    /// Returns the memory limit in bytes that a [`Decoder`](crate::Decoder) needs for a stream made
+    /// with these options.
     ///
-    /// It is the same as [`BlockHeader::memory_usage`](super::BlockHeader::memory_usage) of the blocks
-    /// from [`Encoder`](crate::Encoder) and [`ThreadedEncoder`](crate::ThreadedEncoder). For several
-    /// threads a [`ThreadedDecoder`](crate::ThreadedDecoder) needs more.
+    /// It is the same as [`BlockHeader::memory_usage`](super::BlockHeader::memory_usage) of its blocks.
+    /// A [`ThreadedDecoder`](crate::ThreadedDecoder) needs more for several threads.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::UnsupportedFeature`](crate::Error::UnsupportedFeature) if the selected SDK version
-    /// does not have an option.
+    /// Returns [`Error::UnsupportedFeature`](crate::Error::UnsupportedFeature) if the selected SDK
+    /// version does not have an option.
     pub fn decoder_memory_usage(&self) -> Result<u64> {
         let dict_size = effective_dict_size(self.to_encoder_props()?.lzma2);
         Ok(stream_decoder_memory(dict_size, self.filters.len()))
     }
 
-    /// Returns the nested `LZMA2` options.
     pub(super) fn lzma2(&self) -> &Lzma2Options {
         &self.lzma2
     }
@@ -223,7 +213,6 @@ impl Options {
             .find(|block_size| *block_size != 0)
     }
 
-    /// Returns the filters before `LZMA2`.
     pub(super) fn filters(&self) -> &[Filter] {
         &self.filters
     }
@@ -347,100 +336,72 @@ pub struct OptionsBuilder {
 }
 
 impl OptionsBuilder {
-    /// Replaces the nested `LZMA2` options.
+    /// See [`Options::with_lzma2_options`].
     pub fn lzma2_options(mut self, options: Lzma2Options) -> Self {
         self.options.lzma2 = options;
         self
     }
 
-    /// Sets the integrity check written into the container.
+    /// See [`Options::with_check`].
     pub fn check(mut self, check: Check) -> Self {
         self.options.check = check;
         self
     }
 
-    /// Applies one filter before `LZMA2`. This replaces all filters set before.
+    /// See [`Options::with_filter`].
     pub fn filter(self, filter: impl Into<Filter>) -> Self {
         self.filters(&[filter.into()])
     }
 
-    /// Sets the filters before `LZMA2`, in the order in which they are applied.
-    ///
-    /// There may be up to three. The encoder checks them when it is created.
+    /// See [`Options::with_filters`].
     pub fn filters(mut self, filters: &[Filter]) -> Self {
         self.options = self.options.with_filters(filters);
         self
     }
 
-    /// Starts a new block after this many input bytes.
-    ///
-    /// With 0, the default, the size is the block size of the `LZMA2` options, or the stream is one
-    /// block if they have none. `u64::MAX` always gives one block. SDK 9.20 and 16.04 ignore the block
-    /// size of the `LZMA2` options.
-    ///
-    /// The dictionary is not made larger than a block needs, except with SDK 9.20. Small blocks are
-    /// slow there unless the dictionary size is set to a small value too.
+    /// See [`Options::with_block_size`].
     pub fn block_size(mut self, block_size: u64) -> Self {
         self.options.block_size = Some(block_size);
         self
     }
 
-    /// Sets the number of thread groups of the SDK. It has no effect, because the SDK is built in
-    /// single-thread mode. Use [`ThreadedEncoder`](crate::ThreadedEncoder) for several threads.
-    ///
-    /// Only SDK 26.00 has this option.
+    /// See [`Options::with_num_thread_groups`]. Only SDK 26.00 has this option.
     pub fn num_thread_groups(mut self, groups: u32) -> Self {
         self.options.num_thread_groups = Some(groups);
         self
     }
 
-    /// Sets the total number of threads of the SDK. It has no effect, because the SDK is built in
-    /// single-thread mode. Use [`ThreadedEncoder`](crate::ThreadedEncoder) for several threads.
-    ///
-    /// Only SDK 19.00 and newer have this option.
+    /// See [`Options::with_num_total_threads`]. Only SDK 19.00 and newer have this option.
     pub fn num_total_threads(mut self, threads: NonZeroU32) -> Self {
         self.options.num_total_threads = Some(threads.get());
         self
     }
 
-    /// Sets the reduced number of block threads of the SDK. It has no effect, because the SDK is built
-    /// in single-thread mode. Use [`ThreadedEncoder`](crate::ThreadedEncoder) for several threads.
-    ///
-    /// Only SDK 19.00 and newer have this option.
+    /// See [`Options::with_num_block_threads_reduced`]. Only SDK 19.00 and newer have this option.
     pub fn num_block_threads_reduced(mut self, threads: u32) -> Self {
         self.options.num_block_threads_reduced = Some(threads);
         self
     }
 
-    /// Sets the maximum number of block threads of the SDK. It has no effect, because the SDK is built
-    /// in single-thread mode. Use [`ThreadedEncoder`](crate::ThreadedEncoder) for several threads.
-    ///
-    /// Only SDK 19.00 and newer have this option.
+    /// See [`Options::with_num_block_threads_max`]. Only SDK 19.00 and newer have this option.
     pub fn num_block_threads_max(mut self, threads: u32) -> Self {
         self.options.num_block_threads_max = Some(threads);
         self
     }
 
-    /// Controls whether every block header has the compressed and the uncompressed size of the block.
-    ///
-    /// The encoder then keeps each compressed block in memory until it is complete, so its memory use
-    /// also depends on the block size. Without a block size this option has no effect. A block size from
-    /// the `LZMA2` options counts too, except with SDK 9.20 and 16.04.
+    /// See [`Options::with_force_write_sizes_in_header`].
     pub fn force_write_sizes_in_header(mut self, enabled: bool) -> Self {
         self.options.force_write_sizes_in_header = enabled;
         self
     }
 
-    /// Hints the source size, so that the encoder does not use a larger dictionary than it needs.
-    ///
-    /// If the `LZMA` options have a hint too, the smaller one counts. SDK 9.20 and 16.04 do not have this
-    /// option, but with 16.04 the one of the `LZMA` options works.
+    /// See [`Options::with_reduce_size`].
     pub fn reduce_size(mut self, reduce_size: u64) -> Self {
         self.options.reduce_size = Some(reduce_size);
         self
     }
 
-    /// Returns the fully configured `XZ` options value.
+    /// Returns the options.
     pub fn build(self) -> Options {
         self.options
     }

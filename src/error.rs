@@ -1,18 +1,18 @@
-//! Error types used by the safe `LZMA SDK` wrappers.
+//! The error type of the crate.
 
 use std::error::Error as StdError;
 use std::fmt;
 use std::io;
 
-/// Type alias for `Result<T, Error>`.
+/// Result with the [`Error`] of this crate.
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Error values returned by the safe LZMA SDK wrappers.
+/// Errors of all encoders, decoders and options.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
-    /// Input data is structurally invalid or corrupt.
+    /// The input is damaged.
     Data,
-    /// There was not enough memory to complete the operation, or an archive is over one of its
+    /// There was not enough memory, or an archive is over one of its
     /// [`ArchiveLimits`](crate::ArchiveLimits).
     Mem,
     /// An encoder or a decoder needs more memory than the limit that the caller has set allows.
@@ -22,49 +22,49 @@ pub enum Error {
         /// The limit in bytes.
         limit: u64,
     },
-    /// A checksum embedded in the payload did not match the decoded contents.
+    /// An integrity check does not match the decoded data.
     Crc,
-    /// The requested SDK operation or encoded feature is not supported.
+    /// The data uses a feature that is not supported.
     Unsupported,
-    /// The caller supplied invalid parameters to the encoder or decoder.
+    /// A parameter is not valid, or the call is not allowed now.
     Param,
-    /// The decoder reached the end of input before the stream finished.
+    /// The input ended before the end of the stream.
     InputEof,
-    /// The provided output buffer was too small to complete the operation.
+    /// The output buffer was too small.
     OutputEof,
-    /// A read callback returned an SDK read error.
+    /// A read callback of the SDK has failed.
     Read,
-    /// A write callback returned an SDK write error.
+    /// A write callback of the SDK has failed.
     Write,
-    /// The SDK progress callback reported a failure.
+    /// The progress callback of the SDK has failed.
     Progress,
-    /// The SDK reported an internal failure without a more specific status.
+    /// The SDK has failed without a more specific status.
     Fail,
-    /// A thread did not start or has panicked, or the SDK reported a threading-related failure.
+    /// A thread did not start or has panicked, or the SDK reported an error of its threads.
     Thread,
-    /// The SDK detected an archive-level error while decoding container data.
+    /// The SDK found an error in the structure of an archive.
     Archive,
     /// The input is not a recognized archive, or it is not a file of the format that the decoder reads.
     NoArchive,
     /// A buffer size overflowed `usize`, or a stream would be larger than its format allows.
     SizeOverflow,
-    /// A Rust [`std::io`] operation failed while reading from or writing to a safe wrapper.
+    /// A [`std::io`] operation of a reader or writer has failed.
     Io {
-        /// Lossy [`std::io`] error classification kept by the wrapper.
+        /// Kind of the error. The rest of the original error is not kept.
         kind: io::ErrorKind,
-        /// Short context string describing the operation that failed.
+        /// The operation that failed.
         context: String,
     },
-    /// A high-level option value failed validation before reaching the SDK.
+    /// The value of an option is not valid.
     InvalidOption {
-        /// Name of the rejected option.
+        /// Name of the option.
         name: String,
-        /// Human-readable validation failure details.
+        /// What is wrong, as text.
         details: String,
     },
-    /// The current SDK feature set cannot support a requested high-level capability.
+    /// The selected SDK version or the encoder cannot do this.
     UnsupportedFeature(String),
-    /// Fallback for status codes not modeled by this wrapper yet.
+    /// A status code of the SDK without a variant of its own.
     Unknown(i32),
 }
 
@@ -105,7 +105,7 @@ impl fmt::Display for Error {
 impl StdError for Error {}
 
 impl Error {
-    /// Returns a short `xz(1)`-style message for the current error.
+    /// Returns a short message in the style of `xz`.
     pub fn xz_message(&self) -> &'static str {
         match self {
             Self::Data => "Compressed data is corrupt",
@@ -127,12 +127,12 @@ impl Error {
     }
 }
 
-/// Returns an `InvalidOption` error with the provided name and details.
+/// Returns an [`Error::InvalidOption`].
 pub(crate) fn invalid_option(name: String, details: String) -> Error {
     Error::InvalidOption { name, details }
 }
 
-/// Maps an SDK status code to an error variant.
+/// Returns the error for a status code of the SDK.
 pub(crate) fn map_status(code: i32) -> Error {
     match code {
         value if value == lzma_sdk_c_sys::SZ_OK as i32 => {

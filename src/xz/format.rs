@@ -10,8 +10,8 @@ pub const STREAM_HEADER_SIZE: usize = 12;
 /// Largest size of a block header.
 pub const MAX_BLOCK_HEADER_SIZE: usize = 1024;
 
-/// Largest value of a variable-length integer. The format has the same limit for the size of a stream
-/// and for the uncompressed size of its data.
+/// Largest value of a variable-length integer, and of the sizes of a stream and of its uncompressed
+/// data.
 pub const MAX_SIZE: u64 = (1 << 63) - 1;
 
 /// Largest size of a block without its padding, so that the padded size is still a valid integer.
@@ -40,7 +40,7 @@ pub struct IntegerReader {
 }
 
 impl IntegerReader {
-    /// Adds a byte and returns the integer if this was the last one. The reader is empty again then.
+    /// Adds a byte and returns the integer if this was the last one, which also empties the reader.
     pub fn push(&mut self, byte: u8) -> Result<Option<u64>> {
         self.value |= u64::from(byte & 0x7f) << self.len;
         self.len += 7;

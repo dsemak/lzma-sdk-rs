@@ -1,4 +1,4 @@
-//! The queue of the decoder, the pool of idle decoders and the room for new blocks.
+//! Block queue of the threaded decoder, with its idle decoders and the room for new blocks.
 
 use std::mem;
 use std::time::Instant;
@@ -333,7 +333,6 @@ impl Shared {
         self.notify_input_ended();
     }
 
-    /// Returns whether a block has failed. Then it is the last one.
     pub fn has_failed_block(&self) -> Result<bool> {
         let state = self.lock();
         state.check()?;
@@ -462,7 +461,6 @@ impl Shared {
     }
 }
 
-/// Lets the tests look at the queue.
 #[cfg(test)]
 impl Shared {
     /// Waits until all blocks in the queue except `count` have ended.
@@ -478,7 +476,6 @@ impl Shared {
         });
     }
 
-    /// Waits until workers have taken all blocks in the queue.
     pub fn wait_until_taken(&self) {
         self.wait_for(|state| {
             let mut blocks = state.blocks.iter();
@@ -486,7 +483,6 @@ impl Shared {
         });
     }
 
-    /// Returns the memory for the data of all blocks in the queue.
     pub fn data_capacity(&self) -> usize {
         let state = self.lock();
         let capacities = state.blocks.iter().map(|block| {

@@ -1,4 +1,4 @@
-//! The index of a stream, and the index of a whole file that is made from them.
+//! Index of a stream, and the index of a whole file that is made from them.
 
 mod decoder;
 mod file_index;

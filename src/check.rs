@@ -3,16 +3,16 @@
 /// Largest check ID that fits in the stream flags.
 pub const MAX_CHECK_ID: u8 = 15;
 
-/// Integrity check used by the `XZ` container.
+/// Integrity check of an `.xz` stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Check {
-    /// Disable integrity checks.
+    /// No check.
     None,
-    /// Use CRC32 integrity checks.
+    /// CRC32.
     Crc32,
-    /// Use CRC64 integrity checks.
+    /// CRC64.
     Crc64,
-    /// Use SHA-256 integrity checks.
+    /// SHA-256.
     Sha256,
 }
 
@@ -38,15 +38,14 @@ impl Check {
         }
     }
 
-    /// Returns the size in bytes of the check with this ID at the end of every block. The reserved IDs
-    /// have a size, too. Returns `None` for an ID of more than 15.
+    /// Returns the size in bytes of the check with this ID at the end of every block, also for the
+    /// reserved IDs, or `None` for an ID of more than 15.
     pub fn size_from_id(id: u8) -> Option<usize> {
         (id <= MAX_CHECK_ID).then(|| check_size(id))
     }
 }
 
-/// Returns the size of the check with the number `id` in the stream flags. Reserved checks also have a
-/// fixed size.
+/// Returns the size of the check with this ID, which may be a reserved one.
 pub fn check_size(id: u8) -> usize {
     match id {
         0 => 0,

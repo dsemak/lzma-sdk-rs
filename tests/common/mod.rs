@@ -1,4 +1,4 @@
-//! Helpers for the tests of the decoders that read whole files.
+//! Helpers that several test files share.
 
 // Every test crate uses only a part of them.
 #![allow(dead_code)]

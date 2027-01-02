@@ -61,8 +61,8 @@ impl Segments {
         Ok(())
     }
 
-    /// Adds the first `len` bytes of `buffer` after the data. The buffer is empty or can be used again
-    /// after this. If the last segment has room for the bytes, they are copied.
+    /// Adds the first `len` bytes of `buffer` after the data. They are copied if the last segment has
+    /// room. The buffer is empty or can be used again after this.
     pub fn push_buffer(&mut self, buffer: &mut Vec<u8>, len: usize) -> Result<()> {
         match self.segments.back_mut() {
             Some(segment) if segment.capacity() - segment.len() >= len => {
@@ -95,7 +95,6 @@ impl Segments {
         self.segments.is_empty()
     }
 
-    /// Returns the memory for the data.
     #[cfg(test)]
     pub fn capacity(&self) -> usize {
         self.segments.iter().map(Vec::capacity).sum()

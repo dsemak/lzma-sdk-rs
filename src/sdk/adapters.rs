@@ -10,7 +10,7 @@ use lzma_sdk_c_sys::{ISeqInStream, ISeqOutStream, SRes, SZ_OK};
 
 use super::{InStreamCallbackPtr, OutStreamCallbackPtr};
 
-/// FFI handle types for matching SDK variations (input).
+/// Pointer to an input stream in this SDK version.
 #[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04"))]
 type InStreamApiPtr = *mut ISeqInStream;
 #[cfg(feature = "sdk-19-00")]
@@ -18,7 +18,7 @@ type InStreamApiPtr = *mut ISeqInStream;
 #[cfg(any(feature = "sdk-23-01", feature = "sdk-26-00"))]
 type InStreamApiPtr = lzma_sdk_c_sys::ISeqInStreamPtr;
 
-/// FFI handle types for matching SDK variations (output).
+/// Pointer to an output stream in this SDK version.
 #[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04"))]
 type OutStreamApiPtr = *mut ISeqOutStream;
 #[cfg(feature = "sdk-19-00")]
@@ -26,17 +26,14 @@ type OutStreamApiPtr = *mut ISeqOutStream;
 #[cfg(any(feature = "sdk-23-01", feature = "sdk-26-00"))]
 type OutStreamApiPtr = lzma_sdk_c_sys::ISeqOutStreamPtr;
 
-/// FFI-safe struct adapter to present an immutable `[u8]` slice as a C-style LZMA
-/// ISeqInStream input source.
+/// Input stream of the SDK over a slice.
 #[repr(C)]
 pub struct SliceInStream {
-    /// the FFI vtable as understood by LZMA
+    /// Must stay the first field: the callback gets a pointer to it.
     vtable: ISeqInStream,
-    /// Pointer to the base data of the slice
     data: *const u8,
-    /// Total number of bytes in slice
     len: usize,
-    /// Current offset into the slice (where the next read will begin)
+    /// Offset of the next read.
     pos: usize,
 }
 
@@ -46,15 +43,7 @@ pub struct SliceInStream {
     allow(dead_code)
 )]
 impl SliceInStream {
-    /// Construct a new FFI stream adapter for a byte slice.
-    ///
-    /// # Arguments
-    ///
-    /// * `data` - The byte slice to wrap as an input stream.
-    ///
-    /// # Returns
-    ///
-    /// A new [`SliceInStream`] instance wrapping the provided byte slice.
+    /// Creates a stream over `data`, which must outlive it.
     pub fn new(data: &[u8]) -> Self {
         Self {
             vtable: ISeqInStream {
@@ -66,35 +55,21 @@ impl SliceInStream {
         }
     }
 
-    /// Get a raw vtable pointer suitable for passing to SDK,
-    /// casting through the type alias set by feature configuration.
-    ///
-    /// The callback changes the whole struct through this pointer, not only the vtable.
+    /// Returns the stream for the SDK. The callback changes the whole struct through this pointer,
+    /// not only the vtable.
     pub fn as_ptr(&mut self) -> InStreamApiPtr {
         (&raw mut *self).cast()
     }
 }
 
-/// Callback implementation for the LZMA "Read" operation for `SliceInStream`.
-///
-/// Copies up to the requested number of bytes from the slice to C memory;
-/// advances cursor, and writes the actual amount read back to the SDK.
-///
-/// # Arguments
-///
-/// * `stream` - points to our wrapped `SliceInStream` (possibly cast by ABI)
-/// * `buf` - pointer to C buffer where bytes must be written
-/// * `size` - pointer to input/output variable: the requested byte count, set to bytes actually read
-///
-/// # Returns
-///
-/// Returns SZ_OK if read finished (could be less than requested, if at end).
+/// `Read` callback of [`SliceInStream`]. Copies up to `*size` bytes to `buf` and sets `*size` to
+/// their number, which is 0 at the end.
 unsafe extern "C" fn slice_in_stream_read(
     stream: InStreamCallbackPtr,
     buf: *mut c_void,
     size: *mut usize,
 ) -> SRes {
-    // SDK provides variant ABI pointer types per version: convert to &mut SliceInStream.
+    // The type of the parameter depends on the SDK version.
     #[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04"))]
     let stream = stream.cast::<SliceInStream>();
     #[cfg(any(feature = "sdk-19-00", feature = "sdk-23-01", feature = "sdk-26-00"))]
@@ -124,26 +99,17 @@ unsafe extern "C" fn slice_in_stream_read(
     SZ_OK as i32
 }
 
-/// Adapter to present a mutable `Vec<u8>` as a C-style output stream (`ISeqOutStream`).
+/// Output stream of the SDK over a vector.
 #[repr(C)]
 pub struct VecOutStream {
-    /// SDK output stream vtable with Rust callback
+    /// Must stay the first field: the callback gets a pointer to it.
     vtable: ISeqOutStream,
-    /// Pointer to a Vec<u8> that receives the written bytes
     output: *mut Vec<u8>,
     is_out_of_memory: bool,
 }
 
 impl VecOutStream {
-    /// Construct a new `VecOutStream` adapter wrapping a mutable `Vec<u8>`.
-    ///
-    /// # Arguments
-    ///
-    /// * `output` - The mutable `Vec<u8>` to wrap as an output stream.
-    ///
-    /// # Returns
-    ///
-    /// A new [`VecOutStream`] instance wrapping the provided mutable `Vec<u8>`.
+    /// Creates a stream that appends to `output`, which must outlive it.
     pub fn new(output: &mut Vec<u8>) -> Self {
         Self {
             vtable: ISeqOutStream {
@@ -160,30 +126,19 @@ impl VecOutStream {
         self.is_out_of_memory
     }
 
-    /// Return the vtable pointer as needed for FFI, applying type alias for SDK version.
-    ///
-    /// The callback uses the whole struct through this pointer, not only the vtable.
+    /// Returns the stream for the SDK. The callback uses the whole struct through this pointer, not
+    /// only the vtable.
     pub fn as_ptr(&mut self) -> OutStreamApiPtr {
         (&raw mut *self).cast()
     }
 }
 
-/// Write callback for the LZMA SDK, as used with `VecOutStream`.
-///
-/// # Arguments
-///
-/// * `stream` - points to our wrapped `VecOutStream` (possibly cast by ABI)
-/// * `buf` - pointer to C buffer where bytes must be written
-/// * `size` - number of bytes to write
-///
-/// # Returns
-///
-/// Returns the number of bytes written, which is 0 if there is not enough memory.
+/// `Write` callback of [`VecOutStream`]. Returns the number of bytes written, which is 0 if there
+/// is not enough memory.
 ///
 /// # Safety
 ///
-/// The output vector pointer must outlive the FFI use and must not alias with slices from
-/// the input SDK buffers.
+/// The vector must outlive the use by the SDK and must not overlap `buf`.
 unsafe extern "C" fn vec_out_stream_write(
     stream: OutStreamCallbackPtr,
     buf: *const c_void,
@@ -193,7 +148,7 @@ unsafe extern "C" fn vec_out_stream_write(
         return 0;
     }
 
-    // Per-SDK ABI variances: turn user pointer into `&mut VecOutStream`
+    // The type of the parameter depends on the SDK version.
     #[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04"))]
     let stream = stream.cast::<VecOutStream>();
     #[cfg(any(feature = "sdk-19-00", feature = "sdk-23-01", feature = "sdk-26-00"))]

@@ -1,4 +1,4 @@
-//! The blocks that the caller's thread and the workers share.
+//! Queue of blocks that the caller's thread and the workers share.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,8 +9,8 @@ use crate::error::{Error, Result};
 
 use super::segments::push_back;
 
-/// Returns how many blocks may be in memory at once. With twice as many blocks as threads the other
-/// threads can go on for a while if the first block takes long.
+/// Returns how many blocks may be in memory at once. With two for every thread the other threads can go
+/// on for a while if the first block takes long.
 pub fn max_blocks(threads: usize) -> usize {
     threads.saturating_mul(2)
 }
@@ -26,8 +26,8 @@ pub struct Block<T> {
 }
 
 impl<T> Block<T> {
-    /// Copies input to the last piece in the queue, if it has room. `left` is the size of the input that
-    /// the block does not have yet. Returns the number of bytes copied.
+    /// Copies input to the last piece in the queue, if it has room, and returns the number of bytes
+    /// copied. `left` is the size of the input that the block does not have yet.
     pub fn fill_input(&mut self, input: &[u8], left: u64) -> usize {
         let Some(bytes) = self.input.back_mut() else {
             return 0;
@@ -261,22 +261,18 @@ impl<T, E> Shared<T, E> {
         Arc::clone(&self.is_stopped)
     }
 
-    /// Wakes a worker for a new block.
     pub fn notify_block_added(&self) {
         self.block_added.notify_one();
     }
 
-    /// Wakes the workers that wait for input that will not come.
     pub fn notify_input_ended(&self) {
         self.input_added.notify_all();
     }
 
-    /// Wakes the caller for output.
     pub fn notify_output_added(&self) {
         self.work_done.notify_one();
     }
 
-    /// Wakes the caller for a block that has ended.
     pub fn notify_block_ended(&self) {
         self.work_done.notify_one();
         #[cfg(test)]
@@ -306,9 +302,8 @@ impl<T, E> Shared<T, E> {
         }
     }
 
-    /// Waits for more input of a block. Returns `None` if the worker must leave the block.
-    ///
-    /// `before_wait` runs before every wait.
+    /// Waits for more input of a block, and calls `before_wait` before every wait. Returns `None` if
+    /// the worker must leave the block.
     pub fn take_input(
         &self,
         number: u64,
@@ -350,10 +345,8 @@ impl<T, E> Shared<T, E> {
     }
 }
 
-/// Lets the tests look at the queue.
 #[cfg(test)]
 impl<T, E> Shared<T, E> {
-    /// Returns the number of blocks in the queue.
     pub fn block_count(&self) -> usize {
         self.lock().blocks.len()
     }

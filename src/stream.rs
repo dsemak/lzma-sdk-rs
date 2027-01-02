@@ -8,12 +8,12 @@ use crate::{
     ThreadedEncoder, ThreadedOptions, XzOptions,
 };
 
-/// Owned entrypoint used to construct encoders and decoders.
+/// Creates the encoders and decoders of all formats.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Stream;
 
 impl Stream {
-    /// Creates a new stream factory.
+    /// Creates a `Stream`, which has no state.
     pub fn new() -> Self {
         Self
     }

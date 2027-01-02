@@ -1,4 +1,6 @@
-//! Tests of the `LZMA2` encoder. Its output must be the same as from one call of the SDK.
+//! Tests of the `LZMA2` encoder.
+//!
+//! Its output must be the same as from one call of the SDK.
 
 use std::num::NonZeroU32;
 use std::ptr;

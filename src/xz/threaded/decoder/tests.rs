@@ -1,3 +1,5 @@
+//! Tests of the threaded decoder.
+
 use std::num::NonZeroU32;
 use std::panic::resume_unwind;
 use std::sync::Arc;
