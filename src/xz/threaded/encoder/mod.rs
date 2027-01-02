@@ -366,13 +366,11 @@ impl ThreadedEncoder {
             #[cfg(test)]
             let hook = self.hook.clone();
             self.workers.start("xz-encoder", |shared| {
-                let worker = Worker {
+                let worker = Worker::new(
                     shared,
-                    encoder: None,
-                    buffer: Vec::new(),
                     #[cfg(test)]
                     hook,
-                };
+                );
                 worker.run()
             })?;
         }

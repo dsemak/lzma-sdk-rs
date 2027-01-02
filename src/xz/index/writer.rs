@@ -13,17 +13,17 @@ use super::totals::BlockTotals;
 const MAX_INTEGER_LEN: usize = 9;
 
 /// The list of finished blocks.
-pub(crate) struct Index {
+pub struct Index {
     /// Encoded sizes of the blocks, as they go to the output.
     records: Vec<u8>,
     totals: BlockTotals,
     /// Makes every new record fail as if there was no memory.
     #[cfg(test)]
-    pub(crate) fails: bool,
+    pub fails: bool,
 }
 
 impl Index {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             records: Vec::new(),
             totals: BlockTotals::default(),
@@ -33,12 +33,12 @@ impl Index {
     }
 
     /// Returns the number of input bytes that the stream can still take after the finished blocks.
-    pub(crate) fn uncompressed_left(&self) -> u64 {
+    pub fn uncompressed_left(&self) -> u64 {
         MAX_SIZE - self.totals.uncompressed_size
     }
 
     /// Adds a block. `unpadded_size` is its size from the header to the check, without the padding.
-    pub(crate) fn push(&mut self, unpadded_size: u64, uncompressed_size: u64) -> Result<()> {
+    pub fn push(&mut self, unpadded_size: u64, uncompressed_size: u64) -> Result<()> {
         let block = BlockTotals::of_block(unpadded_size, uncompressed_size)?;
         self.reserve(2 * MAX_INTEGER_LEN)?;
         self.totals.add(&block)?;
@@ -48,7 +48,7 @@ impl Index {
     }
 
     /// Adds all blocks of `other` after the ones that are there.
-    pub(crate) fn append(&mut self, other: &Self) -> Result<()> {
+    pub fn append(&mut self, other: &Self) -> Result<()> {
         self.reserve(other.records.len())?;
         self.totals.add(&other.totals)?;
         self.records.extend_from_slice(&other.records);
@@ -73,7 +73,7 @@ impl Index {
     }
 
     /// Writes the index with its padding and CRC32, without the stream footer.
-    pub(super) fn write_field(&self, output: &mut OutputQueue) -> Result<()> {
+    pub fn write_field(&self, output: &mut OutputQueue) -> Result<()> {
         let start = self.start();
         let size = start.len() as u64 + self.records.len() as u64;
         let padding = &[0; 3][..padding_size(size)];
@@ -86,7 +86,7 @@ impl Index {
     }
 
     /// Writes the index and the stream footer.
-    pub(crate) fn write(&self, check: Check, output: &mut OutputQueue) -> Result<()> {
+    pub fn write(&self, check: Check, output: &mut OutputQueue) -> Result<()> {
         self.write_field(output)?;
         write_stream_footer(check, self.totals.index_field_size(), output)
     }

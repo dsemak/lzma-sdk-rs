@@ -12,18 +12,18 @@ pub const MAX_BLOCK_HEADER_SIZE: usize = 1024;
 
 /// Largest value of a variable-length integer. The format has the same limit for the size of a stream
 /// and for the uncompressed size of its data.
-pub(super) const MAX_SIZE: u64 = (1 << 63) - 1;
+pub const MAX_SIZE: u64 = (1 << 63) - 1;
 
 /// Largest size of a block without its padding, so that the padded size is still a valid integer.
-pub(super) const MAX_UNPADDED_SIZE: u64 = MAX_SIZE & !3;
+pub const MAX_UNPADDED_SIZE: u64 = MAX_SIZE & !3;
 
 /// Returns the size of a variable-length integer.
-pub(super) fn integer_len(value: u64) -> u64 {
+pub fn integer_len(value: u64) -> u64 {
     u64::from((value | 1).ilog2() / 7 + 1)
 }
 
 /// Appends a variable-length integer.
-pub(super) fn push_integer(bytes: &mut Vec<u8>, mut value: u64) {
+pub fn push_integer(bytes: &mut Vec<u8>, mut value: u64) {
     while value >= 0x80 {
         bytes.push(value as u8 | 0x80);
         value >>= 7;
@@ -33,7 +33,7 @@ pub(super) fn push_integer(bytes: &mut Vec<u8>, mut value: u64) {
 
 /// A variable-length integer that is read byte by byte.
 #[derive(Default)]
-pub(super) struct IntegerReader {
+pub struct IntegerReader {
     value: u64,
     /// Number of bits in `value`.
     len: u32,
@@ -41,7 +41,7 @@ pub(super) struct IntegerReader {
 
 impl IntegerReader {
     /// Adds a byte and returns the integer if this was the last one. The reader is empty again then.
-    pub(super) fn push(&mut self, byte: u8) -> Result<Option<u64>> {
+    pub fn push(&mut self, byte: u8) -> Result<Option<u64>> {
         self.value |= u64::from(byte & 0x7f) << self.len;
         self.len += 7;
         if byte & 0x80 != 0 {
@@ -61,13 +61,13 @@ impl IntegerReader {
 }
 
 /// Returns the number of zero bytes after `size` bytes of data.
-pub(super) fn padding_size(size: u64) -> usize {
+pub fn padding_size(size: u64) -> usize {
     (size.wrapping_neg() % 4) as usize
 }
 
 /// Takes up to `left` bytes of padding from `input` and returns their number. A wrong byte is taken
 /// too, so that the position of the error does not depend on the size of the input.
-pub(super) fn take_padding(input: &mut &[u8], left: usize) -> Result<usize> {
+pub fn take_padding(input: &mut &[u8], left: usize) -> Result<usize> {
     let (padding, rest) = input.split_at(input.len().min(left));
     if let Some(wrong) = padding.iter().position(|byte| *byte != 0) {
         *input = &input[wrong + 1..];

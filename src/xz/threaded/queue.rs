@@ -11,36 +11,72 @@ use super::segments::push_back;
 
 /// Returns how many blocks may be in memory at once. With twice as many blocks as threads the other
 /// threads can go on for a while if the first block takes long.
-pub(super) fn max_blocks(threads: usize) -> usize {
+pub fn max_blocks(threads: usize) -> usize {
     threads.saturating_mul(2)
 }
 
 /// A block in the queue. `T` is what only the encoder or only the decoder needs.
-pub(super) struct Block<T> {
+pub struct Block<T> {
     /// Input that the worker has not taken yet.
-    pub(super) input: VecDeque<Vec<u8>>,
-    pub(super) is_input_ended: bool,
+    input: VecDeque<Vec<u8>>,
+    is_input_ended: bool,
     /// The worker has used all input so far and waits for more.
-    pub(super) is_starved: bool,
-    pub(super) data: T,
+    is_starved: bool,
+    pub data: T,
+}
+
+impl<T> Block<T> {
+    /// Copies input to the last piece in the queue, if it has room. `left` is the size of the input that
+    /// the block does not have yet. Returns the number of bytes copied.
+    pub fn fill_input(&mut self, input: &[u8], left: u64) -> usize {
+        let Some(bytes) = self.input.back_mut() else {
+            return 0;
+        };
+        let len = input.len().min(bytes.capacity() - bytes.len());
+        if len != 0 {
+            bytes.extend_from_slice(&input[..len]);
+            self.is_input_ended = len as u64 == left;
+        }
+        len
+    }
+
+    /// Makes the worker stop after the input in the queue.
+    pub fn end_input(&mut self) {
+        self.is_input_ended = true;
+    }
+
+    /// Frees the input that the worker has not taken.
+    pub fn drop_input(&mut self) {
+        self.input = VecDeque::new();
+    }
+
+    pub fn is_starved(&self) -> bool {
+        self.is_starved
+    }
+
+    /// Lets the tests look at the memory of the input.
+    #[cfg(test)]
+    pub fn input(&self) -> &VecDeque<Vec<u8>> {
+        &self.input
+    }
 }
 
 /// A piece of the input of a block.
-pub(super) struct Input {
-    pub(super) bytes: Vec<u8>,
-    pub(super) is_last: bool,
+pub struct Input {
+    pub bytes: Vec<u8>,
+    pub is_last: bool,
 }
 
 /// Number of bytes that the workers have coded and written.
 #[derive(Clone, Copy, Default)]
-pub(super) struct Progress {
-    pub(super) input: u64,
-    pub(super) output: u64,
+pub struct Progress {
+    pub input: u64,
+    pub output: u64,
 }
 
-pub(super) struct State<T, E> {
+pub struct State<T, E> {
     /// The blocks in the order of the stream.
-    pub(super) blocks: VecDeque<Block<T>>,
+    pub blocks: VecDeque<Block<T>>,
     /// Number of the first block in `blocks`, counted from the start.
     first_block: u64,
     /// Number of the next block that no worker has taken.
@@ -49,22 +85,22 @@ pub(super) struct State<T, E> {
     /// The first error that ends all work.
     error: Option<Error>,
     /// What does not belong to one block.
-    pub(super) extra: E,
+    pub extra: E,
 }
 
 impl<T, E> State<T, E> {
     /// Returns the block with this number if it is still in the queue.
-    pub(super) fn block(&mut self, number: u64) -> Option<&mut Block<T>> {
+    pub fn block(&mut self, number: u64) -> Option<&mut Block<T>> {
         let position = self.position(number)?;
         self.blocks.get_mut(position)
     }
 
     /// Returns the place of a block in the queue. It can be after the end.
-    pub(super) fn position(&self, number: u64) -> Option<usize> {
+    pub fn position(&self, number: u64) -> Option<usize> {
         usize::try_from(number.checked_sub(self.first_block)?).ok()
     }
 
-    pub(super) fn add_block(&mut self, data: T) -> Result<()> {
+    pub fn add_block(&mut self, data: T) -> Result<()> {
         let block = Block {
             input: VecDeque::new(),
             is_input_ended: false,
@@ -74,13 +110,13 @@ impl<T, E> State<T, E> {
         push_back(&mut self.blocks, block)
     }
 
-    pub(super) fn pop_block(&mut self) -> Option<T> {
+    pub fn pop_block(&mut self) -> Option<T> {
         let block = self.blocks.pop_front()?;
         self.first_block += 1;
         Some(block.data)
     }
 
-    pub(super) fn check(&self) -> Result<()> {
+    pub fn check(&self) -> Result<()> {
         match &self.error {
             Some(error) => Err(error.clone()),
             None => Ok(()),
@@ -89,7 +125,7 @@ impl<T, E> State<T, E> {
 }
 
 /// The state with its lock. The workers call the methods with a block number.
-pub(super) struct Shared<T, E = ()> {
+pub struct Shared<T, E = ()> {
     state: Mutex<State<T, E>>,
     /// Tells the workers to exit. It is set only under the lock, so no waiting worker misses it. The
     /// workers and the SDK encoders also read it without the lock.
@@ -106,7 +142,7 @@ pub(super) struct Shared<T, E = ()> {
 }
 
 impl<T, E: Default> Shared<T, E> {
-    pub(super) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             state: Mutex::new(State {
                 blocks: VecDeque::new(),
@@ -128,12 +164,12 @@ impl<T, E: Default> Shared<T, E> {
 
 impl<T, E> Shared<T, E> {
     /// No code that changes the state can panic halfway, so a poisoned lock does no harm.
-    pub(super) fn lock(&self) -> MutexGuard<'_, State<T, E>> {
+    pub fn lock(&self) -> MutexGuard<'_, State<T, E>> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Passes input to the worker of the last block.
-    pub(super) fn add_input(&self, input: Input) -> Result<()> {
+    pub fn add_input(&self, input: Input) -> Result<()> {
         let mut state = self.lock();
         state.check()?;
         if let Some(block) = state.blocks.back_mut() {
@@ -149,7 +185,7 @@ impl<T, E> Shared<T, E> {
 
     /// Returns whether a block is left that the caller has not taken. An error also empties the queue,
     /// so it is returned here.
-    pub(super) fn has_blocks(&self) -> Result<bool> {
+    pub fn has_blocks(&self) -> Result<bool> {
         let state = self.lock();
         state.check()?;
         Ok(!state.blocks.is_empty())
@@ -157,7 +193,7 @@ impl<T, E> Shared<T, E> {
 
     /// Waits until `check` returns something. Returns `None` after the deadline, and the error of a
     /// worker at once.
-    pub(super) fn wait<R>(
+    pub fn wait<R>(
         &self,
         deadline: Option<Instant>,
         check: impl Fn(&State<T, E>) -> Option<R>,
@@ -190,12 +226,12 @@ impl<T, E> Shared<T, E> {
         }
     }
 
-    pub(super) fn progress(&self) -> Progress {
+    pub fn progress(&self) -> Progress {
         self.lock().progress
     }
 
     /// Makes all workers exit and frees the blocks.
-    pub(super) fn stop(&self) {
+    pub fn stop(&self) {
         self.stop_locked(&mut self.lock());
     }
 
@@ -210,38 +246,38 @@ impl<T, E> Shared<T, E> {
     }
 
     /// Reports an error to the caller and stops the other workers.
-    pub(super) fn fail(&self, error: Error) {
+    pub fn fail(&self, error: Error) {
         let mut state = self.lock();
         state.error.get_or_insert(error);
         self.stop_locked(&mut state);
     }
 
-    pub(super) fn is_stopped(&self) -> bool {
+    pub fn is_stopped(&self) -> bool {
         self.is_stopped.load(Ordering::Relaxed)
     }
 
     /// Returns the flag that stops the encoder of a worker.
-    pub(super) fn stop_flag(&self) -> Arc<AtomicBool> {
+    pub fn stop_flag(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.is_stopped)
     }
 
     /// Wakes a worker for a new block.
-    pub(super) fn notify_block_added(&self) {
+    pub fn notify_block_added(&self) {
         self.block_added.notify_one();
     }
 
     /// Wakes the workers that wait for input that will not come.
-    pub(super) fn notify_input_ended(&self) {
+    pub fn notify_input_ended(&self) {
         self.input_added.notify_all();
     }
 
     /// Wakes the caller for output.
-    pub(super) fn notify_output_added(&self) {
+    pub fn notify_output_added(&self) {
         self.work_done.notify_one();
     }
 
     /// Wakes the caller for a block that has ended.
-    pub(super) fn notify_block_ended(&self) {
+    pub fn notify_block_ended(&self) {
         self.work_done.notify_one();
         #[cfg(test)]
         self.changed.notify_all();
@@ -249,7 +285,7 @@ impl<T, E> Shared<T, E> {
 
     /// Waits for a block that no worker has taken, and returns its number and what `take` gets from it.
     /// Returns `None` if the worker must exit.
-    pub(super) fn take_block<R>(&self, take: impl Fn(&mut T) -> R) -> Option<(u64, R)> {
+    pub fn take_block<R>(&self, take: impl Fn(&mut T) -> R) -> Option<(u64, R)> {
         let mut state = self.lock();
         loop {
             if self.is_stopped() {
@@ -273,7 +309,7 @@ impl<T, E> Shared<T, E> {
     /// Waits for more input of a block. Returns `None` if the worker must leave the block.
     ///
     /// `before_wait` runs before every wait.
-    pub(super) fn take_input(
+    pub fn take_input(
         &self,
         number: u64,
         mut before_wait: impl FnMut(&mut T) -> Result<()>,
@@ -305,7 +341,7 @@ impl<T, E> Shared<T, E> {
         }
     }
 
-    pub(super) fn add_progress(&self, added: Progress) {
+    pub fn add_progress(&self, added: Progress) {
         let mut state = self.lock();
         state.progress.input += added.input;
         state.progress.output += added.output;
@@ -318,25 +354,25 @@ impl<T, E> Shared<T, E> {
 #[cfg(test)]
 impl<T, E> Shared<T, E> {
     /// Returns the number of blocks in the queue.
-    pub(super) fn block_count(&self) -> usize {
+    pub fn block_count(&self) -> usize {
         self.lock().blocks.len()
     }
 
-    pub(super) fn error(&self) -> Option<Error> {
+    pub fn error(&self) -> Option<Error> {
         self.lock().error.clone()
     }
 
     /// Waits until the workers have coded more than `count` bytes of input.
-    pub(super) fn wait_for_progress(&self, count: u64) {
+    pub fn wait_for_progress(&self, count: u64) {
         self.wait_for(|state| state.progress.input > count);
     }
 
-    pub(super) fn wait_for_error(&self) {
+    pub fn wait_for_error(&self) {
         self.wait_for(|state| state.error.is_some());
     }
 
     /// Fails the test after a long time, so that it does not hang.
-    pub(super) fn wait_for(&self, is_reached: impl Fn(&State<T, E>) -> bool) {
+    pub fn wait_for(&self, is_reached: impl Fn(&State<T, E>) -> bool) {
         let timeout = std::time::Duration::from_secs(120);
         let (_state, result) = self
             .changed

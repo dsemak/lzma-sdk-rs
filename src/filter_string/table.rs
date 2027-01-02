@@ -9,9 +9,9 @@ use super::{FilterKind, LastFilter, LzmaFilterOptions, MatchFinder};
 const MAX_OPTIONS: usize = 9;
 
 /// The values of the options of a filter, in the order of its [`FilterEntry::options`].
-pub(super) type Values = [u32; MAX_OPTIONS];
+pub type Values = [u32; MAX_OPTIONS];
 
-pub(super) enum ValueKind {
+pub enum ValueKind {
     /// A preset, which replaces all values and has none itself.
     Preset,
     /// One of these names. The value is the index.
@@ -24,19 +24,19 @@ pub(super) enum ValueKind {
     },
 }
 
-pub(super) struct OptionEntry {
-    pub(super) name: &'static str,
-    pub(super) kind: ValueKind,
+pub struct OptionEntry {
+    pub name: &'static str,
+    pub kind: ValueKind,
     /// Whether 0 is left out when the option is printed.
-    pub(super) hides_zero: bool,
+    pub hides_zero: bool,
 }
 
-pub(super) struct FilterEntry {
-    pub(super) name: &'static str,
-    pub(super) kind: FilterKind,
+pub struct FilterEntry {
+    pub name: &'static str,
+    pub kind: FilterKind,
     /// The options of the encoder. The first `decoder_options` of them matter to a decoder.
-    pub(super) options: &'static [OptionEntry],
-    pub(super) decoder_options: usize,
+    pub options: &'static [OptionEntry],
+    pub decoder_options: usize,
 }
 
 const fn number(name: &'static str, min: u32, max: u32) -> OptionEntry {
@@ -141,7 +141,7 @@ static FILTERS: [FilterEntry; 11] = [
 ];
 
 /// Returns the filters that the selected SDK version has.
-pub(super) fn supported_filters() -> impl Iterator<Item = &'static FilterEntry> {
+pub fn supported_filters() -> impl Iterator<Item = &'static FilterEntry> {
     FILTERS.iter().filter(|entry| match entry.kind {
         FilterKind::Branch(filter) => filter.is_supported(),
         _ => true,
@@ -150,12 +150,12 @@ pub(super) fn supported_filters() -> impl Iterator<Item = &'static FilterEntry> 
 
 /// Any part of a chain.
 #[derive(Clone, Copy)]
-pub(super) enum Part {
+pub enum Part {
     Filter(Filter),
     Last(LastFilter),
 }
 
-pub(super) fn lzma_values(options: &LzmaFilterOptions) -> Values {
+pub fn lzma_values(options: &LzmaFilterOptions) -> Values {
     [
         0,
         options.dict_size,
@@ -173,7 +173,7 @@ pub(super) fn lzma_values(options: &LzmaFilterOptions) -> Values {
 }
 
 /// The values of the names must come from [`LZMA_OPTIONS`] or [`lzma_values`].
-pub(super) fn lzma_options(values: &Values) -> LzmaFilterOptions {
+pub fn lzma_options(values: &Values) -> LzmaFilterOptions {
     let &[_, dict_size, lc, lp, pb, algorithm, nice_len, match_finder, depth] = values;
     LzmaFilterOptions {
         dict_size,

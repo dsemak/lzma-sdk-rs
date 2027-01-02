@@ -1,6 +1,5 @@
 //! The queue of the decoder, the pool of idle decoders and the room for new blocks.
 
-use std::collections::VecDeque;
 use std::mem;
 use std::time::Instant;
 
@@ -15,17 +14,17 @@ use crate::xz::threaded::segments::{new_segment, Segments, SEGMENT_SIZE};
 use super::memory::{workers_memory, BlockMemory};
 
 /// What a worker needs to decode a block.
-pub(super) struct Job {
-    pub(super) header: BlockHeader,
-    pub(super) ignore_check: bool,
-    pub(super) data: DataDecoder,
+pub struct Job {
+    pub header: BlockHeader,
+    pub ignore_check: bool,
+    pub data: DataDecoder,
 }
 
 /// Output that the worker has not given to the caller yet.
 ///
 /// It never goes over a multiple of the segment size in the block. So what is added after a part of a
 /// segment fits in that segment, and only a few segments are not full.
-pub(super) struct OutputBuffer {
+pub struct OutputBuffer {
     buffer: Vec<u8>,
     /// Number of bytes in `buffer` that are decoded.
     len: usize,
@@ -36,7 +35,7 @@ pub(super) struct OutputBuffer {
 }
 
 impl OutputBuffer {
-    pub(super) fn new(size: u64) -> Self {
+    pub fn new(size: u64) -> Self {
         Self {
             buffer: Vec::new(),
             len: 0,
@@ -46,7 +45,7 @@ impl OutputBuffer {
     }
 
     /// Returns the part to decode into. It is empty if the buffer is full or the block is complete.
-    pub(super) fn room(&mut self) -> Result<&mut [u8]> {
+    pub fn room(&mut self) -> Result<&mut [u8]> {
         let left = usize::try_from(self.left).unwrap_or(usize::MAX);
         if self.buffer.is_empty() && left != 0 {
             let size = left.min(SEGMENT_SIZE);
@@ -64,7 +63,7 @@ impl OutputBuffer {
         Ok(&mut room[..len])
     }
 
-    pub(super) fn add(&mut self, len: usize) {
+    pub fn add(&mut self, len: usize) {
         self.len += len;
         self.total += len as u64;
         self.left -= len as u64;
@@ -80,7 +79,7 @@ impl OutputBuffer {
     }
 }
 
-pub(super) struct Block {
+pub struct Block {
     /// It is there until a worker takes it.
     job: Option<Job>,
     memory: BlockMemory,
@@ -100,12 +99,12 @@ impl Block {
         }
     }
 
-    pub(super) fn has_failed(&self) -> bool {
+    pub fn has_failed(&self) -> bool {
         matches!(self.end, Some(Err(_)))
     }
 
     /// Takes the output of the worker, unless the block has already failed.
-    pub(super) fn add_output(&mut self, output: &mut OutputBuffer) -> Result<()> {
+    pub fn add_output(&mut self, output: &mut OutputBuffer) -> Result<()> {
         if self.end.is_some() {
             return Ok(());
         }
@@ -118,7 +117,7 @@ impl Block {
 
 /// Decoders without a block, which keep their memory for the next one.
 #[derive(Default)]
-pub(super) struct IdleDecoders(Vec<DataDecoder>);
+pub struct IdleDecoders(Vec<DataDecoder>);
 
 impl IdleDecoders {
     fn memory_usage(&self) -> u64 {
@@ -156,26 +155,26 @@ impl IdleDecoders {
 }
 
 type State = queue::State<Block, IdleDecoders>;
-pub(super) type Shared = queue::Shared<Block, IdleDecoders>;
+pub type Shared = queue::Shared<Block, IdleDecoders>;
 
 /// How many blocks may be in the queue, and how much memory they may use.
 #[derive(Clone, Copy)]
-pub(super) struct Room {
-    pub(super) threads: usize,
+pub struct Room {
+    pub threads: usize,
     /// Number of workers that have started.
-    pub(super) workers: usize,
+    pub workers: usize,
     /// The memory limit for the threads and everything else in the decoder.
-    pub(super) memory: u64,
+    pub memory: u64,
 }
 
 impl Room {
     /// Whether the block fits if there are no others and only the worker that it needs.
-    pub(super) fn can_fit(self, block: &BlockMemory) -> bool {
+    pub fn can_fit(self, block: &BlockMemory) -> bool {
         self.threads != 0 && self.has_memory(1, 0, block)
     }
 
     /// Whether the block fits with all workers if there are no others.
-    pub(super) fn can_fit_with_workers(self, block: &BlockMemory) -> bool {
+    pub fn can_fit_with_workers(self, block: &BlockMemory) -> bool {
         self.has_memory(self.workers.max(1), 0, block)
     }
 
@@ -230,7 +229,7 @@ fn used_memory(state: &State) -> u64 {
 
 /// What the caller waits for, besides output.
 #[derive(Clone, Copy)]
-pub(super) enum Wanted {
+pub enum Wanted {
     /// Only output.
     Nothing,
     /// Room for this block.
@@ -239,7 +238,7 @@ pub(super) enum Wanted {
     EmptyQueue,
 }
 
-pub(super) enum Waited {
+pub enum Waited {
     Ready,
     TimedOut,
     /// The workers cannot do what the caller waits for before it takes output or gives input.
@@ -247,7 +246,7 @@ pub(super) enum Waited {
 }
 
 /// What the caller gets from the first block.
-pub(super) enum Taken {
+pub enum Taken {
     Output(Segments),
     /// The block has ended and is not in the queue any more.
     End(Record),
@@ -259,7 +258,7 @@ pub(super) enum Taken {
 impl Shared {
     /// Returns the number of workers needed with one more block, or `None` if there is no room for the
     /// block now.
-    pub(super) fn needed_workers(&self, room: Room, block: &BlockMemory) -> Result<Option<usize>> {
+    pub fn needed_workers(&self, room: Room, block: &BlockMemory) -> Result<Option<usize>> {
         let state = self.lock();
         state.check()?;
         let has_room = room.has_block(&state, block);
@@ -267,7 +266,7 @@ impl Shared {
     }
 
     /// Adds a block for which there is room and a worker. Nothing is added after a block that has failed.
-    pub(super) fn add_block(
+    pub fn add_block(
         &self,
         header: BlockHeader,
         ignore_check: bool,
@@ -309,7 +308,7 @@ impl Shared {
 
     /// Copies input of the last block to its last segment. `left` is the size of the input that the
     /// block does not have yet. Returns the number of bytes copied, or `None` if a block has failed.
-    pub(super) fn fill_input(&self, input: &[u8], left: u64) -> Result<Option<usize>> {
+    pub fn fill_input(&self, input: &[u8], left: u64) -> Result<Option<usize>> {
         let mut state = self.lock();
         state.check()?;
         let Some(block) = state.blocks.back_mut() else {
@@ -318,32 +317,24 @@ impl Shared {
         if block.data.end.is_some() {
             return Ok(None);
         }
-        let Some(segment) = block.input.back_mut() else {
-            return Ok(Some(0));
-        };
-        let len = input.len().min(segment.capacity() - segment.len());
-        if len != 0 {
-            segment.extend_from_slice(&input[..len]);
-            block.is_input_ended = len as u64 == left;
-        }
-        Ok(Some(len))
+        Ok(Some(block.fill_input(input, left)))
     }
 
     /// Ends the last block with an error of the caller.
-    pub(super) fn fail_last_block(&self, error: Error) {
+    pub fn fail_last_block(&self, error: Error) {
         let mut state = self.lock();
         if let Some(block) = state.blocks.back_mut() {
             block.data.end.get_or_insert(Err(error));
             // A worker that comes now must not allocate a decoder, which does not count any more.
             block.data.job = None;
             // The worker must not wait for the rest.
-            block.is_input_ended = true;
+            block.end_input();
         }
         self.notify_input_ended();
     }
 
     /// Returns whether a block has failed. Then it is the last one.
-    pub(super) fn has_failed_block(&self) -> Result<bool> {
+    pub fn has_failed_block(&self) -> Result<bool> {
         let state = self.lock();
         state.check()?;
         Ok(has_failed(&state))
@@ -352,7 +343,7 @@ impl Shared {
     /// Takes output from the first block, or takes the block from the queue if there is no more. The
     /// caller must have freed the output that it got before. Returns the error of the block after its
     /// output.
-    pub(super) fn take_output(&self) -> Result<Taken> {
+    pub fn take_output(&self) -> Result<Taken> {
         let mut state = self.lock();
         state.check()?;
         let Some(block) = state.blocks.front_mut() else {
@@ -374,7 +365,7 @@ impl Shared {
     ///
     /// `is_drained` means that the caller has written all output that it has taken, and
     /// `has_output_room` that it can write more.
-    pub(super) fn wait_for_work(
+    pub fn wait_for_work(
         &self,
         wanted: Wanted,
         room: Room,
@@ -392,7 +383,7 @@ impl Shared {
                 }
                 // Without room for output only the end of the block helps.
                 let can_use_more = has_output_room || first.data.output_left == 0;
-                can_wait = !has_output && !first.is_starved && can_use_more;
+                can_wait = !has_output && !first.is_starved() && can_use_more;
             }
             if let Wanted::Room(block) = &wanted {
                 if room.has_block(state, block) {
@@ -406,13 +397,13 @@ impl Shared {
     }
 
     /// Returns the memory of the blocks and of the idle decoders.
-    pub(super) fn memory_usage(&self) -> u64 {
+    pub fn memory_usage(&self) -> u64 {
         let state = self.lock();
         used_memory(&state).saturating_add(state.extra.memory_usage())
     }
 
     /// Frees the largest idle decoders until they have at most `limit` bytes, and the empty queue.
-    pub(super) fn free_memory(&self, limit: u64) {
+    pub fn free_memory(&self, limit: u64) {
         let mut state = self.lock();
         state.extra.shrink_to(usize::MAX, limit);
         state.blocks.shrink_to_fit();
@@ -422,12 +413,12 @@ impl Shared {
 /// The methods for the workers.
 impl Shared {
     /// Waits for a block that no worker has taken. Returns `None` if the worker must exit.
-    pub(super) fn take_job(&self) -> Option<(u64, Option<Job>)> {
+    pub fn take_job(&self) -> Option<(u64, Option<Job>)> {
         self.take_block(|block| block.job.take())
     }
 
     /// Gives output to the caller. Returns `false` if the block is not wanted any more.
-    pub(super) fn add_output(&self, number: u64, output: &mut OutputBuffer) -> Result<bool> {
+    pub fn add_output(&self, number: u64, output: &mut OutputBuffer) -> Result<bool> {
         let mut state = self.lock();
         let is_first = state.position(number) == Some(0);
         let Some(block) = state.block(number).filter(|block| block.data.end.is_none()) else {
@@ -442,7 +433,7 @@ impl Shared {
 
     /// Ends a block with the output that is left. After an error the blocks behind it are not wanted
     /// any more.
-    pub(super) fn end_block(
+    pub fn end_block(
         &self,
         number: u64,
         mut output: OutputBuffer,
@@ -454,7 +445,7 @@ impl Shared {
         };
         let moved = block.data.add_output(&mut output);
         drop(output);
-        block.input = VecDeque::new();
+        block.drop_input();
         match moved.and(result) {
             Ok((record, decoder)) => {
                 block.data.end = Some(Ok(record));
@@ -475,20 +466,20 @@ impl Shared {
 #[cfg(test)]
 impl Shared {
     /// Waits until all blocks in the queue except `count` have ended.
-    pub(super) fn wait_until_unfinished(&self, count: usize) {
+    pub fn wait_until_unfinished(&self, count: usize) {
         self.wait_for(|state| unfinished(state) == count);
     }
 
     /// Waits until all blocks in the queue have ended or need input.
-    pub(super) fn wait_until_idle(&self) {
+    pub fn wait_until_idle(&self) {
         self.wait_for(|state| {
             let mut blocks = state.blocks.iter();
-            blocks.all(|block| block.data.end.is_some() || block.is_starved)
+            blocks.all(|block| block.data.end.is_some() || block.is_starved())
         });
     }
 
     /// Waits until workers have taken all blocks in the queue.
-    pub(super) fn wait_until_taken(&self) {
+    pub fn wait_until_taken(&self) {
         self.wait_for(|state| {
             let mut blocks = state.blocks.iter();
             blocks.all(|block| block.data.job.is_none())
@@ -496,10 +487,10 @@ impl Shared {
     }
 
     /// Returns the memory for the data of all blocks in the queue.
-    pub(super) fn data_capacity(&self) -> usize {
+    pub fn data_capacity(&self) -> usize {
         let state = self.lock();
         let capacities = state.blocks.iter().map(|block| {
-            let input: usize = block.input.iter().map(Vec::capacity).sum();
+            let input: usize = block.input().iter().map(Vec::capacity).sum();
             input + block.data.output.capacity()
         });
         capacities.sum()

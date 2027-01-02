@@ -15,7 +15,7 @@ use super::totals::MAX_INDEX_SIZE;
 const BASE_MEMORY: u64 = 1 << 9;
 
 /// Reads an index in pieces of any size. The caller decides if there is enough memory for its blocks.
-pub(super) struct IndexReader {
+pub struct IndexReader {
     parser: IndexParser,
     stream: StreamEntry,
     /// Largest size that the index can have.
@@ -26,7 +26,7 @@ pub(super) struct IndexReader {
 }
 
 impl IndexReader {
-    pub(super) fn new(max_size: u64) -> Self {
+    pub fn new(max_size: u64) -> Self {
         Self {
             parser: IndexParser::new(),
             stream: StreamEntry::new(),
@@ -36,7 +36,7 @@ impl IndexReader {
         }
     }
 
-    pub(super) fn block_count(&self) -> u64 {
+    pub fn block_count(&self) -> u64 {
         self.block_count
     }
 
@@ -44,7 +44,7 @@ impl IndexReader {
     ///
     /// `check_memory` gets the number of blocks before any memory is allocated for them. The reader can
     /// go on after its error.
-    pub(super) fn read(
+    pub fn read(
         &mut self,
         input: &mut &[u8],
         check_memory: impl Fn(u64) -> Result<()>,
@@ -78,11 +78,11 @@ impl IndexReader {
     }
 
     /// Returns the stream with the blocks so far.
-    pub(super) fn into_stream(self) -> StreamEntry {
+    pub fn into_stream(self) -> StreamEntry {
         self.stream
     }
 
-    pub(super) fn stream(&self) -> &StreamEntry {
+    pub fn stream(&self) -> &StreamEntry {
         &self.stream
     }
 }

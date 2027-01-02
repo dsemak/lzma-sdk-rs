@@ -6,7 +6,7 @@ use crate::error::Result;
 use crate::sdk::OutputQueue;
 
 /// Computes the check of a block.
-pub(super) enum BlockCheck {
+pub enum BlockCheck {
     None,
     Crc32(Crc32),
     Crc64(Crc64),
@@ -14,7 +14,7 @@ pub(super) enum BlockCheck {
 }
 
 impl BlockCheck {
-    pub(super) fn new(check: Check) -> Self {
+    pub fn new(check: Check) -> Self {
         match check {
             Check::None => Self::None,
             Check::Crc32 => Self::Crc32(Crc32::new()),
@@ -23,7 +23,7 @@ impl BlockCheck {
         }
     }
 
-    pub(super) fn update(&mut self, data: &[u8]) {
+    pub fn update(&mut self, data: &[u8]) {
         match self {
             Self::None => {}
             Self::Crc32(hasher) => hasher.update(data),
@@ -33,7 +33,7 @@ impl BlockCheck {
     }
 
     /// Whether `stored` is the check of the data. [`Self::None`] accepts everything.
-    pub(super) fn matches(self, stored: &[u8]) -> bool {
+    pub fn matches(self, stored: &[u8]) -> bool {
         match self {
             Self::None => true,
             Self::Crc32(hasher) => stored == hasher.finish().to_le_bytes(),
@@ -43,7 +43,7 @@ impl BlockCheck {
     }
 
     /// Writes the check and returns its size.
-    pub(super) fn write(self, output: &mut OutputQueue) -> Result<u64> {
+    pub fn write(self, output: &mut OutputQueue) -> Result<u64> {
         match self {
             Self::None => Ok(0),
             Self::Crc32(hasher) => push_check(output, &hasher.finish().to_le_bytes()),

@@ -49,7 +49,7 @@ impl DecodeStatus {
 
 /// Finish mode used by decode operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FinishMode {
+pub enum FinishMode {
     /// Decode as much as possible without requiring the stream to end.
     Any,
     /// Require the current call to finish the stream.
@@ -57,7 +57,7 @@ pub(crate) enum FinishMode {
 }
 
 impl FinishMode {
-    pub(crate) fn as_raw(self) -> lzma_sdk_c_sys::ELzmaFinishMode {
+    pub fn as_raw(self) -> lzma_sdk_c_sys::ELzmaFinishMode {
         match self {
             Self::Any => lzma_sdk_c_sys::ELzmaFinishMode_LZMA_FINISH_ANY,
             Self::End => lzma_sdk_c_sys::ELzmaFinishMode_LZMA_FINISH_END,
@@ -67,7 +67,7 @@ impl FinishMode {
 
 /// How the end of a raw `LZMA` stream is found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum StreamEnd {
+pub enum StreamEnd {
     /// The stream ends with a marker, or without one at the end of the input.
     MarkerOrInputEnd,
     /// The stream ends with a marker.
@@ -78,7 +78,7 @@ pub(crate) enum StreamEnd {
 
 /// Returns the most memory that [`SdkDecoder`] requests for a dictionary of `dict_size` bytes and this
 /// sum of `lc` and `lp`.
-pub(crate) fn decoder_memory(lc_lp: u32, dict_size: u32) -> u64 {
+pub fn decoder_memory(lc_lp: u32, dict_size: u32) -> u64 {
     // `LzmaDec_Allocate` rounds the size up to these units since SDK 16.04.
     let unit = match dict_size {
         0..0x40_0000 => 1 << 12,
@@ -94,13 +94,13 @@ pub(crate) fn decoder_memory(lc_lp: u32, dict_size: u32) -> u64 {
 /// dictionary of `dict_size` bytes, this sum of `lc` and `lp` and `filter_count` filters.
 ///
 /// The encoders round the dictionary size up when they write it.
-pub(crate) fn stream_decoder_memory(lc_lp: u32, dict_size: u32, filter_count: usize) -> u64 {
+pub fn stream_decoder_memory(lc_lp: u32, dict_size: u32, filter_count: usize) -> u64 {
     let dict_size = round_dict_size(dict_size.max(LzmaOptions::MIN_DICT_SIZE));
     BASE_MEMORY + decoder_memory(lc_lp, dict_size) + FilterDecoder::memory_usage(filter_count)
 }
 
 /// The decoder of the SDK with its memory. It has none until the first stream starts.
-pub(crate) struct SdkDecoder {
+pub struct SdkDecoder {
     state: lzma_sdk_c_sys::CLzmaDec,
     /// The properties for which `state` has memory.
     props: Option<LzmaProps>,
@@ -110,7 +110,7 @@ pub(crate) struct SdkDecoder {
 }
 
 impl SdkDecoder {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         // SAFETY: Zero is valid for every field. `LzmaDec_Construct` also only sets the pointers to
         // null.
         let state = unsafe { MaybeUninit::<lzma_sdk_c_sys::CLzmaDec>::zeroed().assume_init() };
@@ -126,7 +126,7 @@ impl SdkDecoder {
     ///
     /// The memory for other properties is freed before the new one is allocated. After an error the
     /// decoder holds no memory.
-    pub(crate) fn start(&mut self, props: &LzmaProps, end: StreamEnd) -> Result<()> {
+    pub fn start(&mut self, props: &LzmaProps, end: StreamEnd) -> Result<()> {
         if self.props.as_ref() != Some(props) {
             *self = Self::new();
             let encoded = props.encode();
@@ -153,7 +153,7 @@ impl SdkDecoder {
 
     /// Starts a stream with the same properties and the same kind of end as the last one, for which
     /// [`Self::start`] must have succeeded.
-    pub(super) fn restart(&mut self) {
+    pub fn restart(&mut self) {
         // SAFETY: `state` is initialized. The call only sets fields and does not use the pointers.
         unsafe {
             lzma_sdk_c_sys::LzmaDec_Init(&mut self.state);
@@ -162,12 +162,12 @@ impl SdkDecoder {
     }
 
     /// Returns the most memory that a decoder requests for a stream with these properties.
-    pub(crate) fn required_memory(props: &LzmaProps) -> u64 {
+    pub fn required_memory(props: &LzmaProps) -> u64 {
         decoder_memory(props.lc().get() + props.lp().get(), props.dict_size())
     }
 
     /// Returns the memory that the decoder holds, as [`Self::required_memory`] counts it.
-    pub(crate) fn memory_usage(&self) -> u64 {
+    pub fn memory_usage(&self) -> u64 {
         self.props.as_ref().map_or(0, Self::required_memory)
     }
 
@@ -175,7 +175,7 @@ impl SdkDecoder {
     /// [`Self::start`] must have succeeded.
     ///
     /// `action` matters only for a stream with [`StreamEnd::MarkerOrInputEnd`].
-    pub(crate) fn decode(&mut self, input: &[u8], output: &mut [u8], action: LzmaAction) -> Step {
+    pub fn decode(&mut self, input: &[u8], output: &mut [u8], action: LzmaAction) -> Step {
         assert!(self.props.is_some(), "the decoder has not been started");
         decode_step(
             &mut self.state,

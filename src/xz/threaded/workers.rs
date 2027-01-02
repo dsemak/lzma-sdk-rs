@@ -9,14 +9,14 @@ use crate::error::{Error, Result};
 use super::queue::Shared;
 
 /// The workers of one queue. Dropping them stops the queue and waits for them.
-pub(super) struct Workers<T, E = ()> {
+pub struct Workers<T, E = ()> {
     shared: Arc<Shared<T, E>>,
     handles: Vec<JoinHandle<()>>,
 }
 
 impl<T: Send + 'static, E: Send + 'static> Workers<T, E> {
     /// Starts a worker. `run` must return when the queue is stopped. Its error or panic stops the queue.
-    pub(super) fn start(
+    pub fn start(
         &mut self,
         name: &str,
         run: impl FnOnce(&Shared<T, E>) -> Result<()> + Send + 'static,
@@ -40,14 +40,14 @@ impl<T: Send + 'static, E: Send + 'static> Workers<T, E> {
 }
 
 impl<T, E> Workers<T, E> {
-    pub(super) fn new(shared: &Arc<Shared<T, E>>) -> Self {
+    pub fn new(shared: &Arc<Shared<T, E>>) -> Self {
         Self {
             shared: Arc::clone(shared),
             handles: Vec::new(),
         }
     }
 
-    pub(super) fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         self.handles.len()
     }
 }

@@ -81,7 +81,7 @@ impl fmt::Debug for Encoder {
 }
 
 /// Returns the header of a stream of unknown size.
-pub(super) fn encode_header(props: [u8; LZMA_PROPS_SIZE]) -> [u8; LZMA_ALONE_HEADER_SIZE] {
+pub fn encode_header(props: [u8; LZMA_PROPS_SIZE]) -> [u8; LZMA_ALONE_HEADER_SIZE] {
     let mut header = [0_u8; LZMA_ALONE_HEADER_SIZE];
     let (props_part, size_part) = header.split_at_mut(LZMA_PROPS_SIZE);
     let [lc_lp_pb, dict_size @ ..] = props;

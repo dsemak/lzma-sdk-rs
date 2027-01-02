@@ -10,19 +10,19 @@ use crate::xz::format::{padding_size, take_padding, IntegerReader, MAX_UNPADDED_
 use super::totals::BlockTotals;
 
 /// Smallest size of a block without its padding that the format allows.
-pub(super) const MIN_UNPADDED_SIZE: u64 = 5;
+pub const MIN_UNPADDED_SIZE: u64 = 5;
 
 /// Sizes of one block in the index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Record {
+pub struct Record {
     /// Size of the block from the header to the check, without the padding.
-    pub(crate) unpadded_size: u64,
-    pub(crate) uncompressed_size: u64,
+    pub unpadded_size: u64,
+    pub uncompressed_size: u64,
 }
 
 /// What [`IndexParser`] has found.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum IndexItem {
+pub enum IndexItem {
     /// The number of records that follow.
     RecordCount(u64),
     Record(Record),
@@ -49,7 +49,7 @@ enum IndexState {
 }
 
 /// Reads an index in pieces of any size.
-pub(super) struct IndexParser {
+pub struct IndexParser {
     state: IndexState,
     integer: IntegerReader,
     records_left: u64,
@@ -59,7 +59,7 @@ pub(super) struct IndexParser {
 }
 
 impl IndexParser {
-    pub(super) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             state: IndexState::Indicator,
             integer: IntegerReader::default(),
@@ -71,7 +71,7 @@ impl IndexParser {
 
     /// Takes bytes from `input` up to the end of the next item. Returns `None` if the item needs more
     /// input.
-    pub(super) fn next(&mut self, input: &mut &[u8]) -> Result<Option<IndexItem>> {
+    pub fn next(&mut self, input: &mut &[u8]) -> Result<Option<IndexItem>> {
         let start = *input;
         let result = self.next_before_crc(input);
         let taken = start.len() - input.len();
@@ -201,14 +201,14 @@ impl BlockList {
 }
 
 /// Compares the index of a stream with its blocks. The memory use does not depend on their number.
-pub(crate) struct IndexCheck {
+pub struct IndexCheck {
     blocks: BlockList,
     records: BlockList,
     parser: IndexParser,
 }
 
 impl IndexCheck {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             blocks: BlockList::default(),
             records: BlockList::default(),
@@ -217,12 +217,12 @@ impl IndexCheck {
     }
 
     /// Adds a decoded block. Fails if the stream gets larger than the format allows.
-    pub(crate) fn add_block(&mut self, block: Record) -> Result<()> {
+    pub fn add_block(&mut self, block: Record) -> Result<()> {
         self.blocks.add(block)
     }
 
     /// Takes the index from `input` and returns `true` at its end. All blocks must have been added.
-    pub(crate) fn read(&mut self, input: &mut &[u8]) -> Result<bool> {
+    pub fn read(&mut self, input: &mut &[u8]) -> Result<bool> {
         while let Some(item) = self.parser.next(input)? {
             match item {
                 IndexItem::RecordCount(count) if count == self.blocks.totals.count => {}
@@ -255,7 +255,7 @@ impl IndexCheck {
     }
 
     /// Returns the size that the index of the added blocks has, with its padding and CRC32.
-    pub(crate) fn index_size(&self) -> u64 {
+    pub fn index_size(&self) -> u64 {
         self.blocks.totals.index_field_size()
     }
 }

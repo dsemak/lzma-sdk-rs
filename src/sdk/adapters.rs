@@ -29,7 +29,7 @@ type OutStreamApiPtr = lzma_sdk_c_sys::ISeqOutStreamPtr;
 /// FFI-safe struct adapter to present an immutable `[u8]` slice as a C-style LZMA
 /// ISeqInStream input source.
 #[repr(C)]
-pub(crate) struct SliceInStream {
+pub struct SliceInStream {
     /// the FFI vtable as understood by LZMA
     vtable: ISeqInStream,
     /// Pointer to the base data of the slice
@@ -55,7 +55,7 @@ impl SliceInStream {
     /// # Returns
     ///
     /// A new [`SliceInStream`] instance wrapping the provided byte slice.
-    pub(crate) fn new(data: &[u8]) -> Self {
+    pub fn new(data: &[u8]) -> Self {
         Self {
             vtable: ISeqInStream {
                 Read: Some(slice_in_stream_read),
@@ -70,7 +70,7 @@ impl SliceInStream {
     /// casting through the type alias set by feature configuration.
     ///
     /// The callback changes the whole struct through this pointer, not only the vtable.
-    pub(crate) fn as_ptr(&mut self) -> InStreamApiPtr {
+    pub fn as_ptr(&mut self) -> InStreamApiPtr {
         (&raw mut *self).cast()
     }
 }
@@ -126,7 +126,7 @@ unsafe extern "C" fn slice_in_stream_read(
 
 /// Adapter to present a mutable `Vec<u8>` as a C-style output stream (`ISeqOutStream`).
 #[repr(C)]
-pub(crate) struct VecOutStream {
+pub struct VecOutStream {
     /// SDK output stream vtable with Rust callback
     vtable: ISeqOutStream,
     /// Pointer to a Vec<u8> that receives the written bytes
@@ -144,7 +144,7 @@ impl VecOutStream {
     /// # Returns
     ///
     /// A new [`VecOutStream`] instance wrapping the provided mutable `Vec<u8>`.
-    pub(crate) fn new(output: &mut Vec<u8>) -> Self {
+    pub fn new(output: &mut Vec<u8>) -> Self {
         Self {
             vtable: ISeqOutStream {
                 Write: Some(vec_out_stream_write),
@@ -156,14 +156,14 @@ impl VecOutStream {
 
     /// Whether a write has failed because there was no memory for it. The SDK only reports that the
     /// write has failed.
-    pub(crate) fn is_out_of_memory(&self) -> bool {
+    pub fn is_out_of_memory(&self) -> bool {
         self.is_out_of_memory
     }
 
     /// Return the vtable pointer as needed for FFI, applying type alias for SDK version.
     ///
     /// The callback uses the whole struct through this pointer, not only the vtable.
-    pub(crate) fn as_ptr(&mut self) -> OutStreamApiPtr {
+    pub fn as_ptr(&mut self) -> OutStreamApiPtr {
         (&raw mut *self).cast()
     }
 }

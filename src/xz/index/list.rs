@@ -12,27 +12,27 @@ const CHUNK_LEN: usize = 1 << 12;
 const CHUNK_OVERHEAD: u64 = 4 * mem::size_of::<Vec<u8>>() as u64;
 
 /// Items in chunks of the same length. A long list never needs memory for a second copy of itself.
-pub(super) struct ChunkedList<T> {
+pub struct ChunkedList<T> {
     full: Vec<Vec<T>>,
     /// Has the end of the list. It is empty only if the list is.
     last: Vec<T>,
 }
 
 impl<T> ChunkedList<T> {
-    pub(super) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             full: Vec::new(),
             last: Vec::new(),
         }
     }
 
-    pub(super) fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         self.full.len() * CHUNK_LEN + self.last.len()
     }
 
     /// Returns the most memory that a list of `len` items requests if every call of [`Self::push`] has
     /// got the right number of items.
-    pub(super) fn memory_usage(len: u64) -> u64 {
+    pub fn memory_usage(len: u64) -> u64 {
         let chunks = len / CHUNK_LEN as u64 * CHUNK_OVERHEAD;
         len.saturating_mul(mem::size_of::<T>() as u64)
             .saturating_add(chunks)
@@ -40,7 +40,7 @@ impl<T> ChunkedList<T> {
 
     /// Returns the most memory that a list needs above [`Self::memory_usage`] if the number of items
     /// was not known.
-    pub(super) fn spare_memory(len: u64) -> u64 {
+    pub fn spare_memory(len: u64) -> u64 {
         2 * len.min(CHUNK_LEN as u64) * mem::size_of::<T>() as u64
     }
 
@@ -48,7 +48,7 @@ impl<T> ChunkedList<T> {
     ///
     /// `expected` is the number of items that will follow with this one, or 0 if it is not known. A
     /// wrong number costs at most the memory for one chunk.
-    pub(super) fn push(&mut self, item: T, expected: u64) -> Result<()> {
+    pub fn push(&mut self, item: T, expected: u64) -> Result<()> {
         let expected = usize::try_from(expected).unwrap_or(CHUNK_LEN);
         if self.last.len() == CHUNK_LEN {
             let mut chunk = Vec::new();
@@ -69,7 +69,7 @@ impl<T> ChunkedList<T> {
     }
 
     /// Removes the items after the first `len` ones.
-    pub(super) fn truncate(&mut self, len: usize) {
+    pub fn truncate(&mut self, len: usize) {
         while self.len() > len {
             let chunk_start = self.full.len() * CHUNK_LEN;
             self.last.truncate(len.saturating_sub(chunk_start));
@@ -79,7 +79,7 @@ impl<T> ChunkedList<T> {
         }
     }
 
-    pub(super) fn get(&self, index: usize) -> Option<&T> {
+    pub fn get(&self, index: usize) -> Option<&T> {
         let chunk = match self.full.get(index / CHUNK_LEN) {
             Some(chunk) => chunk,
             None if index / CHUNK_LEN == self.full.len() => &self.last,
@@ -88,27 +88,27 @@ impl<T> ChunkedList<T> {
         chunk.get(index % CHUNK_LEN)
     }
 
-    pub(super) fn last(&self) -> Option<&T> {
+    pub fn last(&self) -> Option<&T> {
         self.last.last()
     }
 
-    pub(super) fn last_mut(&mut self) -> Option<&mut T> {
+    pub fn last_mut(&mut self) -> Option<&mut T> {
         self.last.last_mut()
     }
 
-    pub(super) fn iter(&self) -> impl Iterator<Item = &T> {
+    pub fn iter(&self) -> impl Iterator<Item = &T> {
         self.full.iter().chain([&self.last]).flatten()
     }
 
-    pub(super) fn iter_mut(&mut self) -> impl DoubleEndedIterator<Item = &mut T> {
+    pub fn iter_mut(&mut self) -> impl DoubleEndedIterator<Item = &mut T> {
         self.full.iter_mut().chain([&mut self.last]).flatten()
     }
 
-    pub(super) fn into_items(self) -> impl Iterator<Item = T> {
+    pub fn into_items(self) -> impl Iterator<Item = T> {
         self.full.into_iter().chain([self.last]).flatten()
     }
 
-    pub(super) fn reverse(&mut self) {
+    pub fn reverse(&mut self) {
         let mut items = self.iter_mut();
         while let (Some(first), Some(last)) = (items.next(), items.next_back()) {
             mem::swap(first, last);
@@ -117,7 +117,7 @@ impl<T> ChunkedList<T> {
 
     /// Returns the number of items at the start for which `is_before` is true. All of them must come
     /// before the others.
-    pub(super) fn partition_point(&self, is_before: impl Fn(&T) -> bool) -> usize {
+    pub fn partition_point(&self, is_before: impl Fn(&T) -> bool) -> usize {
         let full_count = self
             .full
             .partition_point(|chunk| chunk.last().is_some_and(&is_before));

@@ -10,12 +10,12 @@ use std::ffi::c_void;
 use lzma_sdk_c_sys::{ISeqInStream, ISeqOutStream};
 
 #[cfg(test)]
-pub(crate) use crate::testing::alloc::alloc;
+pub use crate::testing::alloc::alloc;
 
 #[cfg(any(test, feature = "sdk-9-20", feature = "sdk-16-04"))]
-pub(crate) use adapters::SliceInStream;
-pub(crate) use adapters::VecOutStream;
-pub(crate) use queue::{drain_pending, InputQueue, OutputQueue};
+pub use adapters::SliceInStream;
+pub use adapters::VecOutStream;
+pub use queue::{drain_pending, InputQueue, OutputQueue};
 
 /// Callback pointer types for different SDK versions (input).
 #[cfg(any(feature = "sdk-9-20", feature = "sdk-16-04"))]
@@ -40,13 +40,13 @@ type OutStreamCallbackPtr = lzma_sdk_c_sys::ISeqOutStreamPtr;
 /// The returned pointer is expected to remain valid
 /// for the lifetime of all LZMA SDK operations in the process.
 #[cfg(not(test))]
-pub(crate) fn alloc() -> *mut lzma_sdk_c_sys::ISzAlloc {
+pub fn alloc() -> *mut lzma_sdk_c_sys::ISzAlloc {
     lzma_sdk_c_sys::default_alloc()
 }
 
 /// Ensures that the XZ CRC tables are initialized in the SDK.
 ///
 /// Should be called before any calls to checksum or decode using XZ format.
-pub(crate) fn initialize_xz_crc_tables() {
+pub fn initialize_xz_crc_tables() {
     lzma_sdk_c_sys::initialize_xz_crc_tables()
 }

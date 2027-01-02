@@ -109,14 +109,14 @@ impl ChainedFilter {
 }
 
 /// Filters that pass data on to each other. Without filters the data does not change.
-pub(crate) struct FilterCoder {
+pub struct FilterCoder {
     /// The filters in the order in which data goes through them.
     filters: Vec<ChainedFilter>,
 }
 
 impl FilterCoder {
     /// Creates a chain that encodes with `filters` in the given order.
-    pub(crate) fn encoder(filters: &[Filter]) -> Result<Self> {
+    pub fn encoder(filters: &[Filter]) -> Result<Self> {
         check_count(filters)?;
         Self::new(filters.iter(), BranchMode::Encode)
     }
@@ -135,21 +135,21 @@ impl FilterCoder {
     }
 
     /// Whether every filter passes on all of its input at once, so that a flush can go through.
-    pub(crate) fn supports_sync_flush(&self) -> bool {
+    pub fn supports_sync_flush(&self) -> bool {
         self.filters
             .iter()
             .all(|filter| matches!(filter.converter, Converter::Delta { .. }))
     }
 
     /// Prepares the filters for a new block or stream.
-    pub(crate) fn reset(&mut self) {
+    pub fn reset(&mut self) {
         for filter in &mut self.filters {
             filter.reset();
         }
     }
 
     /// Converts `input` and gives the result to `write`. Returns the number of bytes written.
-    pub(crate) fn push(
+    pub fn push(
         &mut self,
         input: &[u8],
         write: &mut impl FnMut(&[u8]) -> Result<()>,
@@ -161,7 +161,7 @@ impl FilterCoder {
     ///
     /// The last bytes of a filter, which are too few to convert, stay as they are. They still go
     /// through the filters after it.
-    pub(crate) fn finish(&mut self, write: &mut impl FnMut(&[u8]) -> Result<()>) -> Result<usize> {
+    pub fn finish(&mut self, write: &mut impl FnMut(&[u8]) -> Result<()>) -> Result<usize> {
         let mut written = 0;
         let mut filters = self.filters.as_mut_slice();
         while let Some((filter, rest)) = filters.split_first_mut() {
@@ -174,7 +174,7 @@ impl FilterCoder {
 }
 
 /// Checks the number of filters before `LZMA` or `LZMA2`.
-pub(crate) fn check_count(filters: &[Filter]) -> Result<()> {
+pub fn check_count(filters: &[Filter]) -> Result<()> {
     if filters.len() > MAX_FILTERS {
         return Err(invalid_option(
             "filters".to_string(),
@@ -210,7 +210,7 @@ enum DataEnd {
 }
 
 /// Undoes a filter chain after an `LZMA` or `LZMA2` decoder.
-pub(crate) struct FilterDecoder {
+pub struct FilterDecoder {
     chain: FilterCoder,
     /// Output of the decoder before the filters.
     buffer: Vec<u8>,
@@ -222,7 +222,7 @@ pub(crate) struct FilterDecoder {
 
 impl FilterDecoder {
     /// Creates the filters. Returns `None` if the chain is empty.
-    pub(crate) fn new(filters: &[Filter]) -> Result<Option<Self>> {
+    pub fn new(filters: &[Filter]) -> Result<Option<Self>> {
         if filters.is_empty() {
             return Ok(None);
         }
@@ -238,7 +238,7 @@ impl FilterDecoder {
     }
 
     /// Returns the most memory that `count` filters request.
-    pub(crate) fn memory_usage(count: usize) -> u64 {
+    pub fn memory_usage(count: usize) -> u64 {
         if count == 0 {
             return 0;
         }
@@ -247,7 +247,7 @@ impl FilterDecoder {
         (count + 6) as u64 * BUFFER_SIZE as u64 + FILTER_STATES_SIZE
     }
 
-    pub(crate) fn reset(&mut self) {
+    pub fn reset(&mut self) {
         self.chain.reset();
         self.ready.clear();
         self.end = None;
@@ -257,7 +257,7 @@ impl FilterDecoder {
     ///
     /// The bytes that a filter holds back when `decode` fails are lost: without the bytes after them
     /// they cannot be converted.
-    pub(crate) fn decode(
+    pub fn decode(
         &mut self,
         input: &[u8],
         output: &mut [u8],

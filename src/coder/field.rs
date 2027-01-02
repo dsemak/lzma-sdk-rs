@@ -1,33 +1,33 @@
 //! Readers of header fields that may arrive in pieces.
 
 /// Moves one byte from `input`, or returns `None` if it is empty.
-pub(crate) fn take_byte(input: &mut &[u8]) -> Option<u8> {
+pub fn take_byte(input: &mut &[u8]) -> Option<u8> {
     let (byte, rest) = input.split_first()?;
     *input = rest;
     Some(*byte)
 }
 
 /// Collects a field that may arrive in pieces.
-pub(crate) struct FieldBuffer<const N: usize> {
+pub struct FieldBuffer<const N: usize> {
     bytes: [u8; N],
     len: usize,
 }
 
 impl<const N: usize> FieldBuffer<N> {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             bytes: [0; N],
             len: 0,
         }
     }
 
-    pub(crate) fn clear(&mut self) {
+    pub fn clear(&mut self) {
         self.len = 0;
     }
 
     /// Moves bytes from `input` until there are `size` of them, which must be at most `N`. Returns them
     /// if they are complete, and starts a new field with the next call.
-    pub(crate) fn fill(&mut self, input: &mut &[u8], size: usize) -> Option<&[u8]> {
+    pub fn fill(&mut self, input: &mut &[u8], size: usize) -> Option<&[u8]> {
         let count = size.saturating_sub(self.len).min(input.len());
         let (taken, rest) = input.split_at(count);
         for (slot, byte) in self.bytes.iter_mut().skip(self.len).zip(taken) {

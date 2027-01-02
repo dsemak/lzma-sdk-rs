@@ -44,7 +44,7 @@ impl fmt::Display for ParseError {
 
 impl Error for ParseError {}
 
-pub(super) fn parse_chain(input: &str, set: FilterSet) -> Result<Chain, ParseError> {
+pub fn parse_chain(input: &str, set: FilterSet) -> Result<Chain, ParseError> {
     let mut parser = Parser {
         input: input.as_bytes(),
         position: 0,

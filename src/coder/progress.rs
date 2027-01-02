@@ -7,7 +7,7 @@ use crate::LzmaAction;
 
 /// Where the decoder stands after one SDK call.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum StepState {
+pub enum StepState {
     /// The stream has ended.
     Finished,
     /// The stream may end here, but the decoder cannot tell it from a stream that goes on.
@@ -32,17 +32,17 @@ pub(crate) enum StepState {
 }
 
 /// Result of one SDK call.
-pub(crate) struct Step {
+pub struct Step {
     /// Number of bytes of input consumed.
-    pub(crate) consumed: usize,
+    pub consumed: usize,
     /// Number of bytes of output written.
-    pub(crate) written: usize,
-    pub(crate) state: StepState,
+    pub written: usize,
+    pub state: StepState,
 }
 
 /// Progress of a stream across `process` calls.
 #[derive(Default)]
-pub(crate) struct Progress {
+pub struct Progress {
     /// Byte decoded while looking for the end of the stream, not yet given to the caller.
     held: Option<u8>,
     /// First error of the SDK. Its state must not be used again until it is reset, except while
@@ -59,27 +59,27 @@ pub(crate) struct Progress {
 
 impl Progress {
     /// Starts a new stream. With `Some(error)` every call fails until the next reset.
-    pub(crate) fn reset(&mut self, error: Option<Error>) {
+    pub fn reset(&mut self, error: Option<Error>) {
         *self = Self {
             error,
             ..Self::default()
         };
     }
 
-    pub(crate) fn is_finished(&self) -> bool {
+    pub fn is_finished(&self) -> bool {
         self.finished
     }
 
     /// Returns whether the next call can write a byte without decoding.
-    pub(crate) fn has_held_byte(&self) -> bool {
+    pub fn has_held_byte(&self) -> bool {
         self.held.is_some()
     }
 
-    pub(crate) fn total_in(&self) -> u64 {
+    pub fn total_in(&self) -> u64 {
         self.total_in
     }
 
-    pub(crate) fn total_out(&self) -> u64 {
+    pub fn total_out(&self) -> u64 {
         self.total_out
     }
 
@@ -98,7 +98,7 @@ impl Progress {
     /// returns the error.
     ///
     /// The flushing actions are only for encoders and return [`Error::Param`].
-    pub(crate) fn process(
+    pub fn process(
         &mut self,
         input: &[u8],
         output: &mut [u8],

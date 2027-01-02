@@ -298,7 +298,7 @@ fn an_ended_block_frees_the_list_of_its_input() {
     result.unwrap();
     let shared = Arc::clone(&decoder.driver.shared);
     shared.wait_until_unfinished(0);
-    assert_eq!(shared.lock().blocks[0].input.capacity(), 0);
+    assert_eq!(shared.lock().blocks[0].input().capacity(), 0);
 }
 
 #[test]

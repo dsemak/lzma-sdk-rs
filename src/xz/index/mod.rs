@@ -12,5 +12,5 @@ pub use decoder::IndexDecoder;
 pub use file_index::{BlockInfo, FileIndex, StreamInfo};
 pub use file_info::{FileInfoDecoder, FileInfoStatus};
 
-pub(super) use parser::{IndexCheck, Record};
-pub(super) use writer::Index;
+pub use parser::{IndexCheck, Record};
+pub use writer::Index;

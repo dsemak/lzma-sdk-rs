@@ -33,7 +33,7 @@ const CHUNK_BUFFER_SIZE: usize = MAX_PACKED_SIZE + 16;
 const MAX_CHUNK_INPUT: usize = MAX_CHUNK_SIZE + LOOKAHEAD;
 
 /// Returns the most memory that an encoder uses with `props`, without the input queue.
-pub(crate) fn encoder_memory(mut props: lzma_sdk_c_sys::CLzma2EncProps) -> u64 {
+pub fn encoder_memory(mut props: lzma_sdk_c_sys::CLzma2EncProps) -> u64 {
     normalize(&mut props);
     coder::encoder_memory(&props.lzmaProps, MAX_CHUNK_SIZE as u64)
 }
@@ -50,7 +50,7 @@ enum FlushState {
 }
 
 /// Codes `LZMA2` chunks like `Lzma2EncInt_EncodeSubblock` and `Lzma2Enc_EncodeMt1` in `Lzma2Enc.c`.
-pub(crate) struct Lzma2ChunkCoder {
+pub struct Lzma2ChunkCoder {
     /// First byte of the LZMA properties, which holds `lc`, `lp` and `pb`.
     lzma_props: u8,
     /// Size of a block, or `u64::MAX` if the stream is one block.
@@ -70,7 +70,7 @@ pub(crate) struct Lzma2ChunkCoder {
 
 impl Lzma2ChunkCoder {
     /// Creates a coder with its SDK encoder, and returns the property byte that a decoder needs.
-    pub(crate) fn create(
+    pub fn create(
         mut props: lzma_sdk_c_sys::CLzma2EncProps,
         filters: FilterCoder,
     ) -> Result<(LzmaEnc, Self, Lzma2Property)> {
@@ -90,7 +90,7 @@ impl Lzma2ChunkCoder {
     }
 
     /// Makes the next chunk start a new stream. The input queue must be empty.
-    pub(crate) fn restart(&mut self) {
+    pub fn restart(&mut self) {
         self.block_left = self.block_size;
         self.is_block_started = false;
     }
@@ -150,7 +150,7 @@ impl Lzma2ChunkCoder {
 
     /// Changes `lc`, `lp` and `pb` for the chunks that follow. All input must be coded. After an error
     /// the old values stay.
-    pub(crate) fn set_lc_lp_pb(&mut self, enc: &mut LzmaEnc, options: &LzmaOptions) -> Result<()> {
+    pub fn set_lc_lp_pb(&mut self, enc: &mut LzmaEnc, options: &LzmaOptions) -> Result<()> {
         let [lc, lp, pb] = [options.lc().get(), options.lp().get(), options.pb().get()];
         if lc + lp > MAX_LC_LP {
             return Err(Error::Param);

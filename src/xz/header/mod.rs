@@ -130,7 +130,7 @@ impl StreamFooter {
 
 /// Returns the size of the block header that starts with `first`, or `None` if the byte starts the
 /// index.
-pub(super) fn block_header_size(first: u8) -> Option<usize> {
+pub fn block_header_size(first: u8) -> Option<usize> {
     (first != 0).then_some((usize::from(first) + 1) * 4)
 }
 
@@ -237,7 +237,7 @@ impl BlockHeader {
 /// `header` must have the size that [`block_header_size`] returns. The error is [`Error::Unsupported`]
 /// for anything that a later version of the format may define, and for a filter that the selected SDK
 /// version does not have.
-pub(super) fn parse_block_header(header: &[u8], check_id: u8) -> Result<BlockHeader> {
+pub fn parse_block_header(header: &[u8], check_id: u8) -> Result<BlockHeader> {
     let (fields, crc) = header.split_last_chunk::<4>().ok_or(Error::Data)?;
     check_crc(fields, crc)?;
     let &[_, flags, ref fields @ ..] = fields else {
@@ -305,7 +305,7 @@ pub(super) fn parse_block_header(header: &[u8], check_id: u8) -> Result<BlockHea
 }
 
 /// Returns the largest size of the compressed data in a block with a header of `header_size` bytes.
-pub(super) fn max_compressed_size(header_size: u64, check_id: u8) -> u64 {
+pub fn max_compressed_size(header_size: u64, check_id: u8) -> u64 {
     MAX_UNPADDED_SIZE - header_size - check_size(check_id) as u64
 }
 
@@ -355,18 +355,14 @@ fn stream_flags(check: Check) -> [u8; 2] {
     [0, check.id()]
 }
 
-pub(super) fn stream_header(check: Check) -> Vec<u8> {
+pub fn stream_header(check: Check) -> Vec<u8> {
     let flags = stream_flags(check);
     let crc = crate::crc32(&flags).to_le_bytes();
     [&HEADER_MAGIC[..], &flags, &crc].concat()
 }
 
 /// Writes the footer of a stream whose index has `index_size` bytes with its padding and CRC32.
-pub(super) fn write_stream_footer(
-    check: Check,
-    index_size: u64,
-    output: &mut OutputQueue,
-) -> Result<()> {
+pub fn write_stream_footer(check: Check, index_size: u64, output: &mut OutputQueue) -> Result<()> {
     // The footer has the size of the index in units of four bytes, minus one.
     let backward_size = u32::try_from(index_size / 4 - 1).map_err(|_| Error::SizeOverflow)?;
     let mut fields = backward_size.to_le_bytes().to_vec();
@@ -377,14 +373,14 @@ pub(super) fn write_stream_footer(
 }
 
 /// The list of filters in a block header.
-pub(super) struct FilterFlags {
+pub struct FilterFlags {
     count: u8,
     bytes: Vec<u8>,
 }
 
 impl FilterFlags {
     /// Returns the filters of a block header, with LZMA2 as the last one.
-    pub(super) fn new(filters: &[Filter], property: Lzma2Property) -> Self {
+    pub fn new(filters: &[Filter], property: Lzma2Property) -> Self {
         let mut flags = Self::empty();
         for filter in filters {
             flags.push(filter_id(*filter).into(), &filter_properties(*filter));
@@ -411,13 +407,13 @@ impl FilterFlags {
 
 /// Compressed and uncompressed size of a block.
 #[derive(Clone, Copy)]
-pub(super) struct BlockSizes {
-    pub(super) compressed: u64,
-    pub(super) uncompressed: u64,
+pub struct BlockSizes {
+    pub compressed: u64,
+    pub uncompressed: u64,
 }
 
 /// Returns a block header, with the sizes if they are given.
-pub(super) fn block_header(filters: &FilterFlags, sizes: Option<BlockSizes>) -> Vec<u8> {
+pub fn block_header(filters: &FilterFlags, sizes: Option<BlockSizes>) -> Vec<u8> {
     let mut header = vec![0, filters.count - 1];
     if let Some(sizes) = sizes {
         header[1] |= 0xc0;
@@ -433,7 +429,7 @@ pub(super) fn block_header(filters: &FilterFlags, sizes: Option<BlockSizes>) -> 
 }
 
 /// Returns the filter ID of the `.xz` format.
-pub(super) fn filter_id(filter: Filter) -> u8 {
+pub fn filter_id(filter: Filter) -> u8 {
     match filter {
         Filter::Delta { .. } => 3,
         Filter::Branch { filter, .. } => match filter {
@@ -450,7 +446,7 @@ pub(super) fn filter_id(filter: Filter) -> u8 {
 }
 
 /// Returns the filter properties of the `.xz` format. The filter must be valid.
-pub(super) fn filter_properties(filter: Filter) -> Vec<u8> {
+pub fn filter_properties(filter: Filter) -> Vec<u8> {
     match filter {
         Filter::Delta { distance } => vec![(distance - 1) as u8],
         Filter::Branch {

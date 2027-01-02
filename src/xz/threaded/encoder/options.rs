@@ -123,7 +123,7 @@ impl ThreadedOptions {
 }
 
 /// Checks everything about `options` that a worker would find out only later.
-pub(super) fn check_options(options: &XzOptions) -> Result<()> {
+pub fn check_options(options: &XzOptions) -> Result<()> {
     let props = options.to_encoder_props()?;
     FilterCoder::encoder(&props.filters)?;
     check_props(props.lzma2)
@@ -131,14 +131,14 @@ pub(super) fn check_options(options: &XzOptions) -> Result<()> {
 
 /// Most memory that one thread needs.
 #[derive(Clone, Copy, Default)]
-pub(super) struct ThreadMemory {
+pub struct ThreadMemory {
     /// The share of the blocks.
     blocks: u64,
     encoder: u64,
 }
 
 impl ThreadMemory {
-    pub(super) fn new(options: &XzOptions) -> Result<Self> {
+    pub fn new(options: &XzOptions) -> Result<Self> {
         let props = options.to_encoder_props()?;
 
         // The input of a block is freed while its output grows, so a block never needs memory for both.
@@ -152,7 +152,7 @@ impl ThreadMemory {
     }
 
     /// Returns what is enough if the encoder and the blocks can come from different options.
-    pub(super) fn max(self, other: Self) -> Self {
+    pub fn max(self, other: Self) -> Self {
         Self {
             blocks: self.blocks.max(other.blocks),
             encoder: self.encoder.max(other.encoder),
@@ -160,7 +160,7 @@ impl ThreadMemory {
     }
 
     /// Leaves out the blocks.
-    pub(super) fn without_blocks(self) -> Self {
+    pub fn without_blocks(self) -> Self {
         Self { blocks: 0, ..self }
     }
 

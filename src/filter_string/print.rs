@@ -53,7 +53,7 @@ impl Chain {
     }
 }
 
-pub(super) fn print_chain(chain: &Chain, style: Style) -> String {
+pub fn print_chain(chain: &Chain, style: Style) -> String {
     let mut text = String::new();
     for part in chain.parts() {
         let kind = part.kind();

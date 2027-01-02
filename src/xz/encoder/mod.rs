@@ -28,12 +28,12 @@ fn max_chunk_input(block_size: u64) -> u64 {
 }
 
 /// Returns the largest number of bytes that the input queue needs for blocks of `block_size` bytes.
-pub(super) fn max_queued_input(block_size: u64) -> u64 {
+pub fn max_queued_input(block_size: u64) -> u64 {
     coder::max_queued_input(max_chunk_input(block_size))
 }
 
 /// Returns the largest size of a block with `block_size` bytes of input.
-pub(super) fn max_encoded_block(options: &XzOptions, block_size: u64) -> u64 {
+pub fn max_encoded_block(options: &XzOptions, block_size: u64) -> u64 {
     // Data that does not compress grows by 3 bytes for a chunk. No chunk but the last ones is smaller
     // than 32 KiB, unless the LZMA2 blocks are.
     let growth = (block_size >> 12) + 1024;
@@ -59,7 +59,7 @@ fn small_blocks_growth(_options: &XzOptions, _block_size: u64) -> u64 {
 }
 
 /// Returns the most memory that [`Encoder`] uses with `options`, without the index.
-pub(super) fn memory_usage(options: &XzOptions) -> Result<u64> {
+pub fn memory_usage(options: &XzOptions) -> Result<u64> {
     let props = options.to_encoder_props()?;
     let memory = encoder_memory(props.lzma2) + max_queued_input(props.block_size);
     if !props.has_sizes_in_header {
@@ -92,11 +92,11 @@ enum HeaderMode {
 }
 
 /// What the output of an encoder from [`Encoder::for_single_blocks`] does not have.
-pub(super) struct BlockEnds {
+pub struct BlockEnds {
     /// Header that goes before the output.
-    pub(super) header: Vec<u8>,
+    pub header: Vec<u8>,
     /// Index with only this block.
-    pub(super) index: Index,
+    pub index: Index,
 }
 
 /// Codes a stream like `XzEnc_Encode` in `XzEnc.c`.

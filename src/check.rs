@@ -1,7 +1,7 @@
 //! Integrity checks of the `.xz` format, which decoders of the other formats also report.
 
 /// Largest check ID that fits in the stream flags.
-pub(crate) const MAX_CHECK_ID: u8 = 15;
+pub const MAX_CHECK_ID: u8 = 15;
 
 /// Integrity check used by the `XZ` container.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,7 +47,7 @@ impl Check {
 
 /// Returns the size of the check with the number `id` in the stream flags. Reserved checks also have a
 /// fixed size.
-pub(crate) fn check_size(id: u8) -> usize {
+pub fn check_size(id: u8) -> usize {
     match id {
         0 => 0,
         1..=3 => 4,

@@ -5,10 +5,10 @@ use crate::coder::{Step, StepState};
 use crate::lzma::EndMarkerMode;
 use crate::testing::alloc::with_allocations;
 use crate::testing::filters::{
-    encode_lzma, filter_one_by_one, lzma2_options, lzma_options, ARM, CHAINS, DELTA, IA64, X86,
-    X86_WITH_OFFSET,
+    encode_lzma, filter_one_by_one, lzma2_options, lzma_options, supported_filters, ARM, CHAINS,
+    DELTA, IA64, X86, X86_WITH_OFFSET,
 };
-use crate::testing::{code, decode_until_error, supported_filters};
+use crate::testing::{code, decode_until_error};
 use crate::{
     BranchFilter, Encoder, Error, Filter, Lzma2Decoder, Lzma2Encoder, LzmaProps, RawDecoder,
     RawEncoder, Result, XzOptions,

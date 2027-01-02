@@ -10,30 +10,30 @@ use crate::xz::threaded::segments::Segments;
 use crate::XzOptions;
 
 /// A complete block.
-pub(super) struct FinishedBlock {
-    pub(super) data: Segments,
+pub struct FinishedBlock {
+    pub data: Segments,
     /// Index with only this block.
-    pub(super) index: Index,
+    pub index: Index,
 }
 
-pub(super) struct Block {
+pub struct Block {
     options: Arc<XzOptions>,
     /// A block leaves the queue when it is finished and the caller gets to it.
     finished: Option<FinishedBlock>,
 }
 
-pub(super) type Shared = queue::Shared<Block>;
+pub type Shared = queue::Shared<Block>;
 
 /// What the caller waits for.
 #[derive(Clone, Copy)]
-pub(super) struct Wanted {
+pub struct Wanted {
     /// The start of a new block.
-    pub(super) new_block: bool,
+    pub new_block: bool,
     /// The next block of the output.
-    pub(super) output: bool,
+    pub output: bool,
 }
 
-pub(super) enum Waited {
+pub enum Waited {
     Ready,
     TimedOut,
     /// The workers cannot do what the caller waits for before the caller takes output.
@@ -42,10 +42,10 @@ pub(super) enum Waited {
 
 /// How many blocks there may be.
 #[derive(Clone, Copy)]
-pub(super) struct Room {
-    pub(super) threads: usize,
+pub struct Room {
+    pub threads: usize,
     /// Number of blocks that the caller has taken from the queue and still keeps in memory.
-    pub(super) draining: usize,
+    pub draining: usize,
 }
 
 impl Room {
@@ -72,7 +72,7 @@ fn is_first_finished(state: &State<Block, ()>) -> bool {
 impl Shared {
     /// Starts a new block if there is room for it. Returns the number of unfinished blocks then, which
     /// is the number of workers needed.
-    pub(super) fn add_block(&self, options: &Arc<XzOptions>, room: Room) -> Result<Option<usize>> {
+    pub fn add_block(&self, options: &Arc<XzOptions>, room: Room) -> Result<Option<usize>> {
         let mut state = self.lock();
         state.check()?;
         if !room.has_block(&state) {
@@ -87,7 +87,7 @@ impl Shared {
     }
 
     /// Takes the next block of the stream from the queue if it is finished.
-    pub(super) fn take_finished(&self) -> Result<Option<FinishedBlock>> {
+    pub fn take_finished(&self) -> Result<Option<FinishedBlock>> {
         let mut state = self.lock();
         state.check()?;
         if !is_first_finished(&state) {
@@ -97,7 +97,7 @@ impl Shared {
     }
 
     /// Waits until something that the caller wants is there. Returns the error of a worker at once.
-    pub(super) fn wait_for_work(
+    pub fn wait_for_work(
         &self,
         wanted: Wanted,
         room: Room,
@@ -117,11 +117,11 @@ impl Shared {
     }
 
     /// Waits for a block that no worker has taken. Returns `None` if the worker must exit.
-    pub(super) fn take_options(&self) -> Option<(u64, Arc<XzOptions>)> {
+    pub fn take_options(&self) -> Option<(u64, Arc<XzOptions>)> {
         self.take_block(|block| Arc::clone(&block.options))
     }
 
-    pub(super) fn finish_block(&self, number: u64, finished: FinishedBlock) {
+    pub fn finish_block(&self, number: u64, finished: FinishedBlock) {
         let mut state = self.lock();
         if let Some(block) = state.block(number) {
             block.data.finished = Some(finished);
@@ -134,15 +134,15 @@ impl Shared {
 #[cfg(test)]
 impl Shared {
     /// Waits until all blocks in the queue are finished.
-    pub(super) fn wait_until_finished(&self) {
+    pub fn wait_until_finished(&self) {
         self.wait_for(|state| unfinished(state) == 0);
     }
 
     /// Returns the memory for the data of all blocks in the queue.
-    pub(super) fn data_capacity(&self) -> usize {
+    pub fn data_capacity(&self) -> usize {
         let state = self.lock();
         let capacities = state.blocks.iter().map(|block| {
-            let input: usize = block.input.iter().map(Vec::capacity).sum();
+            let input: usize = block.input().iter().map(Vec::capacity).sum();
             let finished = block.data.finished.iter();
             input + finished.map(|block| block.data.capacity()).sum::<usize>()
         });

@@ -16,13 +16,13 @@ use crate::{Filter, Lzma2Options, Preset};
 use super::{encoder, Check};
 
 /// Encoder options with all automatic values filled in.
-pub(super) struct EncoderProps {
-    pub(super) lzma2: lzma_sdk_c_sys::CLzma2EncProps,
-    pub(super) check: Check,
-    pub(super) filters: Vec<Filter>,
+pub struct EncoderProps {
+    pub lzma2: lzma_sdk_c_sys::CLzma2EncProps,
+    pub check: Check,
+    pub filters: Vec<Filter>,
     /// Number of input bytes in a block, or `u64::MAX` if the stream is one block.
-    pub(super) block_size: u64,
-    pub(super) has_sizes_in_header: bool,
+    pub block_size: u64,
+    pub has_sizes_in_header: bool,
 }
 
 /// High-level `XZ` encoder options.

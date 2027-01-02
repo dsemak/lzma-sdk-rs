@@ -105,16 +105,16 @@ impl Position {
 }
 
 /// A stream in [`FileIndex`].
-pub(super) struct StreamEntry {
+pub struct StreamEntry {
     start: Position,
-    pub(super) totals: BlockTotals,
-    pub(super) padding: u64,
-    pub(super) check_id: Option<u8>,
+    pub totals: BlockTotals,
+    padding: u64,
+    check_id: Option<u8>,
     blocks: ChunkedList<BlockEnd>,
 }
 
 impl StreamEntry {
-    pub(super) fn new() -> Self {
+    pub fn new() -> Self {
         Self::at(Position::default())
     }
 
@@ -128,6 +128,12 @@ impl StreamEntry {
         }
     }
 
+    /// Sets what the index of the stream does not tell.
+    pub fn set_check_and_padding(&mut self, check_id: Option<u8>, padding: u64) {
+        self.check_id = check_id;
+        self.padding = padding;
+    }
+
     fn end(&self) -> Position {
         self.start.after(&self.totals, self.padding)
     }
@@ -136,7 +142,7 @@ impl StreamEntry {
     /// nothing has changed.
     ///
     /// `expected` is the number of blocks that follow with this one, or 0 if it is not known.
-    pub(super) fn add_block(&mut self, block: Record, expected: u64) -> Result<()> {
+    pub fn add_block(&mut self, block: Record, expected: u64) -> Result<()> {
         let totals = self.totals_with(block)?;
         let end = BlockEnd {
             unpadded: self.totals.blocks_size + block.unpadded_size,
@@ -213,7 +219,7 @@ fn record_between(start: BlockEnd, end: BlockEnd) -> Record {
 }
 
 /// Returns the most memory that a decoder needs for an index with these numbers.
-pub(super) fn index_memory(stream_count: u64, block_count: u64) -> u64 {
+pub fn index_memory(stream_count: u64, block_count: u64) -> u64 {
     ChunkedList::<StreamEntry>::memory_usage(stream_count)
         .saturating_add(ChunkedList::<StreamEntry>::spare_memory(stream_count))
         .saturating_add(ChunkedList::<BlockEnd>::memory_usage(block_count))

@@ -7,7 +7,7 @@ use super::{Error, LzmaAction, Result};
 /// Passes `input` through an encoder or a decoder with buffers of the given sizes.
 ///
 /// `process` returns the result of the call and whether the stream is finished.
-pub(crate) fn run_stream(
+pub fn run_stream(
     input: &[u8],
     input_len: usize,
     output_len: usize,
@@ -40,7 +40,7 @@ pub(crate) fn run_stream(
 ///
 /// `process` returns the result of the call, the totals of input and output, and whether the stream is
 /// finished.
-pub(crate) fn encode_in_pieces(
+pub fn encode_in_pieces(
     input: &[u8],
     input_len: usize,
     output_len: usize,
@@ -61,7 +61,7 @@ pub(crate) fn encode_in_pieces(
 }
 
 /// Like [`run_stream`], but for a stream that ends with an error.
-pub(crate) fn decode_until_error(
+pub fn decode_until_error(
     input: &[u8],
     input_len: usize,
     output_len: usize,

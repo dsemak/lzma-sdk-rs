@@ -9,7 +9,7 @@ use crate::{Filter, Lzma2Options, Lzma2Property, LzmaAction};
 use super::chunk_coder::{encoder_memory, Lzma2ChunkCoder};
 
 /// Returns the most memory that [`Encoder`] uses with `props`.
-pub(super) fn memory_usage(props: lzma_sdk_c_sys::CLzma2EncProps) -> u64 {
+pub fn memory_usage(props: lzma_sdk_c_sys::CLzma2EncProps) -> u64 {
     encoder_memory(props) + max_queued_input(Lzma2ChunkCoder::MAX_INPUT as u64)
 }
 
@@ -168,7 +168,7 @@ impl fmt::Debug for Encoder {
 }
 
 /// Checks that `new` can replace `old` in the middle of an `LZMA2` stream.
-pub(crate) fn check_only_lc_lp_pb_differ(old: &Lzma2Options, new: &Lzma2Options) -> Result<()> {
+pub fn check_only_lc_lp_pb_differ(old: &Lzma2Options, new: &Lzma2Options) -> Result<()> {
     if new.differs_only_in_lc_lp_pb(old) {
         return Ok(());
     }

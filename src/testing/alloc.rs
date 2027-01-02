@@ -23,7 +23,7 @@ thread_local! {
 }
 
 /// Counts the memory of the threads that use it.
-pub(crate) struct Meter {
+pub struct Meter {
     /// Memory in use since the start of the measurement. Freeing older memory can make it negative.
     used_size: AtomicIsize,
     max_used_size: AtomicIsize,
@@ -38,19 +38,19 @@ impl Meter {
     }
 
     /// Returns the memory in use now.
-    pub(crate) fn used_size(&self) -> u64 {
+    pub fn used_size(&self) -> u64 {
         let used = self.used_size.load(Ordering::Relaxed);
         used.max(0).unsigned_abs() as u64
     }
 
     /// Counts the memory of this thread from now on.
-    pub(crate) fn join(&'static self) {
+    pub fn join(&'static self) {
         METER.set(Some(self));
     }
 }
 
 /// Returns the meter of the measurement that runs on this thread.
-pub(crate) fn current_meter() -> Option<&'static Meter> {
+pub fn current_meter() -> Option<&'static Meter> {
     METER.get()
 }
 
@@ -83,7 +83,7 @@ fn add_used_size(size: isize) {
 
 /// Runs `action` and returns the most memory that was used at one time for it, in Rust and in the SDK.
 /// This counts the current thread and all that join its meter.
-pub(crate) fn measure_memory<T>(action: impl FnOnce() -> T) -> (T, u64) {
+pub fn measure_memory<T>(action: impl FnOnce() -> T) -> (T, u64) {
     let (result, meter) = run_with_meter(action);
     let used = meter.max_used_size.load(Ordering::Relaxed);
     (result, used.unsigned_abs() as u64)
@@ -91,7 +91,7 @@ pub(crate) fn measure_memory<T>(action: impl FnOnce() -> T) -> (T, u64) {
 
 /// Runs `action` and returns the size of the SDK allocations that it made and did not free.
 #[cfg(not(feature = "sdk-9-20"))]
-pub(crate) fn sdk_memory_left<T>(action: impl FnOnce() -> T) -> (T, usize) {
+pub fn sdk_memory_left<T>(action: impl FnOnce() -> T) -> (T, usize) {
     let (result, meter) = run_with_meter(action);
     let allocations = meter.sdk_allocations.lock();
     let allocations = allocations.unwrap_or_else(PoisonError::into_inner);
@@ -117,18 +117,18 @@ static ALLOC: lzma_sdk_c_sys::ISzAlloc = lzma_sdk_c_sys::ISzAlloc {
 };
 
 /// Returns the default allocator with a switch to make it fail.
-pub(crate) fn alloc() -> *mut lzma_sdk_c_sys::ISzAlloc {
+pub fn alloc() -> *mut lzma_sdk_c_sys::ISzAlloc {
     (&raw const ALLOC).cast_mut()
 }
 
 /// Runs `action` while every SDK allocation and filter buffer on this thread fails.
-pub(crate) fn without_memory<T>(action: impl FnOnce() -> T) -> T {
+pub fn without_memory<T>(action: impl FnOnce() -> T) -> T {
     with_allocations(0, action)
 }
 
 /// Runs `action` while SDK allocations and filter buffers on this thread fail after the first `count`
 /// ones.
-pub(crate) fn with_allocations<T>(count: usize, action: impl FnOnce() -> T) -> T {
+pub fn with_allocations<T>(count: usize, action: impl FnOnce() -> T) -> T {
     limit_allocations(count);
     let result = action();
     ALLOCATIONS_LEFT.set(usize::MAX);
@@ -136,13 +136,13 @@ pub(crate) fn with_allocations<T>(count: usize, action: impl FnOnce() -> T) -> T
 }
 
 /// Makes SDK allocations and buffers on this thread fail after the first `count` ones.
-pub(crate) fn limit_allocations(count: usize) {
+pub fn limit_allocations(count: usize) {
     ALLOCATIONS_LEFT.set(count);
 }
 
 /// Runs `action` while SDK allocations of `size` bytes or more fail on this thread.
 /// [`allocated_size`] counts them as if they had not failed.
-pub(crate) fn refuse_large_allocations<T>(size: usize, action: impl FnOnce() -> T) -> T {
+pub fn refuse_large_allocations<T>(size: usize, action: impl FnOnce() -> T) -> T {
     REFUSED_SIZE.set(size);
     let result = action();
     REFUSED_SIZE.set(usize::MAX);
@@ -150,12 +150,12 @@ pub(crate) fn refuse_large_allocations<T>(size: usize, action: impl FnOnce() -> 
 }
 
 /// Returns the size of all SDK allocations that this thread has made. Freed memory still counts.
-pub(crate) fn allocated_size() -> usize {
+pub fn allocated_size() -> usize {
     ALLOCATED_SIZE.get()
 }
 
 /// Counts an allocation and returns whether it may succeed.
-pub(crate) fn take_allocation() -> bool {
+pub fn take_allocation() -> bool {
     let left = ALLOCATIONS_LEFT.get().checked_sub(1);
     ALLOCATIONS_LEFT.set(left.unwrap_or(0));
     left.is_some()

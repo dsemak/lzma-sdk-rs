@@ -4,23 +4,23 @@ use crate::error::{Error, Result};
 use crate::xz::format::{integer_len, MAX_SIZE, STREAM_HEADER_SIZE};
 
 /// Largest index size that fits in the footer.
-pub(super) const MAX_INDEX_SIZE: u64 = 1 << 34;
+pub const MAX_INDEX_SIZE: u64 = 1 << 34;
 
 /// Number and sizes of the blocks in an index.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct BlockTotals {
-    pub(super) count: u64,
+pub struct BlockTotals {
+    pub count: u64,
     /// Size of all blocks with their padding.
-    pub(super) blocks_size: u64,
-    pub(super) uncompressed_size: u64,
+    pub blocks_size: u64,
+    pub uncompressed_size: u64,
     /// Encoded size of the records.
-    pub(super) records_size: u64,
+    pub records_size: u64,
 }
 
 impl BlockTotals {
     /// Returns the totals of one block. `unpadded_size` is its size from the header to the check,
     /// without the padding.
-    pub(super) fn of_block(unpadded_size: u64, uncompressed_size: u64) -> Result<Self> {
+    pub fn of_block(unpadded_size: u64, uncompressed_size: u64) -> Result<Self> {
         let blocks_size = unpadded_size
             .checked_next_multiple_of(4)
             .ok_or(Error::SizeOverflow)?;
@@ -33,7 +33,7 @@ impl BlockTotals {
     }
 
     /// Adds `other` and checks the limits of the format. After an error nothing has changed.
-    pub(super) fn add(&mut self, other: &Self) -> Result<()> {
+    pub fn add(&mut self, other: &Self) -> Result<()> {
         let blocks_size = self.blocks_size.checked_add(other.blocks_size);
         let sum = Self {
             count: self.count + other.count,
@@ -57,12 +57,12 @@ impl BlockTotals {
     }
 
     /// Returns the size of the index with padding and CRC32.
-    pub(super) fn index_field_size(&self) -> u64 {
+    pub fn index_field_size(&self) -> u64 {
         self.index_size().next_multiple_of(4) + 4
     }
 
     /// Returns the size of the stream from its header to its footer.
-    pub(super) fn stream_size(&self) -> u64 {
+    pub fn stream_size(&self) -> u64 {
         2 * STREAM_HEADER_SIZE as u64 + self.blocks_size + self.index_field_size()
     }
 }

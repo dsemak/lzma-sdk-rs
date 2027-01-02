@@ -12,16 +12,16 @@ use std::fmt;
 
 use crate::error::{Error, Result};
 
-pub(crate) use action_rules::{Call, CallState};
-pub(crate) use chunk::{Chunk, ChunkCoder, ChunkEncoder, Taken};
-pub(crate) use field::{take_byte, FieldBuffer};
-pub(crate) use filter_chain::{check_count, FilterCoder, FilterDecoder};
-pub(crate) use lzma_enc::{encoder_memory, max_queued_input, LzmaEnc, LOOKAHEAD};
-pub(crate) use memory::{check_memory_limit, BASE_MEMORY};
-pub(crate) use progress::{Progress, Step, StepState};
+pub use action_rules::{Call, CallState};
+pub use chunk::{Chunk, ChunkCoder, ChunkEncoder, Taken};
+pub use field::{take_byte, FieldBuffer};
+pub use filter_chain::{check_count, FilterCoder, FilterDecoder};
+pub use lzma_enc::{encoder_memory, max_queued_input, LzmaEnc, LOOKAHEAD};
+pub use memory::{check_memory_limit, BASE_MEMORY};
+pub use progress::{Progress, Step, StepState};
 
 /// Makes room in `buffer` for exactly `additional` more items, or returns [`Error::Mem`].
-pub(crate) fn reserve_exact<T>(buffer: &mut Vec<T>, additional: usize) -> Result<()> {
+pub fn reserve_exact<T>(buffer: &mut Vec<T>, additional: usize) -> Result<()> {
     let is_reserved = buffer.try_reserve_exact(additional).is_ok();
     #[cfg(test)]
     let is_reserved = is_reserved && crate::testing::alloc::take_allocation();
@@ -32,7 +32,7 @@ pub(crate) fn reserve_exact<T>(buffer: &mut Vec<T>, additional: usize) -> Result
 }
 
 /// Writes the state of an encoder or a decoder for `Debug`, without its buffers.
-pub(crate) fn fmt_coder(
+pub fn fmt_coder(
     formatter: &mut fmt::Formatter<'_>,
     name: &str,
     (total_in, total_out): (u64, u64),

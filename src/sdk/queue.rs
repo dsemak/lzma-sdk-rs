@@ -21,7 +21,7 @@ use super::{InStreamCallbackPtr, OutStreamCallbackPtr};
 /// # Returns
 ///
 /// The number of bytes drained from the pending bytes.
-pub(crate) fn drain_pending(pending: &[u8], offset: &mut usize, output: &mut [u8]) -> usize {
+pub fn drain_pending(pending: &[u8], offset: &mut usize, output: &mut [u8]) -> usize {
     let available = pending.len().saturating_sub(*offset);
     let to_write = available.min(output.len());
     if to_write != 0 {
@@ -33,7 +33,7 @@ pub(crate) fn drain_pending(pending: &[u8], offset: &mut usize, output: &mut [u8
 
 /// Input that was accepted from the caller and not yet read by the SDK.
 #[repr(C)]
-pub(crate) struct InputQueue {
+pub struct InputQueue {
     /// Must stay the first field: the callback gets a pointer to it.
     vtable: ISeqInStream,
     data: Vec<u8>,
@@ -45,7 +45,7 @@ pub(crate) struct InputQueue {
 }
 
 impl InputQueue {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             vtable: ISeqInStream {
                 Read: Some(input_queue_read),
@@ -57,7 +57,7 @@ impl InputQueue {
         }
     }
 
-    pub(crate) fn push(&mut self, bytes: &[u8]) -> Result<()> {
+    pub fn push(&mut self, bytes: &[u8]) -> Result<()> {
         if bytes.is_empty() {
             return Ok(());
         }
@@ -69,33 +69,33 @@ impl InputQueue {
     }
 
     /// Makes room for `size` bytes, so that the queue does not grow while it holds no more.
-    pub(crate) fn reserve(&mut self, size: usize) -> Result<()> {
+    pub fn reserve(&mut self, size: usize) -> Result<()> {
         self.data.try_reserve_exact(size).map_err(|_| Error::Mem)
     }
 
     /// Makes the SDK see the end of the data after `limit` more bytes.
-    pub(crate) fn set_limit(&mut self, limit: u64) {
+    pub fn set_limit(&mut self, limit: u64) {
         self.limit = limit;
     }
 
     /// Makes the SDK see the end of the data after the bytes in the queue.
-    pub(crate) fn end(&mut self) {
+    pub fn end(&mut self) {
         self.is_ended = true;
     }
 
     /// Lets more data follow after [`Self::end`].
-    pub(crate) fn restart(&mut self) {
+    pub fn restart(&mut self) {
         self.is_ended = false;
     }
 
     /// Frees the memory of the queue.
-    pub(crate) fn clear(&mut self) {
+    pub fn clear(&mut self) {
         self.data = Vec::new();
         self.offset = 0;
     }
 
     #[cfg(test)]
-    pub(crate) fn capacity(&self) -> usize {
+    pub fn capacity(&self) -> usize {
         self.data.capacity()
     }
 
@@ -149,7 +149,7 @@ unsafe extern "C" fn input_queue_read(
 
 /// Encoded output that waits for room in the caller's buffer.
 #[repr(C)]
-pub(crate) struct OutputQueue {
+pub struct OutputQueue {
     /// Must stay the first field: the callback gets a pointer to it.
     vtable: ISeqOutStream,
     data: Vec<u8>,
@@ -160,11 +160,11 @@ pub(crate) struct OutputQueue {
     is_out_of_memory: bool,
     /// Makes every write fail as if there was no memory.
     #[cfg(test)]
-    pub(crate) fails: bool,
+    pub fails: bool,
 }
 
 impl OutputQueue {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             vtable: ISeqOutStream {
                 Write: Some(output_queue_write),
@@ -178,7 +178,7 @@ impl OutputQueue {
         }
     }
 
-    pub(crate) fn push(&mut self, bytes: &[u8]) -> Result<()> {
+    pub fn push(&mut self, bytes: &[u8]) -> Result<()> {
         self.reserve(bytes.len())?;
         self.data.extend_from_slice(bytes);
         Ok(())
@@ -198,7 +198,7 @@ impl OutputQueue {
     /// Keeps back all bytes that are pushed until [`Self::release`]. The queue must be empty.
     ///
     /// `header_room` is the largest size of the header that goes before them.
-    pub(crate) fn hold(&mut self, header_room: usize) -> Result<()> {
+    pub fn hold(&mut self, header_room: usize) -> Result<()> {
         debug_assert!(self.data.is_empty());
         self.reserve(header_room)?;
         self.data.resize(header_room, 0);
@@ -207,7 +207,7 @@ impl OutputQueue {
     }
 
     /// Puts `header` before the bytes kept back and lets the caller have them.
-    pub(crate) fn release(&mut self, header: &[u8]) {
+    pub fn release(&mut self, header: &[u8]) {
         if let Some(header_room) = self.header_room.take() {
             self.offset = header_room - header.len();
             self.data[self.offset..header_room].copy_from_slice(header);
@@ -215,7 +215,7 @@ impl OutputQueue {
     }
 
     /// Moves bytes to `output` and returns their number.
-    pub(crate) fn drain(&mut self, output: &mut [u8]) -> usize {
+    pub fn drain(&mut self, output: &mut [u8]) -> usize {
         if self.is_empty() {
             return 0;
         }
@@ -228,30 +228,30 @@ impl OutputQueue {
     }
 
     /// Whether there are no bytes for the caller. Bytes that are kept back do not count.
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.header_room.is_some() || self.offset == self.data.len()
     }
 
     /// Returns the number of bytes in the queue, with the ones that are kept back.
-    pub(crate) fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         self.data.len() - self.offset
     }
 
     /// Whether a write has failed because there was no memory for it. The SDK only reports that the
     /// write has failed.
-    pub(crate) fn is_out_of_memory(&self) -> bool {
+    pub fn is_out_of_memory(&self) -> bool {
         self.is_out_of_memory
     }
 
     /// Frees the memory of the queue.
-    pub(crate) fn clear(&mut self) {
+    pub fn clear(&mut self) {
         self.data = Vec::new();
         self.offset = 0;
         self.header_room = None;
     }
 
     #[cfg(test)]
-    pub(crate) fn capacity(&self) -> usize {
+    pub fn capacity(&self) -> usize {
         self.data.capacity()
     }
 }

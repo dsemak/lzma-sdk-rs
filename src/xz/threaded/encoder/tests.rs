@@ -11,9 +11,10 @@ use crate::lzma2::encoder_memory;
 use crate::testing::alloc::{
     allocated_size, limit_allocations, refuse_large_allocations, with_allocations,
 };
-use crate::testing::{branch_heavy_data, mixed, noise, run_stream, supported_filters, text};
+use crate::testing::filters::supported_filters;
+use crate::testing::{branch_heavy_data, mixed, noise, run_stream, text};
 use crate::xz::encoder::max_queued_input;
-use crate::xz::threaded::testing::{self, BlockHook, Gate, OpenOnDrop};
+use crate::xz::threaded::testing::{self, BlockHook, OpenOnDrop};
 use crate::xz::Check;
 use crate::{
     Decoder, Encoder, Error, Filter, Lzma2Options, LzmaAction, LzmaOptions, LzmaOptionsBuilder,
@@ -809,15 +810,13 @@ fn a_worker_error_during_a_flush_does_not_look_like_the_end() {
 #[test]
 fn a_worker_error_stops_the_others_before_the_caller_sees_it() {
     let mut encoder = new_encoder(&options_with(1000), 2);
-    let gate = Arc::new(Gate::default());
-    let worker_gate = Arc::clone(&gate);
+    let (wait, _gate) = testing::hold_blocks(|_| true);
     encoder.hook = Some(Arc::new(move |number| {
         if number == 1 {
             resume_unwind(Box::new(()));
         }
-        worker_gate.wait();
+        wait(number);
     }));
-    let _gate = OpenOnDrop(gate);
 
     let result = encoder.process(&[7; 1500], &mut [], LzmaAction::Run);
     assert_eq!(result, Ok((1500, 0)));

@@ -38,7 +38,7 @@ enum Stage {
 }
 
 /// Why [`Container::next`] has returned.
-pub(super) enum Event {
+pub enum Event {
     /// A block header has been read. The next call returns this again until the block is started or
     /// taken.
     Block,
@@ -49,7 +49,7 @@ pub(super) enum Event {
 }
 
 /// The parser of the streams.
-pub(super) struct Container {
+pub struct Container {
     stage: Stage,
     /// The header or footer that is being read.
     field: FieldBuffer<MAX_BLOCK_HEADER_SIZE>,
@@ -61,7 +61,7 @@ pub(super) struct Container {
 }
 
 impl Container {
-    pub(super) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             stage: Stage::StreamHeader { is_first: true },
             field: FieldBuffer::new(),
@@ -72,14 +72,14 @@ impl Container {
         }
     }
 
-    pub(super) fn reset(&mut self) {
+    pub fn reset(&mut self) {
         self.stage = Stage::StreamHeader { is_first: true };
         self.field.clear();
         self.flags = None;
         self.notice = None;
     }
 
-    pub(super) fn memory_usage(&self) -> u64 {
+    pub fn memory_usage(&self) -> u64 {
         match &self.stage {
             Stage::BlockStart(header) => required_memory(header),
             _ => BASE_MEMORY + self.data.memory_usage(),
@@ -87,21 +87,21 @@ impl Container {
     }
 
     /// Returns the memory of the last block that [`Self::start_block`] has prepared.
-    pub(super) fn data_memory_usage(&self) -> u64 {
+    pub fn data_memory_usage(&self) -> u64 {
         self.data.memory_usage()
     }
 
     /// Returns why the last call of [`Self::next`] has stopped after a stream header.
-    pub(super) fn notice(&self) -> Option<CheckNotice> {
+    pub fn notice(&self) -> Option<CheckNotice> {
         self.notice
     }
 
-    pub(super) fn clear_notice(&mut self) {
+    pub fn clear_notice(&mut self) {
         self.notice = None;
     }
 
     /// Returns the check ID of the last stream header.
-    pub(super) fn check_id(&self) -> Option<u8> {
+    pub fn check_id(&self) -> Option<u8> {
         self.flags.map(|flags| flags.check_id())
     }
 
@@ -109,7 +109,7 @@ impl Container {
     ///
     /// Moves `input` to the bytes that are left. `written` is the number of bytes in `output`, and the
     /// call adds to it.
-    pub(super) fn next(
+    pub fn next(
         &mut self,
         options: &DecoderOptions,
         input: &mut &[u8],
@@ -139,7 +139,7 @@ impl Container {
     }
 
     /// Returns the header after [`Event::Block`], until the block is started or taken.
-    pub(super) fn block_header(&self) -> Option<&BlockHeader> {
+    pub fn block_header(&self) -> Option<&BlockHeader> {
         match &self.stage {
             Stage::BlockStart(header) => Some(header),
             _ => None,
@@ -147,10 +147,7 @@ impl Container {
     }
 
     /// Prepares to decode the block with [`Self::next`]. After an error the header is still there.
-    pub(super) fn start_block(
-        &mut self,
-        options: &DecoderOptions,
-    ) -> std::result::Result<(), StepState> {
+    pub fn start_block(&mut self, options: &DecoderOptions) -> std::result::Result<(), StepState> {
         let Stage::BlockStart(header) = &self.stage else {
             return Ok(());
         };
@@ -164,13 +161,13 @@ impl Container {
 
     /// Frees the memory of the last block that [`Self::start_block`] has prepared. The block must have
     /// ended.
-    pub(super) fn free_data(&mut self) {
+    pub fn free_data(&mut self) {
         self.data = DataDecoder::new();
     }
 
     /// Hands the block to the caller, who decodes the data after the header and then calls
     /// [`Self::add_block`].
-    pub(super) fn take_block(&mut self) -> Option<BlockHeader> {
+    pub fn take_block(&mut self) -> Option<BlockHeader> {
         self.block_header()?;
         match mem::replace(&mut self.stage, Stage::BlockOrIndex) {
             Stage::BlockStart(header) => Some(header),
@@ -179,12 +176,12 @@ impl Container {
     }
 
     /// Adds a block that the caller has decoded. The order must be that of the file.
-    pub(super) fn add_block(&mut self, block: Record) -> Result<()> {
+    pub fn add_block(&mut self, block: Record) -> Result<()> {
         self.index.add_block(block)
     }
 
     /// Returns whether the index comes next or has been started. All blocks must have been added then.
-    pub(super) fn is_at_index(&self) -> bool {
+    pub fn is_at_index(&self) -> bool {
         matches!(self.stage, Stage::Index)
     }
 
@@ -280,6 +277,6 @@ impl Container {
 }
 
 /// Returns the memory that a [`Decoder`](super::Decoder) needs for a block with this header.
-pub(super) fn required_memory(header: &BlockHeader) -> u64 {
+pub fn required_memory(header: &BlockHeader) -> u64 {
     BASE_MEMORY + DataDecoder::required_memory(header)
 }

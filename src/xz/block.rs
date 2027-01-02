@@ -18,7 +18,7 @@ use super::Check;
 const MAX_CHECK_SIZE: usize = 64;
 
 /// Decodes the compressed data of a block. It keeps its memory for the next block.
-pub(super) struct DataDecoder {
+pub struct DataDecoder {
     lzma2: SdkDecoder,
     filters: Option<FilterDecoder>,
     /// The list for which `filters` was made.
@@ -28,7 +28,7 @@ pub(super) struct DataDecoder {
 
 impl DataDecoder {
     /// Creates a decoder that has not allocated any memory.
-    pub(super) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             lzma2: SdkDecoder::new(),
             filters: None,
@@ -38,12 +38,12 @@ impl DataDecoder {
     }
 
     /// Returns the most memory that a decoder needs for the block with this header.
-    pub(super) fn required_memory(header: &BlockHeader) -> u64 {
+    pub fn required_memory(header: &BlockHeader) -> u64 {
         decoder_memory(header.dict_size()) + FilterDecoder::memory_usage(header.filters().len())
     }
 
     /// Returns the memory that the decoder holds, as [`Self::required_memory`] counts it.
-    pub(super) fn memory_usage(&self) -> u64 {
+    pub fn memory_usage(&self) -> u64 {
         self.memory_usage
     }
 
@@ -86,7 +86,7 @@ enum Phase {
 }
 
 /// The state of a block after its header.
-pub(super) struct BlockDecoder {
+pub struct BlockDecoder {
     phase: Phase,
     header_size: u64,
     /// Sizes from the header.
@@ -106,7 +106,7 @@ impl BlockDecoder {
     /// Starts a block and prepares `data` for it.
     ///
     /// The check is not verified if `is_check_ignored` is set or the stream has a reserved check ID.
-    pub(super) fn new(
+    pub fn new(
         header: &BlockHeader,
         is_check_ignored: bool,
         data: &mut DataDecoder,
@@ -136,12 +136,7 @@ impl BlockDecoder {
     /// Decodes a part of the block. `data` must be the decoder that was passed to [`Self::new`].
     ///
     /// [`StepState::Finished`] means that the block has ended and all its output is written.
-    pub(super) fn decode(
-        &mut self,
-        data: &mut DataDecoder,
-        input: &[u8],
-        output: &mut [u8],
-    ) -> Step {
+    pub fn decode(&mut self, data: &mut DataDecoder, input: &[u8], output: &mut [u8]) -> Step {
         let mut step = Step {
             consumed: 0,
             written: 0,
@@ -163,7 +158,7 @@ impl BlockDecoder {
     }
 
     /// Returns the sizes of the block. They are complete after [`Self::decode`] has finished.
-    pub(super) fn record(&self) -> Record {
+    pub fn record(&self) -> Record {
         Record {
             unpadded_size: self.header_size + self.compressed + self.check_size as u64,
             uncompressed_size: self.uncompressed,

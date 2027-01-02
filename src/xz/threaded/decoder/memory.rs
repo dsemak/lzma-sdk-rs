@@ -19,16 +19,16 @@ const SEGMENT_OVERHEAD: u64 = 3 * mem::size_of::<Vec<u8>>() as u64;
 
 /// Most memory that a block needs in a thread.
 #[derive(Clone, Copy)]
-pub(super) struct BlockMemory {
-    pub(super) decoder: u64,
+pub struct BlockMemory {
+    pub decoder: u64,
     input: u64,
     /// The part that stays until the caller has all output.
-    pub(super) output: u64,
+    pub output: u64,
 }
 
 impl BlockMemory {
     /// Returns `None` if the header does not have both sizes.
-    pub(super) fn new(header: &BlockHeader) -> Option<Self> {
+    pub fn new(header: &BlockHeader) -> Option<Self> {
         let output_size = header.uncompressed_size()?;
         // The worker may take a segment that is almost empty.
         let input = buffer_memory(input_size(header)?, 1);
@@ -42,7 +42,7 @@ impl BlockMemory {
         })
     }
 
-    pub(super) fn total(&self) -> u64 {
+    pub fn total(&self) -> u64 {
         self.decoder
             .saturating_add(self.input)
             .saturating_add(self.output)
@@ -50,7 +50,7 @@ impl BlockMemory {
 }
 
 /// Returns the size of the block after its header if the header has the size of the data.
-pub(super) fn input_size(header: &BlockHeader) -> Option<u64> {
+pub fn input_size(header: &BlockHeader) -> Option<u64> {
     let size = header.compressed_size()?;
     let end_size = padding_size(size) + check_size(header.check_id);
     Some(size.saturating_add(end_size as u64))
@@ -63,6 +63,6 @@ fn buffer_memory(size: u64, spare: u64) -> u64 {
     size.saturating_add(spare * size.min(segment_size) + list)
 }
 
-pub(super) fn workers_memory(workers: usize) -> u64 {
+pub fn workers_memory(workers: usize) -> u64 {
     (workers as u64).saturating_mul(WORKER_MEMORY)
 }

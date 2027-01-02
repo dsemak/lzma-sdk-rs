@@ -134,7 +134,7 @@ impl Props {
 /// Rounds `size` up to 2^n or 2^n + 2^(n-1), or to `u32::MAX` if there is no such number.
 /// The property byte of `LZMA2` can only have these sizes, and `xz` refuses other sizes in the header of
 /// a `.lzma` file.
-pub(crate) fn round_dict_size(size: u32) -> u32 {
+pub fn round_dict_size(size: u32) -> u32 {
     if size.is_power_of_two() {
         return size;
     }

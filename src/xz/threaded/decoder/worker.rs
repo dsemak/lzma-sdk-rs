@@ -10,15 +10,23 @@ use crate::xz::threaded::testing::BlockHook;
 
 use super::blocks::{Job, OutputBuffer, Shared};
 
-pub(super) struct Worker<'a> {
-    pub(super) shared: &'a Shared,
+pub struct Worker<'a> {
+    shared: &'a Shared,
     #[cfg(test)]
-    pub(super) hook: Option<BlockHook>,
+    hook: Option<BlockHook>,
 }
 
-impl Worker<'_> {
+impl<'a> Worker<'a> {
+    pub fn new(shared: &'a Shared, #[cfg(test)] hook: Option<BlockHook>) -> Self {
+        Self {
+            shared,
+            #[cfg(test)]
+            hook,
+        }
+    }
+
     /// Runs until the queue is stopped.
-    pub(super) fn run(self) -> Result<()> {
+    pub fn run(self) -> Result<()> {
         while let Some((number, job)) = self.shared.take_job() {
             #[cfg(test)]
             if let Some(hook) = &self.hook {

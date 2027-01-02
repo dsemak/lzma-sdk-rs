@@ -6,7 +6,7 @@ use crate::sdk::alloc;
 use crate::Lzma2Property;
 
 /// Wrapper for the `LZMA2` encoder handle.
-pub(super) struct EncoderHandle {
+pub struct EncoderHandle {
     handle: lzma_sdk_c_sys::CLzma2EncHandle,
 }
 
@@ -16,7 +16,7 @@ impl EncoderHandle {
     /// # Errors
     ///
     /// Returns an error if there is not enough memory or the SDK does not accept the options.
-    pub(super) fn new(props: &lzma_sdk_c_sys::CLzma2EncProps) -> Result<Self> {
+    pub fn new(props: &lzma_sdk_c_sys::CLzma2EncProps) -> Result<Self> {
         // SAFETY: The allocator pointers come from the SDK and remain valid for the process lifetime.
         let handle = unsafe { lzma_sdk_c_sys::Lzma2Enc_Create(alloc(), alloc()) };
 
@@ -35,12 +35,12 @@ impl EncoderHandle {
     }
 
     /// Returns the SDK encoder, which lives as long as `self`.
-    pub(super) fn handle(&self) -> lzma_sdk_c_sys::CLzma2EncHandle {
+    pub fn handle(&self) -> lzma_sdk_c_sys::CLzma2EncHandle {
         self.handle
     }
 
     /// Returns the property byte for the options of the encoder.
-    pub(super) fn property(&self) -> Lzma2Property {
+    pub fn property(&self) -> Lzma2Property {
         // SAFETY: `self.handle` is a live SDK encoder that has its properties.
         Lzma2Property::new(unsafe { lzma_sdk_c_sys::Lzma2Enc_WriteProperties(self.handle) })
     }
@@ -56,13 +56,13 @@ impl Drop for EncoderHandle {
 }
 
 /// Fills in the automatic values.
-pub(super) fn normalize(props: &mut lzma_sdk_c_sys::CLzma2EncProps) {
+pub fn normalize(props: &mut lzma_sdk_c_sys::CLzma2EncProps) {
     // SAFETY: `props` is a valid props struct.
     unsafe { lzma_sdk_c_sys::Lzma2EncProps_Normalize(props) };
 }
 
 /// Checks that the SDK accepts `props`. This needs much less memory than an encoder.
-pub(crate) fn check_props(mut props: lzma_sdk_c_sys::CLzma2EncProps) -> Result<()> {
+pub fn check_props(mut props: lzma_sdk_c_sys::CLzma2EncProps) -> Result<()> {
     EncoderHandle::new(&props)?;
     normalize(&mut props);
     LzmaEnc::new(&props.lzmaProps, FilterCoder::encoder(&[])?)?;
@@ -70,7 +70,7 @@ pub(crate) fn check_props(mut props: lzma_sdk_c_sys::CLzma2EncProps) -> Result<(
 }
 
 /// Returns the dictionary size that the encoder uses with `props`. A size hint can change it.
-pub(crate) fn effective_dict_size(mut props: lzma_sdk_c_sys::CLzma2EncProps) -> u32 {
+pub fn effective_dict_size(mut props: lzma_sdk_c_sys::CLzma2EncProps) -> u32 {
     normalize(&mut props);
     // SAFETY: `props` is a valid props struct.
     unsafe { lzma_sdk_c_sys::LzmaEncProps_GetDictSize(&props.lzmaProps) }

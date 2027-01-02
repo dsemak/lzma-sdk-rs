@@ -8,37 +8,37 @@ use crate::error::{Error, Result};
 use crate::sdk::drain_pending;
 
 /// Size of the pieces in which the data of a block is allocated and passed on.
-pub(super) const SEGMENT_SIZE: usize = 1 << 16;
+pub const SEGMENT_SIZE: usize = 1 << 16;
 
 /// Returns an empty buffer with room for `size` bytes.
-pub(super) fn new_segment(size: usize) -> Result<Vec<u8>> {
+pub fn new_segment(size: usize) -> Result<Vec<u8>> {
     let mut segment = Vec::new();
     reserve_exact(&mut segment, size)?;
     Ok(segment)
 }
 
-pub(super) fn push_back<T>(queue: &mut VecDeque<T>, value: T) -> Result<()> {
+pub fn push_back<T>(queue: &mut VecDeque<T>, value: T) -> Result<()> {
     queue.try_reserve(1).map_err(|_| Error::Mem)?;
     queue.push_back(value);
     Ok(())
 }
 
 /// Output of a block in pieces, which are freed one by one.
-pub(super) struct Segments {
+pub struct Segments {
     segments: VecDeque<Vec<u8>>,
     /// Number of bytes of the first segment that the caller has got.
     offset: usize,
 }
 
 impl Segments {
-    pub(super) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             segments: VecDeque::new(),
             offset: 0,
         }
     }
 
-    pub(super) fn push(&mut self, mut bytes: &[u8]) -> Result<()> {
+    pub fn push(&mut self, mut bytes: &[u8]) -> Result<()> {
         while !bytes.is_empty() {
             let segment = match self.segments.back_mut() {
                 Some(segment) if segment.len() < segment.capacity() => segment,
@@ -55,7 +55,7 @@ impl Segments {
     }
 
     /// Puts `bytes` before the data. Nothing may have been drained yet.
-    pub(super) fn push_front(&mut self, bytes: Vec<u8>) -> Result<()> {
+    pub fn push_front(&mut self, bytes: Vec<u8>) -> Result<()> {
         self.segments.try_reserve(1).map_err(|_| Error::Mem)?;
         self.segments.push_front(bytes);
         Ok(())
@@ -63,7 +63,7 @@ impl Segments {
 
     /// Adds the first `len` bytes of `buffer` after the data. The buffer is empty or can be used again
     /// after this. If the last segment has room for the bytes, they are copied.
-    pub(super) fn push_buffer(&mut self, buffer: &mut Vec<u8>, len: usize) -> Result<()> {
+    pub fn push_buffer(&mut self, buffer: &mut Vec<u8>, len: usize) -> Result<()> {
         match self.segments.back_mut() {
             Some(segment) if segment.capacity() - segment.len() >= len => {
                 segment.extend_from_slice(&buffer[..len]);
@@ -78,7 +78,7 @@ impl Segments {
     }
 
     /// Moves bytes to `output` and returns their number.
-    pub(super) fn drain(&mut self, output: &mut [u8]) -> usize {
+    pub fn drain(&mut self, output: &mut [u8]) -> usize {
         let mut written = 0;
         while let Some(segment) = self.segments.front() {
             written += drain_pending(segment, &mut self.offset, &mut output[written..]);
@@ -91,13 +91,13 @@ impl Segments {
         written
     }
 
-    pub(super) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.segments.is_empty()
     }
 
     /// Returns the memory for the data.
     #[cfg(test)]
-    pub(super) fn capacity(&self) -> usize {
+    pub fn capacity(&self) -> usize {
         self.segments.iter().map(Vec::capacity).sum()
     }
 }

@@ -44,7 +44,7 @@ mod cgroup {
 
     /// Returns the lowest limit of the group of this process and all its parents. `root` is the root
     /// directory of the system.
-    pub(super) fn memory_limit(root: &Path) -> Option<u64> {
+    pub fn memory_limit(root: &Path) -> Option<u64> {
         let groups = read_start(&root.join("proc/self/cgroup"), MAX_PATH_FILE_SIZE)?;
         let group = to_path(parse_group_path(&groups)?)?;
         let base = root.join("sys/fs/cgroup");

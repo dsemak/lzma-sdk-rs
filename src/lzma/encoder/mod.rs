@@ -21,7 +21,7 @@ use super::{Action, LzmaOptions, LZMA_PROPS_SIZE};
 const MAX_STEP_INPUT: usize = (1 << 17) + 4096 + 273 + LOOKAHEAD;
 
 /// Returns the most memory that [`Encoder`] uses with `props`.
-pub(super) fn memory_usage(mut props: lzma_sdk_c_sys::CLzmaEncProps) -> u64 {
+pub fn memory_usage(mut props: lzma_sdk_c_sys::CLzmaEncProps) -> u64 {
     // SAFETY: `props` is a valid props struct.
     unsafe { lzma_sdk_c_sys::LzmaEncProps_Normalize(&mut props) };
     encoder_memory(&props, 0) + max_queued_input(MAX_STEP_INPUT as u64)

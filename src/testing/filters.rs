@@ -8,7 +8,7 @@ use super::{
     LzmaOptions, LzmaProps, RawEncoder,
 };
 
-pub(crate) const ALL_BRANCH_FILTERS: [BranchFilter; 8] = [
+pub const ALL_BRANCH_FILTERS: [BranchFilter; 8] = [
     BranchFilter::X86,
     BranchFilter::Arm,
     BranchFilter::ArmThumb,
@@ -20,7 +20,7 @@ pub(crate) const ALL_BRANCH_FILTERS: [BranchFilter; 8] = [
 ];
 
 /// Returns all filters that this SDK version has.
-pub(crate) fn supported_filters() -> Vec<Filter> {
+pub fn supported_filters() -> Vec<Filter> {
     let delta = [1, 256].map(|distance| Filter::Delta { distance });
     let branch = ALL_BRANCH_FILTERS
         .into_iter()
@@ -29,29 +29,29 @@ pub(crate) fn supported_filters() -> Vec<Filter> {
     delta.into_iter().chain(branch).collect()
 }
 
-pub(crate) const X86: Filter = Filter::Branch {
+pub const X86: Filter = Filter::Branch {
     filter: BranchFilter::X86,
     start_offset: 0,
 };
 
-pub(crate) const X86_WITH_OFFSET: Filter = Filter::Branch {
+pub const X86_WITH_OFFSET: Filter = Filter::Branch {
     filter: BranchFilter::X86,
     start_offset: 0x1235,
 };
 
-pub(crate) const ARM: Filter = Filter::Branch {
+pub const ARM: Filter = Filter::Branch {
     filter: BranchFilter::Arm,
     start_offset: 0x1000,
 };
 
-pub(crate) const IA64: Filter = Filter::Branch {
+pub const IA64: Filter = Filter::Branch {
     filter: BranchFilter::Ia64,
     start_offset: 0xffff_fff0,
 };
 
-pub(crate) const DELTA: Filter = Filter::Delta { distance: 4 };
+pub const DELTA: Filter = Filter::Delta { distance: 4 };
 
-pub(crate) const CHAINS: [&[Filter]; 8] = [
+pub const CHAINS: [&[Filter]; 8] = [
     &[],
     &[X86],
     &[X86, X86],
@@ -63,7 +63,7 @@ pub(crate) const CHAINS: [&[Filter]; 8] = [
 ];
 
 /// Applies one filter after the other to all of the data.
-pub(crate) fn filter_one_by_one(data: &[u8], filters: &[Filter]) -> Vec<u8> {
+pub fn filter_one_by_one(data: &[u8], filters: &[Filter]) -> Vec<u8> {
     let mut data = data.to_vec();
     for filter in filters {
         match *filter {
@@ -84,18 +84,18 @@ pub(crate) fn filter_one_by_one(data: &[u8], filters: &[Filter]) -> Vec<u8> {
     data
 }
 
-pub(crate) fn lzma_options(end_marker: EndMarkerMode) -> LzmaOptions {
+pub fn lzma_options(end_marker: EndMarkerMode) -> LzmaOptions {
     LzmaOptions::default()
         .with_dict_size(1 << 12)
         .unwrap()
         .with_end_marker(end_marker)
 }
 
-pub(crate) fn lzma2_options() -> Lzma2Options {
+pub fn lzma2_options() -> Lzma2Options {
     Lzma2Options::default().with_lzma_options(lzma_options(EndMarkerMode::Disabled))
 }
 
-pub(crate) fn encode_lzma(
+pub fn encode_lzma(
     data: &[u8],
     filters: &[Filter],
     end_marker: EndMarkerMode,

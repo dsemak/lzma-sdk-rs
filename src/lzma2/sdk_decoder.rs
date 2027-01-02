@@ -11,23 +11,23 @@ use crate::Lzma2Property;
 use super::MAX_LC_LP;
 
 /// Returns the most memory that [`SdkDecoder`] requests for a dictionary of `dict_size` bytes.
-pub(crate) fn decoder_memory(dict_size: u32) -> u64 {
+pub fn decoder_memory(dict_size: u32) -> u64 {
     // The SDK always allocates the probabilities for the largest sum of `lc` and `lp`.
     lzma::decoder_memory(MAX_LC_LP, dict_size)
 }
 
 /// Returns the same as [`lzma::stream_decoder_memory`] for `LZMA2` data.
-pub(crate) fn stream_decoder_memory(dict_size: u32, filter_count: usize) -> u64 {
+pub fn stream_decoder_memory(dict_size: u32, filter_count: usize) -> u64 {
     lzma::stream_decoder_memory(MAX_LC_LP, dict_size, filter_count)
 }
 
 /// The decoder of the SDK with its memory. It has none until the first stream starts.
-pub(crate) struct SdkDecoder {
+pub struct SdkDecoder {
     state: lzma_sdk_c_sys::CLzma2Dec,
 }
 
 impl SdkDecoder {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         // SAFETY: Zero is valid for every field. `Lzma2Dec_Construct` also only sets the pointers to
         // null.
         let state = unsafe { MaybeUninit::<lzma_sdk_c_sys::CLzma2Dec>::zeroed().assume_init() };
@@ -35,7 +35,7 @@ impl SdkDecoder {
     }
 
     /// Starts a stream. A dictionary of another size is freed before the new one is allocated.
-    pub(crate) fn start(&mut self, property: Lzma2Property) -> Result<()> {
+    pub fn start(&mut self, property: Lzma2Property) -> Result<()> {
         // SAFETY: The pointers in `state` are null or come from `alloc()`.
         let code =
             unsafe { lzma_sdk_c_sys::Lzma2Dec_Allocate(&mut self.state, property.raw(), alloc()) };
@@ -48,7 +48,7 @@ impl SdkDecoder {
 
     /// Starts a stream with the same property as the last one, for which [`Self::start`] must have
     /// succeeded.
-    pub(super) fn restart(&mut self) {
+    pub fn restart(&mut self) {
         // SAFETY: `state` is initialized. The call only sets fields and does not use the pointers.
         unsafe {
             lzma_sdk_c_sys::Lzma2Dec_Init(&mut self.state);
@@ -59,7 +59,7 @@ impl SdkDecoder {
     ///
     /// The SDK sets the number of bytes consumed and written even if it fails, but before 23.01 the
     /// first one leaves out the input of the step that failed.
-    pub(crate) fn decode(&mut self, input: &[u8], output: &mut [u8]) -> Step {
+    pub fn decode(&mut self, input: &[u8], output: &mut [u8]) -> Step {
         assert!(self.is_allocated(), "the decoder has not been started");
         let mut input_consumed = input.len();
         let mut output_written = output.len();

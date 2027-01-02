@@ -1,8 +1,8 @@
 //! Helpers that the unit tests of several modules share.
 
-pub(crate) mod alloc;
+pub mod alloc;
 mod data;
-pub(crate) mod filters;
+pub mod filters;
 mod stream;
 
 // For the files that the tests in `tests/` include too.
@@ -12,6 +12,5 @@ use crate::{
     LzmaAction, LzmaOptions, LzmaProps, RawEncoder, Result,
 };
 
-pub(crate) use data::{better_matches, branch_heavy_data, code, mixed, noise, text};
-pub(crate) use filters::{supported_filters, ALL_BRANCH_FILTERS};
-pub(crate) use stream::{decode_until_error, encode_in_pieces, run_stream};
+pub use data::{better_matches, branch_heavy_data, code, mixed, noise, text};
+pub use stream::{decode_until_error, encode_in_pieces, run_stream};

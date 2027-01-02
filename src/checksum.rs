@@ -51,18 +51,18 @@ pub(crate) struct Crc32 {
 }
 
 impl Crc32 {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         crate::sdk::initialize_xz_crc_tables();
         Self { value: u32::MAX }
     }
 
-    pub(crate) fn update(&mut self, data: &[u8]) {
+    pub fn update(&mut self, data: &[u8]) {
         // SAFETY: `new` has set up the CRC tables, and `data` is valid for `data.len()` bytes.
         self.value =
             unsafe { lzma_sdk_c_sys::CrcUpdate(self.value, data.as_ptr().cast(), data.len()) };
     }
 
-    pub(crate) fn finish(self) -> u32 {
+    pub fn finish(self) -> u32 {
         self.value ^ u32::MAX
     }
 }

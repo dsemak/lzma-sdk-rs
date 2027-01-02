@@ -3,7 +3,7 @@
 //! They use nothing else from the crate, so that the tests in `tests/` can include this file.
 
 /// Returns bytes that do not compress.
-pub(crate) fn noise(len: usize) -> Vec<u8> {
+pub fn noise(len: usize) -> Vec<u8> {
     noise_from(0x2545_f491, len)
 }
 
@@ -19,7 +19,7 @@ fn noise_from(mut state: u32, len: usize) -> Vec<u8> {
 }
 
 /// Returns lines that compress well, but are not all the same.
-pub(crate) fn text(len: usize) -> Vec<u8> {
+pub fn text(len: usize) -> Vec<u8> {
     (0_u32..)
         .flat_map(|line| {
             let value = line.wrapping_mul(2_654_435_761) >> 12;
@@ -30,7 +30,7 @@ pub(crate) fn text(len: usize) -> Vec<u8> {
 }
 
 /// Returns `len` bytes of text, zeros and noise in turn.
-pub(crate) fn mixed(len: usize) -> Vec<u8> {
+pub fn mixed(len: usize) -> Vec<u8> {
     let mut data = Vec::with_capacity(len + 170_000);
     while data.len() < len {
         data.extend(text(90_000));
@@ -42,7 +42,7 @@ pub(crate) fn mixed(len: usize) -> Vec<u8> {
 }
 
 /// Returns bytes in which every filter finds instructions to convert.
-pub(crate) fn branch_heavy_data(len: usize) -> Vec<u8> {
+pub fn branch_heavy_data(len: usize) -> Vec<u8> {
     const INSTRUCTIONS: [[u8; 4]; 6] = [
         [0x10, 0x20, 0x00, 0xEB], // ARM BL
         [0x01, 0xF0, 0x02, 0xF8], // ARM Thumb BL
@@ -68,7 +68,7 @@ pub(crate) fn branch_heavy_data(len: usize) -> Vec<u8> {
 ///
 /// Every position there has a match of the same length that is nearer than the one before, so the
 /// encoder always writes a literal and tries the next position.
-pub(crate) fn better_matches(start: usize, len: usize) -> Vec<u8> {
+pub fn better_matches(start: usize, len: usize) -> Vec<u8> {
     // A repeated match that is up to 3 bytes shorter also ends the run. With this length it needs 3
     // bytes, which random data hardly ever has at the few distances that count.
     const MATCH_LEN: usize = 6;
@@ -90,7 +90,7 @@ pub(crate) fn better_matches(start: usize, len: usize) -> Vec<u8> {
 }
 
 /// Returns bytes with instructions of every filter, also of x86, which needs unaligned ones.
-pub(crate) fn code(len: usize) -> Vec<u8> {
+pub fn code(len: usize) -> Vec<u8> {
     let mut data = branch_heavy_data(len);
     for (index, part) in data.chunks_exact_mut(11).enumerate() {
         part[..5].copy_from_slice(&[0xe8, index as u8, 0x20, 0, 0]);

@@ -10,23 +10,23 @@ use super::action_rules::{Call, CallState};
 use super::lzma_enc::LzmaEnc;
 
 /// Result of coding one chunk.
-pub(crate) struct Chunk {
+pub struct Chunk {
     /// Number of input bytes coded.
-    pub(crate) coded: usize,
+    pub coded: usize,
     /// Whether the whole stream is now in the output queue.
-    pub(crate) is_last: bool,
+    pub is_last: bool,
 }
 
 /// Input that a [`ChunkCoder`] has accepted.
-pub(crate) struct Taken {
+pub struct Taken {
     /// Number of bytes taken from the caller.
-    pub(crate) consumed: usize,
+    pub consumed: usize,
     /// Number of bytes added to the input queue. The filters may keep some bytes for later.
-    pub(crate) queued: usize,
+    pub queued: usize,
 }
 
 /// Codes a stream chunk by chunk.
-pub(crate) trait ChunkCoder {
+pub trait ChunkCoder {
     /// Largest number of queued bytes, counted from the last coded one, that a chunk may read.
     const MAX_INPUT: usize;
 
@@ -74,7 +74,7 @@ pub(crate) trait ChunkCoder {
 }
 
 /// Streaming encoder on top of a [`ChunkCoder`].
-pub(crate) struct ChunkEncoder<C> {
+pub struct ChunkEncoder<C> {
     enc: LzmaEnc,
     coder: C,
     /// Number of queued bytes not coded yet. The SDK may have read some of them.
@@ -85,7 +85,7 @@ pub(crate) struct ChunkEncoder<C> {
 }
 
 impl<C: ChunkCoder> ChunkEncoder<C> {
-    pub(crate) fn new(enc: LzmaEnc, coder: C) -> Self {
+    pub fn new(enc: LzmaEnc, coder: C) -> Self {
         Self {
             enc,
             coder,
@@ -96,11 +96,11 @@ impl<C: ChunkCoder> ChunkEncoder<C> {
     }
 
     /// Puts bytes before the encoded data.
-    pub(crate) fn push_header(&mut self, header: &[u8]) -> Result<()> {
+    pub fn push_header(&mut self, header: &[u8]) -> Result<()> {
         self.enc.output().push(header)
     }
 
-    pub(crate) fn process(
+    pub fn process(
         &mut self,
         input: &[u8],
         output: &mut [u8],
@@ -168,18 +168,18 @@ impl<C: ChunkCoder> ChunkEncoder<C> {
     }
 
     /// Checks that the options may change now, as far as this does not depend on the coder.
-    pub(crate) fn check_update(&self) -> Result<()> {
+    pub fn check_update(&self) -> Result<()> {
         self.calls.check_update()
     }
 
     /// Returns the coder and its SDK encoder to change their options.
-    pub(crate) fn parts(&mut self) -> (&mut LzmaEnc, &mut C) {
+    pub fn parts(&mut self) -> (&mut LzmaEnc, &mut C) {
         (&mut self.enc, &mut self.coder)
     }
 
     /// Replaces the SDK encoder and its filters. All input must be coded. The caller still gets the
     /// output of the old encoder.
-    pub(crate) fn replace_enc(&mut self, mut enc: LzmaEnc) {
+    pub fn replace_enc(&mut self, mut enc: LzmaEnc) {
         debug_assert_eq!(self.available, 0);
         enc.take_over(&mut self.enc);
         self.enc = enc;
@@ -204,24 +204,24 @@ impl<C: ChunkCoder> ChunkEncoder<C> {
         Ok(())
     }
 
-    pub(crate) fn is_finished(&self) -> bool {
+    pub fn is_finished(&self) -> bool {
         !self.calls.has_failed() && self.is_coded && !self.enc.has_output()
     }
 
-    pub(crate) fn is_flushed(&self) -> bool {
+    pub fn is_flushed(&self) -> bool {
         self.calls.is_flushed()
     }
 
-    pub(crate) fn total_in(&self) -> u64 {
+    pub fn total_in(&self) -> u64 {
         self.calls.total_in()
     }
 
-    pub(crate) fn total_out(&self) -> u64 {
+    pub fn total_out(&self) -> u64 {
         self.calls.total_out()
     }
 
     /// Returns the number of input bytes that are taken but not coded yet.
-    pub(crate) fn queued_input(&self) -> usize {
+    pub fn queued_input(&self) -> usize {
         self.available
     }
 }
@@ -229,21 +229,17 @@ impl<C: ChunkCoder> ChunkEncoder<C> {
 #[cfg(test)]
 impl<C: ChunkCoder> ChunkEncoder<C> {
     /// Makes the encoder code a chunk after `count` more bytes, before all of its input is there.
-    pub(crate) fn code_too_early_after(&mut self, count: usize) {
+    pub fn code_too_early_after(&mut self, count: usize) {
         self.available = self.coder.needed_input() - count;
     }
 
     /// Makes every write to the output queue fail, or work again.
-    pub(crate) fn set_output_fails(&mut self, fails: bool) {
+    pub fn set_output_fails(&mut self, fails: bool) {
         self.enc.output().fails = fails;
     }
 
-    pub(crate) fn coder(&mut self) -> &mut C {
-        &mut self.coder
-    }
-
     /// Returns the memory used by the queues.
-    pub(crate) fn queued_memory(&mut self) -> usize {
+    pub fn queued_memory(&mut self) -> usize {
         self.enc.input().capacity() + self.enc.output().capacity()
     }
 }

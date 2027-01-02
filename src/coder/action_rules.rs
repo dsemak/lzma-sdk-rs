@@ -11,16 +11,16 @@ struct PendingFlush {
 }
 
 /// Result of one call of `process`.
-pub(crate) struct Call {
-    pub(crate) consumed: usize,
-    pub(crate) written: usize,
+pub struct Call {
+    pub consumed: usize,
+    pub written: usize,
     /// Whether the call has completed a flush.
-    pub(crate) is_flushed: bool,
-    pub(crate) result: Result<()>,
+    pub is_flushed: bool,
+    pub result: Result<()>,
 }
 
 /// What an encoder keeps between the calls of `process`, with the rules for these calls.
-pub(crate) struct CallState {
+pub struct CallState {
     is_input_ended: bool,
     pending_flush: Option<PendingFlush>,
     /// Whether the last flush is complete and nothing follows it yet.
@@ -31,7 +31,7 @@ pub(crate) struct CallState {
 }
 
 impl CallState {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             is_input_ended: false,
             pending_flush: None,
@@ -44,7 +44,7 @@ impl CallState {
 
     /// Checks that `process` may be called with these arguments now. `check_flush` tells whether the
     /// encoder supports a flushing action.
-    pub(crate) fn check_call(
+    pub fn check_call(
         &self,
         input: &[u8],
         action: LzmaAction,
@@ -69,7 +69,7 @@ impl CallState {
     }
 
     /// Checks that the options may change now, as far as this does not depend on the encoder.
-    pub(crate) fn check_update(&self) -> Result<()> {
+    pub fn check_update(&self) -> Result<()> {
         if let Some(error) = &self.error {
             return Err(error.clone());
         }
@@ -81,7 +81,7 @@ impl CallState {
 
     /// Updates the state after a call with `input_len` bytes of input and returns what `process`
     /// returns, as long as the encoder is not stuck.
-    pub(crate) fn end_call(
+    pub fn end_call(
         &mut self,
         input_len: usize,
         action: LzmaAction,
@@ -106,31 +106,31 @@ impl CallState {
         Ok(counts)
     }
 
-    pub(crate) fn end_input(&mut self) {
+    pub fn end_input(&mut self) {
         self.is_input_ended = true;
     }
 
-    pub(crate) fn is_input_ended(&self) -> bool {
+    pub fn is_input_ended(&self) -> bool {
         self.is_input_ended
     }
 
-    pub(crate) fn has_pending_flush(&self) -> bool {
+    pub fn has_pending_flush(&self) -> bool {
         self.pending_flush.is_some()
     }
 
-    pub(crate) fn has_failed(&self) -> bool {
+    pub fn has_failed(&self) -> bool {
         self.error.is_some()
     }
 
-    pub(crate) fn is_flushed(&self) -> bool {
+    pub fn is_flushed(&self) -> bool {
         self.is_flushed
     }
 
-    pub(crate) fn total_in(&self) -> u64 {
+    pub fn total_in(&self) -> u64 {
         self.total_in
     }
 
-    pub(crate) fn total_out(&self) -> u64 {
+    pub fn total_out(&self) -> u64 {
         self.total_out
     }
 }

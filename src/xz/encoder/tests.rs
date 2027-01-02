@@ -10,9 +10,8 @@ use crate::lzma::{Algorithm, LiteralContextBits, LiteralPosBits, MatchFinder};
 use crate::lzma2::Lzma2ChunkCoder;
 use crate::sdk::{SliceInStream, VecOutStream};
 use crate::testing::alloc::{allocated_size, with_allocations, without_memory};
-use crate::testing::{
-    self, branch_heavy_data, mixed, noise, run_stream, supported_filters, text, ALL_BRANCH_FILTERS,
-};
+use crate::testing::filters::{supported_filters, ALL_BRANCH_FILTERS};
+use crate::testing::{self, branch_heavy_data, mixed, noise, run_stream, text};
 use crate::xz::header::{filter_id, filter_properties};
 use crate::xz::{compress, Check};
 use crate::{
@@ -862,7 +861,7 @@ fn a_failed_allocation_is_reported_by_every_later_call() {
             encoder.inner.set_output_fails(fails);
         });
         assert_error_is_kept(&options, &Error::Mem, |encoder, fails| {
-            encoder.inner.coder().index.fails = fails;
+            encoder.inner.parts().1.index.fails = fails;
         });
     }
 }
@@ -887,8 +886,8 @@ fn a_missing_part_of_a_later_block_is_not_its_end() {
 #[test]
 fn more_input_than_the_format_allows_is_an_error() {
     let mut encoder = Encoder::new(fast_options()).unwrap();
-    let left = encoder.inner.coder().index.uncompressed_left();
-    encoder.inner.coder().index.push(100, left - 5).unwrap();
+    let left = encoder.inner.parts().1.index.uncompressed_left();
+    encoder.inner.parts().1.index.push(100, left - 5).unwrap();
 
     let mut output = [0_u8; 64];
     let result = encoder.process(b"0123456789", &mut output, LzmaAction::Run);

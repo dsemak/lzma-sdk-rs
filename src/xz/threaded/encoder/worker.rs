@@ -10,19 +10,30 @@ use crate::{LzmaAction, XzOptions};
 
 use super::blocks::{FinishedBlock, Shared};
 
-pub(super) struct Worker<'a> {
-    pub(super) shared: &'a Shared,
+pub struct Worker<'a> {
+    shared: &'a Shared,
     /// The encoder of the last block. The next block uses it again if it can.
-    pub(super) encoder: Option<Encoder>,
+    encoder: Option<Encoder>,
     /// Output of one call of the encoder.
-    pub(super) buffer: Vec<u8>,
+    buffer: Vec<u8>,
     #[cfg(test)]
-    pub(super) hook: Option<BlockHook>,
+    hook: Option<BlockHook>,
 }
 
-impl Worker<'_> {
+impl<'a> Worker<'a> {
+    /// Creates a worker that has not allocated any memory.
+    pub fn new(shared: &'a Shared, #[cfg(test)] hook: Option<BlockHook>) -> Self {
+        Self {
+            shared,
+            encoder: None,
+            buffer: Vec::new(),
+            #[cfg(test)]
+            hook,
+        }
+    }
+
     /// Runs until the queue is stopped.
-    pub(super) fn run(mut self) -> Result<()> {
+    pub fn run(mut self) -> Result<()> {
         self.buffer = new_segment(SEGMENT_SIZE)?;
         self.buffer.resize(SEGMENT_SIZE, 0);
 

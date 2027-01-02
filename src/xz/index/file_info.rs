@@ -470,8 +470,7 @@ impl FileInfoDecoder {
 
         let reader = self.reader.take().ok_or(Error::Data)?;
         let mut stream = reader.into_stream();
-        stream.check_id = header.map(StreamFlags::check_id);
-        stream.padding = self.padding;
+        stream.set_check_and_padding(header.map(StreamFlags::check_id), self.padding);
         let block_count = self.block_count + stream.totals.count;
         let uncompressed_size = self
             .uncompressed_size

@@ -593,11 +593,11 @@ impl Driver {
             self.spawns_left = self.spawns_left.checked_sub(1).ok_or(Error::Thread)?;
         }
         self.workers.start("xz-decoder", |shared| {
-            let worker = Worker {
+            let worker = Worker::new(
                 shared,
                 #[cfg(test)]
                 hook,
-            };
+            );
             worker.run()
         })
     }

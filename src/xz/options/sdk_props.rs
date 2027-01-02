@@ -13,7 +13,7 @@ use super::Options;
 /// Options for `Xz_Encode`.
 #[cfg(feature = "sdk-16-04")]
 #[derive(Debug)]
-pub(crate) struct RawProps {
+pub struct RawProps {
     lzma2_props: lzma_sdk_c_sys::CLzma2EncProps,
     filter_props: Option<lzma_sdk_c_sys::CXzFilterProps>,
     check_id: u32,
@@ -22,7 +22,7 @@ pub(crate) struct RawProps {
 #[cfg(feature = "sdk-16-04")]
 impl RawProps {
     /// Calls `f` with the SDK structure, which is valid only during the call.
-    pub(crate) fn with_raw<R>(&self, f: impl FnOnce(*const lzma_sdk_c_sys::CXzProps) -> R) -> R {
+    pub fn with_raw<R>(&self, f: impl FnOnce(*const lzma_sdk_c_sys::CXzProps) -> R) -> R {
         let mut props = std::mem::MaybeUninit::<lzma_sdk_c_sys::CXzProps>::zeroed();
 
         // SAFETY: `props` is valid storage for the SDK to initialize with defaults.
